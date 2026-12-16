@@ -15,12 +15,15 @@ internal data class SegmentAnnotation(
 
 internal data class TimedMeetingNote(val timestampMs: Long, val text: String)
 
+internal data class PersonalReviewNote(val quote: String, val type: String, val note: String)
+
 internal data class MeetingWorkspace(
     val title: String = "",
     val notes: String = "",
     val keywords: String = "",
     val timedNotes: List<TimedMeetingNote> = emptyList(),
-    val segmentAnnotations: Map<String, SegmentAnnotation> = emptyMap()
+    val segmentAnnotations: Map<String, SegmentAnnotation> = emptyMap(),
+    val personalReviewNotes: List<PersonalReviewNote> = emptyList()
 )
 
 private fun workspaceFile(context: Context, audioUri: String): File {
@@ -60,12 +63,20 @@ internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWo
                 if (text.isNotEmpty()) add(TimedMeetingNote(item.optLong("timestampMs"), text))
             }
         }
+        val personalReviewNotes = buildList {
+            val items = root.optJSONArray("personalReviewNotes") ?: JSONArray()
+            for (index in 0 until items.length()) {
+                val item = items.optJSONObject(index) ?: continue
+                add(PersonalReviewNote(item.optString("quote"), item.optString("type"), item.optString("note")))
+            }
+        }
         MeetingWorkspace(
             title = root.optString("title"),
             notes = root.optString("notes"),
             keywords = root.optString("keywords"),
             timedNotes = timedNotes,
-            segmentAnnotations = annotations
+            segmentAnnotations = annotations,
+            personalReviewNotes = personalReviewNotes
         )
     }.getOrDefault(MeetingWorkspace())
 }
@@ -79,6 +90,11 @@ internal fun saveMeetingWorkspace(context: Context, audioUri: String, workspace:
         .put("timedNotes", JSONArray().apply {
             workspace.timedNotes.forEach { note ->
                 put(JSONObject().put("timestampMs", note.timestampMs).put("text", note.text))
+            }
+        })
+        .put("personalReviewNotes", JSONArray().apply {
+            workspace.personalReviewNotes.forEach { item ->
+                put(JSONObject().put("quote", item.quote).put("type", item.type).put("note", item.note))
             }
         })
         .put("segmentAnnotations", JSONObject().apply {
