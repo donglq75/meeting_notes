@@ -786,7 +786,7 @@ private fun MeetingNoteHome(
         }
 
         Text(
-            "MeetingNote 0.6.0 · Audio, transcript, ghi chú, highlight và hashtag được lưu cục bộ.",
+            "MeetingNote 0.6.1 · Ghi chú trực tiếp theo mốc audio, transcript, highlight và hashtag offline.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
