@@ -63,25 +63,14 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                 onProgress(0.36f)
 
                 val activeRecognizer = recognizer ?: createRecognizer().also { recognizer = it }
-                // Lightweight local energy VAD: trim only long pauses (>= 5 s),
-                // retain 350 ms context around speech, and keep original sample offsets.
-                val speechRegions = LocalSilenceGate.findSpeechRegions(decoded, TARGET_SAMPLE_RATE)
-                val chunkSize = CHUNK_SECONDS * TARGET_SAMPLE_RATE
-                val workChunks = speechRegions.flatMap { region ->
-                    buildList {
-                        var cursor = region.first
-                        while (cursor < region.last) {
-                            val end = minOf(cursor + chunkSize, region.last)
-                            add(cursor until end)
-                            cursor = end
-                        }
-                    }
-                }
+                // Adaptive local energy segmentation uses pause-aware boundaries
+                // and retains original PCM offsets for playback timestamps.
+                val workChunks = SpeechSegmenter.split(decoded, TARGET_SAMPLE_RATE)
                 val segments = ArrayList<TranscriptSegment>(workChunks.size)
                 val totalChunks = workChunks.size.coerceAtLeast(1)
 
                 workChunks.forEachIndexed { chunkIndex, range ->
-                    val chunk = decoded.copyOfRange(range.first, range.last)
+                    val chunk = decoded.copyOfRange(range.first, range.last + 1)
                     val stream = activeRecognizer.createStream()
                     try {
                         stream.acceptWaveform(chunk, TARGET_SAMPLE_RATE)
@@ -135,72 +124,6 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
     private companion object {
         const val TARGET_SAMPLE_RATE = 16_000
         const val CHUNK_SECONDS = 10
-    }
-}
-
-/**
- * Conservative amplitude-based silence gate. It does not remove short pauses:
- * only gaps of at least 5 seconds split regions. A short pad protects speech
- * consonants at the edges. This is intentionally a lightweight VAD baseline,
- * not a neural speech classifier.
- */
-private object LocalSilenceGate {
-    private const val FRAME_MS = 20
-    private const val MIN_SILENCE_MS = 5_000
-    private const val PADDING_MS = 350
-
-    fun findSpeechRegions(samples: FloatArray, sampleRate: Int): List<IntRange> {
-        if (samples.isEmpty()) return emptyList()
-        val frameSize = (sampleRate * FRAME_MS / 1000).coerceAtLeast(1)
-        val frameCount = (samples.size + frameSize - 1) / frameSize
-        val rms = DoubleArray(frameCount) { frame ->
-            val start = frame * frameSize
-            val end = minOf(start + frameSize, samples.size)
-            var energy = 0.0
-            for (i in start until end) {
-                val value = samples[i].toDouble()
-                energy += value * value
-            }
-            kotlin.math.sqrt(energy / (end - start).coerceAtLeast(1))
-        }
-        val sorted = rms.sorted()
-        val noiseFloorIndex = (sorted.size * 0.20).toInt().coerceIn(0, sorted.lastIndex)
-        val noiseFloor = sorted[noiseFloorIndex]
-        val peak = sorted.lastOrNull() ?: 0.0
-        val threshold = maxOf(0.0035, noiseFloor * 1.8, peak * 0.025)
-        val active = BooleanArray(frameCount) { rms[it] >= threshold }
-        val raw = ArrayList<Pair<Int, Int>>()
-        var index = 0
-        while (index < frameCount) {
-            if (!active[index]) {
-                index++
-                continue
-            }
-            val start = index
-            while (index < frameCount && active[index]) index++
-            raw += start to index
-        }
-        if (raw.isEmpty()) return listOf(0 until samples.size)
-
-        val merged = ArrayList<Pair<Int, Int>>()
-        var current = raw.first()
-        for (next in raw.drop(1)) {
-            val gapFrames = next.first - current.second
-            if (gapFrames * FRAME_MS < MIN_SILENCE_MS) {
-                current = current.first to next.second
-            } else {
-                merged += current
-                current = next
-            }
-        }
-        merged += current
-
-        val padding = sampleRate * PADDING_MS / 1000
-        return merged.map { (startFrame, endFrame) ->
-            val start = (startFrame * frameSize - padding).coerceAtLeast(0)
-            val end = (endFrame * frameSize + padding).coerceAtMost(samples.size)
-            start until end
-        }.filter { it.last > it.first }
     }
 }
 
