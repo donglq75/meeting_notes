@@ -208,7 +208,9 @@ private fun MeetingNoteHome(
         val segments = transcriptSegments
         if (audio != null && segments.isNotEmpty()) {
             delay(700)
-            withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, segments) }
+            runCatching {
+                withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, segments) }
+            }
         }
     }
 
@@ -666,19 +668,23 @@ private fun saveTranscriptDraft(context: android.content.Context, audio: AudioSe
 private fun loadTranscriptDraft(context: android.content.Context, audio: AudioSelection): List<TranscriptSegment>? {
     val file = transcriptDraftFile(context, audio)
     if (!file.isFile) return null
-    val root = JSONObject(file.readText(Charsets.UTF_8))
-    if (root.optString("audioUri") != audio.uri.toString()) return null
-    val items = root.optJSONArray("segments") ?: return null
-    return buildList {
-        for (index in 0 until items.length()) {
-            val item = items.optJSONObject(index) ?: continue
-            add(TranscriptSegment(
-                startMs = item.optLong("startMs"),
-                endMs = item.optLong("endMs"),
-                text = item.optString("text"),
-                speakerId = item.optString("speakerId").takeIf { it.isNotBlank() }
-            ))
+    return try {
+        val root = JSONObject(file.readText(Charsets.UTF_8))
+        if (root.optString("audioUri") != audio.uri.toString()) return null
+        val items = root.optJSONArray("segments") ?: return null
+        buildList {
+            for (index in 0 until items.length()) {
+                val item = items.optJSONObject(index) ?: continue
+                add(TranscriptSegment(
+                    startMs = item.optLong("startMs"),
+                    endMs = item.optLong("endMs"),
+                    text = item.optString("text"),
+                    speakerId = item.optString("speakerId").takeIf { it.isNotBlank() }
+                ))
+            }
         }
+    } catch (_: Exception) {
+        null
     }
 }
 
