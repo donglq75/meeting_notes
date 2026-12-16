@@ -594,9 +594,16 @@ private fun MeetingNoteHome(
                     Text("Ghi chú riêng của tôi", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text("Chọn một đoạn trong văn bản, sau đó ghi nhận thông tin sai, phản biện hoặc nội dung bổ sung.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("Thông tin sai", "Phản biện", "Bổ sung", "Cần theo dõi").forEach { kind ->
-                            FilterChip(selected = reviewNoteType == kind, onClick = { reviewNoteType = kind }, label = { Text(kind) })
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("Thông tin sai", "Phản biện").forEach { kind ->
+                                FilterChip(selected = reviewNoteType == kind, onClick = { reviewNoteType = kind }, label = { Text(kind) })
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("Bổ sung", "Cần theo dõi").forEach { kind ->
+                                FilterChip(selected = reviewNoteType == kind, onClick = { reviewNoteType = kind }, label = { Text(kind) })
+                            }
                         }
                     }
                     OutlinedTextField(
@@ -658,6 +665,7 @@ private fun MeetingNoteHome(
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         OutlinedTextField(
                             value = transcriptFieldValue,
+                            readOnly = true,
                             onValueChange = { value ->
                                 transcriptFieldValue = value
                                 transcriptText = value.text
@@ -731,9 +739,7 @@ private fun MeetingNoteHome(
 }
 
 private fun formatTranscriptSegments(segments: List<TranscriptSegment>): String =
-    segments.joinToString("\n\n") { segment ->
-        "[" + formatTimestamp(segment.startMs) + " – " + formatTimestamp(segment.endMs) + "]\n" + segment.text.trim()
-    }
+    segments.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
 
 private fun transcriptDraftFile(context: android.content.Context, audio: AudioSelection): File {
     val key = MessageDigest.getInstance("SHA-256")
