@@ -2,6 +2,7 @@ package com.donglq.meetingnote
 
 import android.content.Intent
 import android.media.MediaRecorder
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -22,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.UploadFile
@@ -35,8 +38,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,6 +61,7 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
@@ -168,6 +175,26 @@ private fun MeetingNoteHome(
     var transcriptText by remember { mutableStateOf("") }
     var transcriptStatus by remember { mutableStateOf<String?>(null) }
     var transcriptError by remember { mutableStateOf<String?>(null) }
+    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var isPreparingAudio by remember { mutableStateOf(false) }
+    var playbackPosition by remember { mutableStateOf(0) }
+    var playbackDuration by remember { mutableStateOf(0) }
+    var playbackError by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(selectedAudio?.uri) {
+        onDispose {
+            runCatching { mediaPlayer?.stop() }
+            runCatching { mediaPlayer?.release() }
+            mediaPlayer = null
+        }
+    }
+    LaunchedEffect(mediaPlayer, isPlaying) {
+        while (isPlaying && mediaPlayer != null) {
+            playbackPosition = runCatching { mediaPlayer?.currentPosition ?: 0 }.getOrDefault(0)
+            delay(250)
+        }
+    }
 
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -176,6 +203,13 @@ private fun MeetingNoteHome(
                     uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
+            runCatching { mediaPlayer?.release() }
+            mediaPlayer = null
+            isPlaying = false
+            isPreparingAudio = false
+            playbackPosition = 0
+            playbackDuration = 0
+            playbackError = null
             selectedAudio = describeAudio(uri)
             recordingError = null
             transcriptError = null
@@ -284,6 +318,71 @@ private fun MeetingNoteHome(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            enabled = !isPreparingAudio,
+                            onClick = {
+                                playbackError = null
+                                try {
+                                    val current = mediaPlayer
+                                    if (current?.isPlaying == true) {
+                                        current.pause()
+                                        isPlaying = false
+                                    } else if (current != null) {
+                                        current.start()
+                                        isPlaying = true
+                                    } else {
+                                        isPreparingAudio = true
+                                        val player = MediaPlayer()
+                                        player.setDataSource(context, audio.uri)
+                                        player.setOnPreparedListener { prepared ->
+                                            playbackDuration = prepared.duration.coerceAtLeast(0)
+                                            playbackPosition = 0
+                                            isPreparingAudio = false
+                                            prepared.start()
+                                            isPlaying = true
+                                        }
+                                        player.setOnCompletionListener { completed ->
+                                            isPlaying = false
+                                            playbackPosition = completed.duration.coerceAtLeast(0)
+                                            completed.seekTo(0)
+                                        }
+                                        player.setOnErrorListener { _, _, _ ->
+                                            isPreparingAudio = false
+                                            isPlaying = false
+                                            playbackError = "Không phát được tệp âm thanh này."
+                                            true
+                                        }
+                                        mediaPlayer = player
+                                        player.prepareAsync()
+                                    }
+                                } catch (error: Exception) {
+                                    isPreparingAudio = false
+                                    playbackError = error.localizedMessage ?: "Không mở được bản ghi để nghe lại."
+                                }
+                            }
+                        ) {
+                            Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null)
+                            Text(if (isPreparingAudio) "  Đang mở…" else if (isPlaying) "  Tạm dừng" else "  Nghe lại bản ghi")
+                        }
+                        Text(
+                            if (playbackDuration > 0) "${formatTimestamp(playbackPosition.toLong())} / ${formatTimestamp(playbackDuration.toLong())}"
+                            else "Phát toàn bộ audio",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    if (playbackDuration > 0) {
+                        Slider(
+                            value = playbackPosition.toFloat().coerceIn(0f, playbackDuration.toFloat()) / playbackDuration.toFloat(),
+                            onValueChange = { fraction ->
+                                val target = (fraction * playbackDuration).toInt()
+                                playbackPosition = target
+                                runCatching { mediaPlayer?.seekTo(target) }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    playbackError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                     Button(
                         onClick = {
                             scope.launch {
@@ -344,7 +443,7 @@ private fun MeetingNoteHome(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        "Lần đầu khởi tạo mô hình có thể mất thêm thời gian. Không cần kết nối mạng.",
+                        "Đang xử lý toàn bộ tệp âm thanh theo từng đoạn 30 giây. Lần đầu khởi tạo mô hình có thể mất thêm thời gian; không cần kết nối mạng.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -367,7 +466,7 @@ private fun MeetingNoteHome(
                     }
                     if (transcriptText.isNotBlank()) {
                         Text(
-                            "Bạn có thể sửa trực tiếp nội dung bên dưới. Mốc thời gian hiện chia theo từng đoạn 30 giây, chưa phải thời điểm chính xác của từng từ.",
+                            "Bạn có thể nghe lại bản ghi ở phía trên và sửa trực tiếp nội dung bên dưới. Mốc thời gian hiện chia theo từng đoạn 30 giây, chưa phải thời điểm chính xác của từng từ.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -429,6 +528,18 @@ private fun MeetingNoteHome(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+private fun normalizeTranscriptText(raw: String): String {
+    val lowered = raw.trim().lowercase(Locale.forLanguageTag("vi-VN"))
+    if (lowered.isEmpty()) return lowered
+    val sentenceStarts = Regex("([.!?]\\s+)([\\p{L}])")
+    val sentenceCased = sentenceStarts.replace(lowered) { match ->
+        match.groupValues[1] + match.groupValues[2].uppercase(Locale.forLanguageTag("vi-VN"))
+    }
+    return sentenceCased.replaceFirstChar { char ->
+        if (char.isLowerCase()) char.titlecase(Locale.forLanguageTag("vi-VN")) else char.toString()
     }
 }
 
