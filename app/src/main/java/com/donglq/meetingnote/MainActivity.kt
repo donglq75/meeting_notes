@@ -55,6 +55,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.donglq.meetingnote.asr.GipformerAsrEngine
 import com.donglq.meetingnote.core.asr.TranscriptSegment
@@ -187,6 +189,11 @@ private fun MeetingNoteHome(
     var isRecognizing by remember { mutableStateOf(false) }
     var asrProgress by remember { mutableStateOf(0f) }
     var transcriptText by remember { mutableStateOf("") }
+    var transcriptFieldValue by remember { mutableStateOf(TextFieldValue("")) }
+    var selectedTranscriptText by remember { mutableStateOf("") }
+    var reviewNoteDraft by remember { mutableStateOf("") }
+    var reviewNoteType by remember { mutableStateOf("Ý kiến cá nhân") }
+    var personalReviewNotes by remember { mutableStateOf<List<PersonalReviewNote>>(emptyList()) }
     var transcriptSegments by remember { mutableStateOf<List<TranscriptSegment>>(emptyList()) }
     var transcriptStatus by remember { mutableStateOf<String?>(null) }
     var transcriptError by remember { mutableStateOf<String?>(null) }
@@ -220,6 +227,13 @@ private fun MeetingNoteHome(
         }
     }
 
+    LaunchedEffect(transcriptText) {
+        if (transcriptFieldValue.text != transcriptText) {
+            transcriptFieldValue = TextFieldValue(transcriptText, selection = TextRange(transcriptText.length))
+            selectedTranscriptText = ""
+        }
+    }
+
     LaunchedEffect(selectedAudio?.uri) {
         val audio = selectedAudio ?: return@LaunchedEffect
         workspaceLoadedFor = null
@@ -232,18 +246,19 @@ private fun MeetingNoteHome(
             meetingKeywords = workspace.keywords
             timedNotes = workspace.timedNotes
             segmentAnnotations = workspace.segmentAnnotations
+            personalReviewNotes = workspace.personalReviewNotes
             workspaceLoadedFor = audio.uri.toString()
         }
     }
 
-    LaunchedEffect(selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, workspaceLoadedFor) {
+    LaunchedEffect(selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, workspaceLoadedFor) {
         val audio = selectedAudio ?: return@LaunchedEffect
         if (workspaceLoadedFor != audio.uri.toString()) return@LaunchedEffect
         delay(500)
         runCatching {
             withContext(Dispatchers.IO) {
                 saveMeetingWorkspace(context, audio.uri.toString(),
-                    MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations))
+                    MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes))
             }
         }
     }
@@ -552,75 +567,74 @@ private fun MeetingNoteHome(
 
         if (selectedAudio != null) {
             Card {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Sổ ghi chép cuộc họp", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text("Ghi chú và từ khóa được lưu riêng với audio, hoàn toàn trên điện thoại.",
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Nội dung chính", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text("Chọn câu hoặc đoạn trong văn bản bên dưới rồi đưa lên đây. Bản gốc không bị thay đổi.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedTextField(value = meetingTitle, onValueChange = { meetingTitle = it },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Tên cuộc họp") })
-                    OutlinedTextField(value = meetingKeywords, onValueChange = { meetingKeywords = it },
-                        modifier = Modifier.fillMaxWidth(), minLines = 2,
-                        label = { Text("Keywords / hashtag chung (phân cách bằng dấu phẩy)") },
-                        placeholder = { Text("#DuAnABC, #BVTC, #TienDo, anh Phong") })
-                    OutlinedTextField(value = meetingNotes, onValueChange = { meetingNotes = it },
-                        modifier = Modifier.fillMaxWidth(), minLines = 3,
-                        label = { Text("Ghi chú chung của cuộc họp") },
-                        placeholder = { Text("Ghi nhanh ý chính, nội dung cần hỏi lại, kết luận…") })
-                    Text("Ghi chú nhanh theo thời điểm", fontWeight = FontWeight.SemiBold)
-                    Text(
-                        if (isRecording) "Đang ghi âm · mốc hiện tại " + formatTimestamp(
-                            (SystemClock.elapsedRealtime() - (recordingStartedAtElapsed ?: SystemClock.elapsedRealtime())).coerceAtLeast(0L)
-                        ) else if (isPlaying) "Đang nghe lại · mốc hiện tại " + formatTimestamp(playbackPosition.toLong())
-                        else "Có thể thêm ghi chú tại vị trí đang nghe hoặc ghi chú chung.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    OutlinedTextField(
+                        value = meetingNotes,
+                        onValueChange = { meetingNotes = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 4,
+                        label = { Text("Các ý chính đã chọn") },
+                        placeholder = { Text("Những nội dung quan trọng sẽ tập hợp ở đây…") }
                     )
-                    OutlinedTextField(value = quickNoteText, onValueChange = { quickNoteText = it },
-                        modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4,
-                        label = { Text("Ghi nhanh ý vừa trao đổi") },
-                        placeholder = { Text("Ví dụ: Anh Phong xác nhận bàn giao ngày 15/01…") })
                     Button(
                         onClick = {
-                            val note = quickNoteText.trim()
-                            if (note.isNotEmpty()) {
-                                val timestamp = if (isRecording) {
-                                    (SystemClock.elapsedRealtime() - (recordingStartedAtElapsed ?: SystemClock.elapsedRealtime())).coerceAtLeast(0L)
-                                } else playbackPosition.toLong().coerceAtLeast(0L)
-                                timedNotes = (timedNotes + TimedMeetingNote(timestamp, note)).sortedBy { it.timestampMs }
-                                quickNoteText = ""
+                            val picked = selectedTranscriptText.trim()
+                            if (picked.isNotEmpty()) {
+                                meetingNotes = if (meetingNotes.isBlank()) picked else meetingNotes.trimEnd() + "\n" + picked
+                                selectedTranscriptText = ""
                             }
                         },
-                        enabled = quickNoteText.isNotBlank(),
+                        enabled = selectedTranscriptText.isNotBlank(),
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (isRecording) "Lưu ghi chú tại thời điểm ghi âm" else "Lưu ghi chú tại mốc đang nghe") }
-                    if (timedNotes.isNotEmpty()) {
-                        Text("Ghi chú theo dòng thời gian", fontWeight = FontWeight.SemiBold)
-                        timedNotes.forEachIndexed { noteIndex, note ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth().clickable {
-                                    if (!isRecording) {
-                                        val target = note.timestampMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                                        playbackPosition = target
-                                        runCatching { mediaPlayer?.seekTo(target) }
-                                        if (mediaPlayer != null && !isPlaying) {
-                                            runCatching { mediaPlayer?.start() }
-                                            isPlaying = true
-                                        }
-                                    }
-                                }.padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(formatTimestamp(note.timestampMs), style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary)
-                                Text(note.text, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                                Text("×", modifier = Modifier.clickable {
-                                    timedNotes = timedNotes.filterIndexed { index, _ -> index != noteIndex }
-                                }, color = MaterialTheme.colorScheme.error)
+                    ) { Text("Đưa phần đang chọn lên Nội dung chính") }
+                    Divider()
+                    Text("Ghi chú riêng của tôi", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("Chọn một đoạn trong văn bản, sau đó ghi nhận thông tin sai, phản biện hoặc nội dung bổ sung.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("Thông tin sai", "Phản biện", "Bổ sung", "Cần theo dõi").forEach { kind ->
+                            FilterChip(selected = reviewNoteType == kind, onClick = { reviewNoteType = kind }, label = { Text(kind) })
+                        }
+                    }
+                    OutlinedTextField(
+                        value = reviewNoteDraft,
+                        onValueChange = { reviewNoteDraft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        label = { Text("Ghi chú của tôi") },
+                        placeholder = { Text("Nhập nhận xét hoặc thông tin bổ sung…") }
+                    )
+                    Button(
+                        onClick = {
+                            val quote = selectedTranscriptText.trim()
+                            val note = reviewNoteDraft.trim()
+                            if (quote.isNotEmpty() && note.isNotEmpty()) {
+                                personalReviewNotes = personalReviewNotes + PersonalReviewNote(quote, reviewNoteType, note)
+                                reviewNoteDraft = ""
+                                selectedTranscriptText = ""
+                            }
+                        },
+                        enabled = selectedTranscriptText.isNotBlank() && reviewNoteDraft.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Lưu note gắn với đoạn đang chọn") }
+                    personalReviewNotes.forEachIndexed { index, item ->
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(item.type, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                                    Text("Xóa", color = MaterialTheme.colorScheme.error, modifier = Modifier.clickable {
+                                        personalReviewNotes = personalReviewNotes.filterIndexed { i, _ -> i != index }
+                                    })
+                                }
+                                Text("“" + item.quote + "”", style = MaterialTheme.typography.bodySmall)
+                                Text(item.note, style = MaterialTheme.typography.bodyMedium)
                             }
                         }
                     }
-                    Text(if (workspaceLoadedFor == selectedAudio?.uri.toString()) "Tự lưu trên thiết bị" else "Đang khôi phục ghi chú…",
+                    Text(if (workspaceLoadedFor == selectedAudio?.uri.toString()) "Tự lưu offline trên thiết bị" else "Đang khôi phục dữ liệu…",
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 }
             }
@@ -635,95 +649,32 @@ private fun MeetingNoteHome(
         if (transcriptStatus != null || transcriptText.isNotBlank()) {
             Card {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Bản ghi lời nói", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text("Văn bản cuộc họp", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                     transcriptStatus?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     }
                     if (transcriptText.isNotBlank()) {
-                        Text(
-                            "Các đoạn được chia theo mức năng lượng thích ứng và khoảng dừng tự nhiên; thời gian là mốc theo đoạn, chưa phải thời điểm chính xác của từng từ. Chạm một đoạn để nghe và chỉnh sửa nội dung.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Text("Văn bản được trình bày liên tục như một biên bản. Bạn có thể bôi chọn một hoặc nhiều câu để đưa vào Nội dung chính hoặc gắn note cá nhân.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedTextField(
+                            value = transcriptFieldValue,
+                            onValueChange = { value ->
+                                transcriptFieldValue = value
+                                transcriptText = value.text
+                                val selection = value.selection
+                                selectedTranscriptText = if (!selection.collapsed) {
+                                    value.text.substring(selection.min, selection.max)
+                                } else ""
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 10,
+                            maxLines = 28,
+                            label = { Text("Transcript đầy đủ – có thể chọn và chỉnh sửa") }
                         )
-                        if (transcriptSegments.isNotEmpty()) {
-                            Text("Phụ đề bám theo audio", fontWeight = FontWeight.SemiBold)
-                            transcriptSegments.forEachIndexed { index, segment ->
-                                val isActive = isPlaying &&
-                                    playbackPosition.toLong() >= segment.startMs &&
-                                    playbackPosition.toLong() < segment.endMs
-                                Card(
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        val target = segment.startMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                                        playbackPosition = target
-                                        runCatching { mediaPlayer?.seekTo(target) }
-                                        if (mediaPlayer != null && !isPlaying) {
-                                            runCatching { mediaPlayer?.start() }
-                                            isPlaying = true
-                                        }
-                                    },
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = if (segmentAnnotations[segmentAnnotationKey(segment.startMs, segment.endMs)]?.highlighted == true) MaterialTheme.colorScheme.tertiaryContainer
-                                        else if (isActive) MaterialTheme.colorScheme.primaryContainer
-                                        else MaterialTheme.colorScheme.surfaceVariant
-                                    )
-                                ) {
-                                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text(
-                                            "${formatTimestamp(segment.startMs)} – ${formatTimestamp(segment.endMs)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                        OutlinedTextField(
-                                            value = segment.text,
-                                            onValueChange = { editedText ->
-                                                val updated = transcriptSegments.toMutableList()
-                                                updated[index] = segment.copy(text = editedText)
-                                                transcriptSegments = updated
-                                                transcriptText = formatTranscriptSegments(updated)
-                                            },
-                                            modifier = Modifier.fillMaxWidth(),
-                                            minLines = 2,
-                                            maxLines = 6,
-                                            label = { Text("Nội dung đoạn") }
-                                        )
-
-                                        val annotationKey = segmentAnnotationKey(segment.startMs, segment.endMs)
-                                        val annotation = segmentAnnotations[annotationKey] ?: SegmentAnnotation()
-                                        OutlinedTextField(value = annotation.note, onValueChange = { value ->
-                                            segmentAnnotations = segmentAnnotations + (annotationKey to annotation.copy(note = value))
-                                        }, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4,
-                                            label = { Text("Ghi chú của tôi cho đoạn này") },
-                                            placeholder = { Text("Ghi nhanh ý kiến, việc cần làm hoặc nội dung cần hỏi lại…") })
-                                        OutlinedTextField(value = annotation.hashtags, onValueChange = { value ->
-                                            segmentAnnotations = segmentAnnotations + (annotationKey to annotation.copy(hashtags = value))
-                                        }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-                                            label = { Text("Keywords / hashtag của đoạn") },
-                                            placeholder = { Text("#AnhPhong, #TienDo") })
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            FilterChip(selected = annotation.highlighted, onClick = {
-                                                segmentAnnotations = segmentAnnotations + (annotationKey to annotation.copy(highlighted = !annotation.highlighted))
-                                            }, label = { Text("Nổi bật") })
-                                            FilterChip(selected = annotation.category == "Quyết định", onClick = {
-                                                segmentAnnotations = segmentAnnotations + (annotationKey to annotation.copy(category = if (annotation.category == "Quyết định") "" else "Quyết định"))
-                                            }, label = { Text("Quyết định") })
-                                        }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            FilterChip(selected = annotation.category == "Việc cần làm", onClick = {
-                                                segmentAnnotations = segmentAnnotations + (annotationKey to annotation.copy(category = if (annotation.category == "Việc cần làm") "" else "Việc cần làm"))
-                                            }, label = { Text("Việc cần làm") })
-                                            FilterChip(selected = annotation.category == "Cần xác minh", onClick = {
-                                                segmentAnnotations = segmentAnnotations + (annotationKey to annotation.copy(category = if (annotation.category == "Cần xác minh") "" else "Cần xác minh"))
-                                            }, label = { Text("Cần xác minh") })
-                                        }
-                                    }
-                                }
-                            }
+                        if (selectedTranscriptText.isNotBlank()) {
+                            Text("Đang chọn: " + selectedTranscriptText.take(180) + if (selectedTranscriptText.length > 180) "…" else "",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         }
-                        Text(
-                            "Bạn có thể sửa trực tiếp từng đoạn ở trên. MeetingNote tự lưu bản nháp cục bộ và khôi phục khi mở lại cùng tệp audio.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                         OutlinedButton(
                             onClick = {
                                 val snapshot = transcriptText
@@ -732,44 +683,30 @@ private fun MeetingNoteHome(
                                     try {
                                         val savedFile = withContext(Dispatchers.IO) {
                                             val directory = File(context.filesDir, "transcripts").apply { mkdirs() }
-                                            val safeName = audioName.substringBeforeLast('.')
-                                                .replace(Regex("[^A-Za-z0-9_-]"), "_")
-                                                .take(48)
+                                            val safeName = audioName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_-]"), "_").take(48)
                                             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                                             File(directory, safeName + "_" + stamp + ".txt").apply {
-                                                writeText(
-                                                    "MeetingNote · Gipformer 1.5 INT8\n\n" + snapshot,
-                                                    Charsets.UTF_8
-                                                )
+                                                writeText("MeetingNote · Gipformer 1.5 INT8\\n\\n" + snapshot, Charsets.UTF_8)
                                             }
                                         }
-                                        transcriptStatus = "Đã lưu bản transcript cục bộ: " + savedFile.name
+                                        transcriptStatus = "Đã lưu transcript cục bộ: " + savedFile.name
                                     } catch (error: Exception) {
                                         transcriptError = error.localizedMessage ?: "Không lưu được transcript."
                                     }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.Save, contentDescription = null)
-                            Text("  Lưu transcript trên thiết bị")
-                        }
+                        ) { Text("Lưu văn bản TXT trên điện thoại") }
                         OutlinedButton(
                             onClick = {
-                                val snapshot = transcriptText
                                 val audioName = selectedAudio?.name ?: "MeetingNote"
-                                val safeName = audioName.substringBeforeLast('.')
-                                    .replace(Regex("[^A-Za-z0-9_-]"), "_")
-                                    .take(48)
+                                val safeName = audioName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_-]"), "_").take(48)
                                 val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                                exportTextPending = "MeetingNote · Gipformer 1.5 INT8\\n\\n" + snapshot
+                                exportTextPending = "MeetingNote · Gipformer 1.5 INT8\\n\\n" + transcriptText
                                 transcriptExporter.launch(safeName + "_transcript_" + stamp + ".txt")
                             },
                             modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.UploadFile, contentDescription = null)
-                            Text("  Xuất bản ghi TXT…")
-                        }
+                        ) { Text("Xuất văn bản TXT…") }
                     }
                 }
             }
@@ -786,7 +723,7 @@ private fun MeetingNoteHome(
         }
 
         Text(
-            "MeetingNote 0.6.1 · Ghi chú trực tiếp theo mốc audio, transcript, highlight và hashtag offline.",
+            "MeetingNote 0.7.0 · Đọc biên bản, chọn ý chính và ghi chú phản biện offline.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
