@@ -134,7 +134,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
 
     private companion object {
         const val TARGET_SAMPLE_RATE = 16_000
-        const val CHUNK_SECONDS = 30
+        const val CHUNK_SECONDS = 10
     }
 }
 
