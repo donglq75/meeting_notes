@@ -9,7 +9,7 @@ import kotlin.math.sqrt
  */
 internal object SpeechSegmenter {
     private const val FRAME_MS = 20
-    private const val MIN_ACTIVE_MS = 100
+    private const val MIN_ACTIVE_MS = 60
     private const val MERGE_GAP_MS = 900
     private const val EDGE_PADDING_MS = 250
     private const val MAX_CHUNK_MS = 14_000
@@ -36,7 +36,7 @@ internal object SpeechSegmenter {
         val noiseFloor = sorted[((sorted.size - 1) * 0.20).toInt()]
         val speechLevel = sorted[((sorted.size - 1) * 0.75).toInt()]
         // Avoid a single loud transient setting the threshold for the whole file.
-        val startThreshold = maxOf(0.0015, noiseFloor * 1.8, speechLevel * 0.08)
+        val startThreshold = maxOf(0.0015, noiseFloor * 1.4, speechLevel * 0.08)
         val stopThreshold = startThreshold * 0.62
 
         val rawRuns = ArrayList<Pair<Int, Int>>()
