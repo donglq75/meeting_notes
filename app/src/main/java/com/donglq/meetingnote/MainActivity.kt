@@ -178,6 +178,7 @@ private fun MeetingNoteHome(
     var transcriptSegments by remember { mutableStateOf<List<TranscriptSegment>>(emptyList()) }
     var transcriptStatus by remember { mutableStateOf<String?>(null) }
     var transcriptError by remember { mutableStateOf<String?>(null) }
+    var exportTextPending by remember { mutableStateOf<String?>(null) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
     var isPreparingAudio by remember { mutableStateOf(false) }
@@ -196,6 +197,27 @@ private fun MeetingNoteHome(
         while (isPlaying && mediaPlayer != null) {
             playbackPosition = runCatching { mediaPlayer?.currentPosition ?: 0 }.getOrDefault(0)
             delay(250)
+        }
+    }
+
+    val transcriptExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val content = exportTextPending
+        exportTextPending = null
+        if (uri != null && content != null) {
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri, "w")?.use { output ->
+                            output.write(content.toByteArray(Charsets.UTF_8))
+                            output.flush()
+                        } ?: error("Android không mở được vị trí lưu tệp.")
+                    }
+                    transcriptStatus = "Đã xuất transcript TXT thành công. Bạn có thể tìm tệp trong Download hoặc thư mục vừa chọn."
+                    transcriptError = null
+                } catch (error: Exception) {
+                    transcriptError = error.localizedMessage ?: "Không xuất được transcript TXT. Hãy thử chọn thư mục khác."
+                }
+            }
         }
     }
 
@@ -546,6 +568,22 @@ private fun MeetingNoteHome(
                             Icon(Icons.Default.Save, contentDescription = null)
                             Text("  Lưu transcript trên thiết bị")
                         }
+                        OutlinedButton(
+                            onClick = {
+                                val snapshot = transcriptText
+                                val audioName = selectedAudio?.name ?: "MeetingNote"
+                                val safeName = audioName.substringBeforeLast('.')
+                                    .replace(Regex("[^A-Za-z0-9_-]"), "_")
+                                    .take(48)
+                                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                                exportTextPending = "MeetingNote · Gipformer 1.5 INT8\\n\\n" + snapshot
+                                transcriptExporter.launch(safeName + "_transcript_" + stamp + ".txt")
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.UploadFile, contentDescription = null)
+                            Text("  Xuất bản ghi TXT…")
+                        }
                     }
                 }
             }
@@ -562,7 +600,7 @@ private fun MeetingNoteHome(
         }
 
         Text(
-            "MeetingNote 0.4.0 · Mọi bản ghi và transcript được lưu trong vùng dữ liệu riêng của ứng dụng.",
+            "MeetingNote 0.4.2 · Bản ghi và transcript mặc định lưu cục bộ; có thể chủ động xuất TXT qua hộp thoại Android.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
