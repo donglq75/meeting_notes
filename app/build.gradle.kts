@@ -12,8 +12,8 @@ android {
         applicationId = "com.donglq.meetingnote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.4.0"
+        versionCode = 6
+        versionName = "0.4.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += "arm64-v8a"
@@ -21,6 +21,12 @@ android {
     }
 
     signingConfigs {
+        create("meetingNoteDebug") {
+            storeFile = file("meetingnote-debug.jks")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         create("release") {
             storeFile = file("meetingnote-upload.jks")
             storePassword = System.getenv("MEETINGNOTE_KEYSTORE_PASSWORD") ?: ""
@@ -36,6 +42,7 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         debug {
+            signingConfig = signingConfigs.getByName("meetingNoteDebug")
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
         }
