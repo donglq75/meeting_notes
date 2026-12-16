@@ -408,7 +408,7 @@ private fun MeetingNoteHome(
                                     }
                                     transcriptText = result.segments.joinToString("\n\n") { segment ->
                                         "[" + formatTimestamp(segment.startMs) + " – " +
-                                            formatTimestamp(segment.endMs) + "]\n" + segment.text
+                                            formatTimestamp(segment.endMs) + "]\n" + normalizeTranscriptText(segment.text)
                                     }
                                     transcriptStatus = if (result.segments.isEmpty()) {
                                         "Đã chạy ASR nhưng chưa nhận ra lời nói rõ ràng trong tệp."
