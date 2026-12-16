@@ -47,6 +47,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    androidResources { noCompress += "onnx" }
     sourceSets.getByName("main").java.srcDir("../core")
     packaging {
         jniLibs.useLegacyPackaging = true
