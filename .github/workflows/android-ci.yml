@@ -4,15 +4,20 @@ on:
   push:
     branches: [main, "feature/**"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      MEETINGNOTE_KEYSTORE_PASSWORD: ${{ secrets.MEETINGNOTE_KEYSTORE_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -20,8 +25,49 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
+
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
+
+      - name: Prepare persistent release signing key
+        if: ${{ env.MEETINGNOTE_KEYSTORE_PASSWORD != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .signing
+          if [ -f .signing/meetingnote-upload.jks.enc ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+              -in .signing/meetingnote-upload.jks.enc \
+              -out app/meetingnote-upload.jks \
+              -pass env:MEETINGNOTE_KEYSTORE_PASSWORD
+          else
+            keytool -genkeypair -noprompt \
+              -keystore app/meetingnote-upload.jks \
+              -storetype JKS \
+              -alias meetingnote-upload \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$MEETINGNOTE_KEYSTORE_PASSWORD" \
+              -keypass "$MEETINGNOTE_KEYSTORE_PASSWORD" \
+              -dname "CN=MeetingNote Upload, OU=Android, O=MeetingNote, L=Hanoi, ST=Hanoi, C=VN"
+            openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 \
+              -in app/meetingnote-upload.jks \
+              -out .signing/meetingnote-upload.jks.enc \
+              -pass env:MEETINGNOTE_KEYSTORE_PASSWORD
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .signing/meetingnote-upload.jks.enc
+            git commit -m "Add encrypted Android release signing key"
+            git push
+          fi
+
+      - name: Build signed release APK
+        if: ${{ env.MEETINGNOTE_KEYSTORE_PASSWORD != '' }}
+        run: gradle --no-daemon :app:assembleRelease
+
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f app/meetingnote-upload.jks
+
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
@@ -29,3 +75,12 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
+
+      - name: Upload signed release APK
+        if: ${{ env.MEETINGNOTE_KEYSTORE_PASSWORD != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeetingNote-release
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
