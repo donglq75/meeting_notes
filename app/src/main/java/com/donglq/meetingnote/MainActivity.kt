@@ -61,6 +61,9 @@ import java.io.FileInputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -200,6 +203,15 @@ private fun MeetingNoteHome(
         }
     }
 
+    LaunchedEffect(selectedAudio?.uri, transcriptSegments) {
+        val audio = selectedAudio
+        val segments = transcriptSegments
+        if (audio != null && segments.isNotEmpty()) {
+            delay(700)
+            withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, segments) }
+        }
+    }
+
     val transcriptExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         val content = exportTextPending
         exportTextPending = null
@@ -235,12 +247,21 @@ private fun MeetingNoteHome(
             playbackPosition = 0
             playbackDuration = 0
             playbackError = null
-            selectedAudio = describeAudio(uri)
+            val selection = describeAudio(uri)
+            selectedAudio = selection
             recordingError = null
             transcriptError = null
             transcriptStatus = null
             transcriptText = ""
             transcriptSegments = emptyList()
+            scope.launch {
+                val savedDraft = withContext(Dispatchers.IO) { loadTranscriptDraft(context, selection) }
+                if (selectedAudio?.uri == selection.uri && !savedDraft.isNullOrEmpty()) {
+                    transcriptSegments = savedDraft
+                    transcriptText = formatTranscriptSegments(savedDraft)
+                    transcriptStatus = "Đã khôi phục bản transcript đã tự lưu trên thiết bị."
+                }
+            }
         }
     }
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -434,10 +455,7 @@ private fun MeetingNoteHome(
                                         }
                                     }
                                     transcriptSegments = result.segments
-                                    transcriptText = result.segments.joinToString("\n\n") { segment ->
-                                        "[" + formatTimestamp(segment.startMs) + " – " +
-                                            formatTimestamp(segment.endMs) + "]\n" + normalizeTranscriptText(segment.text)
-                                    }
+                                    transcriptText = formatTranscriptSegments(result.segments)
                                     transcriptStatus = if (result.segments.isEmpty()) {
                                         "Đã chạy ASR nhưng chưa nhận ra lời nói rõ ràng trong tệp."
                                     } else {
@@ -494,7 +512,7 @@ private fun MeetingNoteHome(
                     }
                     if (transcriptText.isNotBlank()) {
                         Text(
-                            "Các đoạn nhận dạng được chia tại khoảng im lặng dài từ 5 giây; thời gian là mốc theo đoạn, chưa phải thời điểm chính xác của từng từ. Chạm một đoạn để nghe từ vị trí đó.",
+                            "Các đoạn được chia theo mức năng lượng thích ứng và khoảng dừng tự nhiên; thời gian là mốc theo đoạn, chưa phải thời điểm chính xác của từng từ. Chạm một đoạn để nghe và chỉnh sửa nội dung.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -525,18 +543,27 @@ private fun MeetingNoteHome(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )
-                                        Text(normalizeTranscriptText(segment.text), style = MaterialTheme.typography.bodyMedium)
+                                        OutlinedTextField(
+                                            value = segment.text,
+                                            onValueChange = { editedText ->
+                                                val updated = transcriptSegments.toMutableList()
+                                                updated[index] = segment.copy(text = editedText)
+                                                transcriptSegments = updated
+                                                transcriptText = formatTranscriptSegments(updated)
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            minLines = 2,
+                                            maxLines = 6,
+                                            label = { Text("Nội dung đoạn") }
+                                        )
                                     }
                                 }
                             }
                         }
-                        OutlinedTextField(
-                            value = transcriptText,
-                            onValueChange = { transcriptText = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            minLines = 8,
-                            maxLines = 24,
-                            label = { Text("Toàn văn transcript (có thể chỉnh sửa)") }
+                        Text(
+                            "Bạn có thể sửa trực tiếp từng đoạn ở trên. MeetingNote tự lưu bản nháp cục bộ và khôi phục khi mở lại cùng tệp audio.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         OutlinedButton(
                             onClick = {
@@ -593,14 +620,14 @@ private fun MeetingNoteHome(
             Text("Engine ASR", style = MaterialTheme.typography.titleMedium)
             Text("Gipformer 1.5 · 68M · INT8 · Sherpa-ONNX 2.0.4", fontWeight = FontWeight.SemiBold)
             Text(
-                "Tự bỏ qua khoảng im lặng từ 5 giây bằng bộ dò năng lượng âm thanh chạy cục bộ; giữ 350 ms đệm ở rìa lời nói. Phụ đề tô sáng theo từng đoạn khi phát lại; chưa có timestamp từng từ hoặc phân biệt người nói.",
+                "Chia đoạn bằng ngưỡng năng lượng thích ứng, ngưỡng bật/tắt có độ trễ và khoảng dừng tự nhiên; giữ 250 ms đệm ở rìa lời nói. Phụ đề tô sáng theo từng đoạn khi phát lại; chưa có timestamp từng từ hoặc phân biệt người nói.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
         Text(
-            "MeetingNote 0.4.2 · Bản ghi và transcript mặc định lưu cục bộ; có thể chủ động xuất TXT qua hộp thoại Android.",
+            "MeetingNote 0.5.0 · Bản ghi, transcript và bản nháp chỉnh sửa được lưu cục bộ; có thể chủ động xuất TXT.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -616,6 +643,54 @@ private fun normalizeTranscriptText(raw: String): String {
     }
     return sentenceCased.replaceFirstChar { char ->
         if (char.isLowerCase()) char.titlecase(Locale.forLanguageTag("vi-VN")) else char.toString()
+    }
+}
+
+private fun formatTranscriptSegments(segments: List<TranscriptSegment>): String =
+    segments.joinToString("\n\n") { segment ->
+        "[" + formatTimestamp(segment.startMs) + " – " + formatTimestamp(segment.endMs) + "]\n" + segment.text.trim()
+    }
+
+private fun transcriptDraftFile(context: android.content.Context, audio: AudioSelection): File {
+    val key = MessageDigest.getInstance("SHA-256")
+        .digest(audio.uri.toString().toByteArray(Charsets.UTF_8))
+        .take(12)
+        .joinToString("") { "%02x".format(it) }
+    return File(File(context.filesDir, "transcripts").apply { mkdirs() }, "draft_" + key + ".json")
+}
+
+private fun saveTranscriptDraft(context: android.content.Context, audio: AudioSelection, segments: List<TranscriptSegment>) {
+    val root = JSONObject()
+        .put("audioUri", audio.uri.toString())
+        .put("audioName", audio.name)
+        .put("segments", JSONArray().apply {
+            segments.forEach { segment ->
+                put(JSONObject()
+                    .put("startMs", segment.startMs)
+                    .put("endMs", segment.endMs)
+                    .put("text", segment.text)
+                    .put("speakerId", segment.speakerId))
+            }
+        })
+    transcriptDraftFile(context, audio).writeText(root.toString(), Charsets.UTF_8)
+}
+
+private fun loadTranscriptDraft(context: android.content.Context, audio: AudioSelection): List<TranscriptSegment>? {
+    val file = transcriptDraftFile(context, audio)
+    if (!file.isFile) return null
+    val root = JSONObject(file.readText(Charsets.UTF_8))
+    if (root.optString("audioUri") != audio.uri.toString()) return null
+    val items = root.optJSONArray("segments") ?: return null
+    return buildList {
+        for (index in 0 until items.length()) {
+            val item = items.optJSONObject(index) ?: continue
+            add(TranscriptSegment(
+                startMs = item.optLong("startMs"),
+                endMs = item.optLong("endMs"),
+                text = item.optString("text"),
+                speakerId = item.optString("speakerId").takeIf { it.isNotBlank() }
+            ))
+        }
     }
 }
 
