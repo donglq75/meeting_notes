@@ -36,6 +36,7 @@ Nếu chưa có mô hình AI chạy local đáp ứng yêu cầu, dùng quy tắ
 - [Kiến trúc](docs/ARCHITECTURE.md)
 - [Chính sách bảo mật](docs/SECURITY.md)
 - [Lộ trình](docs/ROADMAP.md)
+- [Ký APK Release](docs/RELEASE_SIGNING.md)
 
 ## Trạng thái
 

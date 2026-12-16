@@ -1,0 +1,96 @@
+package com.donglq.meetingnote
+
+import android.content.Context
+import java.io.File
+import java.security.MessageDigest
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal data class SegmentAnnotation(
+    val note: String = "",
+    val category: String = "",
+    val highlighted: Boolean = false,
+    val hashtags: String = ""
+)
+
+internal data class TimedMeetingNote(val timestampMs: Long, val text: String)
+
+internal data class MeetingWorkspace(
+    val title: String = "",
+    val notes: String = "",
+    val keywords: String = "",
+    val timedNotes: List<TimedMeetingNote> = emptyList(),
+    val segmentAnnotations: Map<String, SegmentAnnotation> = emptyMap()
+)
+
+private fun workspaceFile(context: Context, audioUri: String): File {
+    val key = MessageDigest.getInstance("SHA-256")
+        .digest(audioUri.toByteArray(Charsets.UTF_8))
+        .take(12)
+        .joinToString("") { "%02x".format(it) }
+    return File(File(context.filesDir, "workspaces").apply { mkdirs() }, "meeting_" + key + ".json")
+}
+
+internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWorkspace {
+    val file = workspaceFile(context, audioUri)
+    if (!file.isFile) return MeetingWorkspace()
+    return runCatching {
+        val root = JSONObject(file.readText(Charsets.UTF_8))
+        if (root.optString("audioUri") != audioUri) return@runCatching MeetingWorkspace()
+        val annotations = linkedMapOf<String, SegmentAnnotation>()
+        val source = root.optJSONObject("segmentAnnotations")
+        if (source != null) {
+            val keys = source.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val item = source.optJSONObject(key) ?: continue
+                annotations[key] = SegmentAnnotation(
+                    note = item.optString("note"),
+                    category = item.optString("category"),
+                    highlighted = item.optBoolean("highlighted"),
+                    hashtags = item.optString("hashtags")
+                )
+            }
+        }
+        val timedNotes = buildList {
+            val items = root.optJSONArray("timedNotes") ?: JSONArray()
+            for (index in 0 until items.length()) {
+                val item = items.optJSONObject(index) ?: continue
+                val text = item.optString("text").trim()
+                if (text.isNotEmpty()) add(TimedMeetingNote(item.optLong("timestampMs"), text))
+            }
+        }
+        MeetingWorkspace(
+            title = root.optString("title"),
+            notes = root.optString("notes"),
+            keywords = root.optString("keywords"),
+            timedNotes = timedNotes,
+            segmentAnnotations = annotations
+        )
+    }.getOrDefault(MeetingWorkspace())
+}
+
+internal fun saveMeetingWorkspace(context: Context, audioUri: String, workspace: MeetingWorkspace) {
+    val root = JSONObject()
+        .put("audioUri", audioUri)
+        .put("title", workspace.title)
+        .put("notes", workspace.notes)
+        .put("keywords", workspace.keywords)
+        .put("timedNotes", JSONArray().apply {
+            workspace.timedNotes.forEach { note ->
+                put(JSONObject().put("timestampMs", note.timestampMs).put("text", note.text))
+            }
+        })
+        .put("segmentAnnotations", JSONObject().apply {
+            workspace.segmentAnnotations.forEach { (key, value) ->
+                put(key, JSONObject()
+                    .put("note", value.note)
+                    .put("category", value.category)
+                    .put("highlighted", value.highlighted)
+                    .put("hashtags", value.hashtags))
+            }
+        })
+    workspaceFile(context, audioUri).writeText(root.toString(), Charsets.UTF_8)
+}
+
+internal fun segmentAnnotationKey(startMs: Long, endMs: Long): String = "${startMs}_${endMs}"

@@ -4,20 +4,21 @@
 
 - [x] Tạo repository riêng và đặt nguyên tắc offline-only.
 - [x] Phác thảo ranh giới module và hướng tích hợp VG.
-- [ ] Chốt thiết bị/phiên bản Android mục tiêu.
+- [x] Chọn thiết bị thử nghiệm đầu tiên: OnePlus 11.
+- [ ] Xác minh phiên bản Android thực tế trên thiết bị thử nghiệm.
 - [ ] Kiểm tra giấy phép, kích thước, ABI và yêu cầu runtime của các model.
-- [ ] Chọn định dạng audio nội bộ và schema transcript.
+- [x] Định nghĩa schema transcript và metadata ASR ban đầu.
 
 ## Phase 1 — MVP ghi âm và transcript
 
-- [ ] Tạo skeleton Android Kotlin.
+- [x] Tạo skeleton Android Kotlin + Jetpack Compose.
 - [ ] Ghi âm local, tạm dừng/tiếp tục và khôi phục phiên ghi.
-- [ ] Import audio từ bộ nhớ theo thao tác của người dùng.
+- [x] Import audio bằng Android Storage Access Framework.
 - [ ] Tích hợp một ASR local baseline.
 - [ ] Hiển thị transcript có timestamp.
 - [ ] Phát lại audio theo đoạn và chỉnh sửa transcript.
 - [ ] Xuất TXT/SRT/VTT theo thao tác chủ động.
-- [ ] Kiểm tra offline và quyền riêng tư.
+- [ ] Kiểm tra offline và quyền riêng tư trên thiết bị thật.
 
 ## Phase 2 — ASR Lab
 
