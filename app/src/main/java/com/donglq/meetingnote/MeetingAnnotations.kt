@@ -12,10 +12,13 @@ internal data class SegmentAnnotation(
     val hashtags: String = ""
 )
 
+internal data class TimedMeetingNote(val timestampMs: Long, val text: String)
+
 internal data class MeetingWorkspace(
     val title: String = "",
     val notes: String = "",
     val keywords: String = "",
+    val timedNotes: List<TimedMeetingNote> = emptyList(),
     val segmentAnnotations: Map<String, SegmentAnnotation> = emptyMap()
 )
 
@@ -48,10 +51,19 @@ internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWo
                 )
             }
         }
+        val timedNotes = buildList {
+            val items = root.optJSONArray("timedNotes") ?: JSONArray()
+            for (index in 0 until items.length()) {
+                val item = items.optJSONObject(index) ?: continue
+                val text = item.optString("text").trim()
+                if (text.isNotEmpty()) add(TimedMeetingNote(item.optLong("timestampMs"), text))
+            }
+        }
         MeetingWorkspace(
             title = root.optString("title"),
             notes = root.optString("notes"),
             keywords = root.optString("keywords"),
+            timedNotes = timedNotes,
             segmentAnnotations = annotations
         )
     }.getOrDefault(MeetingWorkspace())
@@ -63,6 +75,11 @@ internal fun saveMeetingWorkspace(context: Context, audioUri: String, workspace:
         .put("title", workspace.title)
         .put("notes", workspace.notes)
         .put("keywords", workspace.keywords)
+        .put("timedNotes", JSONArray().apply {
+            workspace.timedNotes.forEach { note ->
+                put(JSONObject().put("timestampMs", note.timestampMs).put("text", note.text))
+            }
+        })
         .put("segmentAnnotations", JSONObject().apply {
             workspace.segmentAnnotations.forEach { (key, value) ->
                 put(key, JSONObject()
