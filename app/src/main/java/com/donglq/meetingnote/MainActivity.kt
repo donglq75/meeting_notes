@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.donglq.meetingnote.asr.GipformerAsrEngine
+import com.donglq.meetingnote.core.asr.TranscriptSegment
 import java.io.File
 import java.io.FileInputStream
 import java.text.SimpleDateFormat
@@ -173,6 +174,7 @@ private fun MeetingNoteHome(
     var isRecognizing by remember { mutableStateOf(false) }
     var asrProgress by remember { mutableStateOf(0f) }
     var transcriptText by remember { mutableStateOf("") }
+    var transcriptSegments by remember { mutableStateOf<List<TranscriptSegment>>(emptyList()) }
     var transcriptStatus by remember { mutableStateOf<String?>(null) }
     var transcriptError by remember { mutableStateOf<String?>(null) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
@@ -215,6 +217,7 @@ private fun MeetingNoteHome(
             transcriptError = null
             transcriptStatus = null
             transcriptText = ""
+            transcriptSegments = emptyList()
         }
     }
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -391,6 +394,7 @@ private fun MeetingNoteHome(
                                 transcriptError = null
                                 transcriptStatus = "Đang chuẩn bị nhận dạng…"
                                 transcriptText = ""
+                                transcriptSegments = emptyList()
                                 try {
                                     val input = withContext(Dispatchers.IO) {
                                         if (audio.uri.scheme == "file") {
@@ -406,6 +410,7 @@ private fun MeetingNoteHome(
                                             asrProgress = value.coerceIn(0f, 1f)
                                         }
                                     }
+                                    transcriptSegments = result.segments
                                     transcriptText = result.segments.joinToString("\n\n") { segment ->
                                         "[" + formatTimestamp(segment.startMs) + " – " +
                                             formatTimestamp(segment.endMs) + "]\n" + normalizeTranscriptText(segment.text)
@@ -443,7 +448,7 @@ private fun MeetingNoteHome(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        "Đang xử lý toàn bộ tệp âm thanh theo từng đoạn 30 giây. Lần đầu khởi tạo mô hình có thể mất thêm thời gian; không cần kết nối mạng.",
+                        "Đang dò khoảng im lặng dài trên thiết bị rồi nhận dạng từng vùng lời nói. Lần đầu khởi tạo mô hình có thể mất thêm thời gian; không cần kết nối mạng.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -466,17 +471,49 @@ private fun MeetingNoteHome(
                     }
                     if (transcriptText.isNotBlank()) {
                         Text(
-                            "Bạn có thể nghe lại bản ghi ở phía trên và sửa trực tiếp nội dung bên dưới. Mốc thời gian hiện chia theo từng đoạn 30 giây, chưa phải thời điểm chính xác của từng từ.",
+                            "Các đoạn nhận dạng được chia tại khoảng im lặng dài từ 5 giây; thời gian là mốc theo đoạn, chưa phải thời điểm chính xác của từng từ. Chạm một đoạn để nghe từ vị trí đó.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (transcriptSegments.isNotEmpty()) {
+                            Text("Phụ đề bám theo audio", fontWeight = FontWeight.SemiBold)
+                            transcriptSegments.forEachIndexed { index, segment ->
+                                val isActive = isPlaying &&
+                                    playbackPosition.toLong() >= segment.startMs &&
+                                    playbackPosition.toLong() < segment.endMs
+                                Card(
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        val target = segment.startMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                                        playbackPosition = target
+                                        runCatching { mediaPlayer?.seekTo(target) }
+                                        if (mediaPlayer != null && !isPlaying) {
+                                            runCatching { mediaPlayer?.start() }
+                                            isPlaying = true
+                                        }
+                                    },
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (isActive) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceVariant
+                                    )
+                                ) {
+                                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            "${formatTimestamp(segment.startMs)} – ${formatTimestamp(segment.endMs)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(normalizeTranscriptText(segment.text), style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                }
+                            }
+                        }
                         OutlinedTextField(
                             value = transcriptText,
                             onValueChange = { transcriptText = it },
                             modifier = Modifier.fillMaxWidth(),
                             minLines = 8,
                             maxLines = 24,
-                            label = { Text("Nội dung nhận dạng (có thể chỉnh sửa)") }
+                            label = { Text("Toàn văn transcript (có thể chỉnh sửa)") }
                         )
                         OutlinedButton(
                             onClick = {
@@ -517,14 +554,14 @@ private fun MeetingNoteHome(
             Text("Engine ASR", style = MaterialTheme.typography.titleMedium)
             Text("Gipformer 1.5 · 68M · INT8 · Sherpa-ONNX 2.0.4", fontWeight = FontWeight.SemiBold)
             Text(
-                "Nhận dạng theo từng đoạn 30 giây để có mốc thời gian thô và giảm bộ nhớ đỉnh. Chưa có phân biệt người nói; chất lượng sẽ được đánh giá bằng bản ghi họp thực tế của bạn.",
+                "Tự bỏ qua khoảng im lặng từ 5 giây bằng bộ dò năng lượng âm thanh chạy cục bộ; giữ 350 ms đệm ở rìa lời nói. Phụ đề tô sáng theo từng đoạn khi phát lại; chưa có timestamp từng từ hoặc phân biệt người nói.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
         Text(
-            "MeetingNote 0.3.0 · Mọi bản ghi và transcript được lưu trong vùng dữ liệu riêng của ứng dụng.",
+            "MeetingNote 0.4.0 · Mọi bản ghi và transcript được lưu trong vùng dữ liệu riêng của ứng dụng.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
