@@ -3,9 +3,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
 android {
     namespace = "com.donglq.meetingnote"
     compileSdk = 35
+
     defaultConfig {
         applicationId = "com.donglq.meetingnote"
         minSdk = 26
@@ -14,8 +16,19 @@ android {
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+
+    signingConfigs {
+        create("release") {
+            storeFile = file("meetingnote-upload.jks")
+            storePassword = System.getenv("MEETINGNOTE_KEYSTORE_PASSWORD") ?: ""
+            keyAlias = "meetingnote-upload"
+            keyPassword = System.getenv("MEETINGNOTE_KEYSTORE_PASSWORD") ?: ""
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
@@ -24,6 +37,7 @@ android {
             versionNameSuffix = "-debug"
         }
     }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -33,6 +47,7 @@ android {
     sourceSets.getByName("main").java.srcDir("../core")
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
 }
+
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.02.00"))
     implementation("androidx.activity:activity-compose:1.10.1")
