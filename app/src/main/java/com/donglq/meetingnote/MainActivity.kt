@@ -33,6 +33,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Divider
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -181,6 +182,11 @@ private fun MeetingNoteHome(
     var transcriptSegments by remember { mutableStateOf<List<TranscriptSegment>>(emptyList()) }
     var transcriptStatus by remember { mutableStateOf<String?>(null) }
     var transcriptError by remember { mutableStateOf<String?>(null) }
+    var meetingTitle by remember { mutableStateOf("") }
+    var meetingNotes by remember { mutableStateOf("") }
+    var meetingKeywords by remember { mutableStateOf("") }
+    var segmentAnnotations by remember { mutableStateOf<Map<String, SegmentAnnotation>>(emptyMap()) }
+    var workspaceLoadedFor by remember { mutableStateOf<String?>(null) }
     var exportTextPending by remember { mutableStateOf<String?>(null) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
@@ -200,6 +206,33 @@ private fun MeetingNoteHome(
         while (isPlaying && mediaPlayer != null) {
             playbackPosition = runCatching { mediaPlayer?.currentPosition ?: 0 }.getOrDefault(0)
             delay(250)
+        }
+    }
+
+    LaunchedEffect(selectedAudio?.uri) {
+        val audio = selectedAudio ?: return@LaunchedEffect
+        workspaceLoadedFor = null
+        val workspace = withContext(Dispatchers.IO) {
+            loadMeetingWorkspace(context, audio.uri.toString())
+        }
+        if (selectedAudio?.uri == audio.uri) {
+            meetingTitle = workspace.title
+            meetingNotes = workspace.notes
+            meetingKeywords = workspace.keywords
+            segmentAnnotations = workspace.segmentAnnotations
+            workspaceLoadedFor = audio.uri.toString()
+        }
+    }
+
+    LaunchedEffect(selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords, segmentAnnotations, workspaceLoadedFor) {
+        val audio = selectedAudio ?: return@LaunchedEffect
+        if (workspaceLoadedFor != audio.uri.toString()) return@LaunchedEffect
+        delay(500)
+        runCatching {
+            withContext(Dispatchers.IO) {
+                saveMeetingWorkspace(context, audio.uri.toString(),
+                    MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, segmentAnnotations))
+            }
         }
     }
 
@@ -499,6 +532,28 @@ private fun MeetingNoteHome(
             }
         }
 
+        if (selectedAudio != null) {
+            Card {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Sổ ghi chép cuộc họp", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text("Ghi chú và từ khóa được lưu riêng với audio, hoàn toàn trên điện thoại.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedTextField(value = meetingTitle, onValueChange = { meetingTitle = it },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Tên cuộc họp") })
+                    OutlinedTextField(value = meetingKeywords, onValueChange = { meetingKeywords = it },
+                        modifier = Modifier.fillMaxWidth(), minLines = 2,
+                        label = { Text("Keywords / hashtag chung (phân cách bằng dấu phẩy)") },
+                        placeholder = { Text("#DuAnABC, #BVTC, #TienDo, anh Phong") })
+                    OutlinedTextField(value = meetingNotes, onValueChange = { meetingNotes = it },
+                        modifier = Modifier.fillMaxWidth(), minLines = 3,
+                        label = { Text("Ghi chú chung của cuộc họp") },
+                        placeholder = { Text("Ghi nhanh ý chính, nội dung cần hỏi lại, kết luận…") })
+                    Text(if (workspaceLoadedFor == selectedAudio?.uri.toString()) "Tự lưu trên thiết bị" else "Đang khôi phục ghi chú…",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+
         transcriptError?.let {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                 Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onErrorContainer)
@@ -535,7 +590,8 @@ private fun MeetingNoteHome(
                                         }
                                     },
                                     colors = CardDefaults.cardColors(
-                                        containerColor = if (isActive) MaterialTheme.colorScheme.primaryContainer
+                                        containerColor = if (segmentAnnotations[segmentAnnotationKey(segment.startMs, segment.endMs)]?.highlighted == true) MaterialTheme.colorScheme.tertiaryContainer
+                                        else if (isActive) MaterialTheme.colorScheme.primaryContainer
                                         else MaterialTheme.colorScheme.surfaceVariant
                                     )
                                 ) {
@@ -558,6 +614,35 @@ private fun MeetingNoteHome(
                                             maxLines = 6,
                                             label = { Text("Nội dung đoạn") }
                                         )
+
+                                        val annotationKey = segmentAnnotationKey(segment.startMs, segment.endMs)
+                                        val annotation = segmentAnnotations[annotationKey] ?: SegmentAnnotation()
+                                        OutlinedTextField(value = annotation.note, onValueChange = { value ->
+                                            segmentAnnotations = segmentAnnotations + (annotationKey to annotation.copy(note = value))
+                                        }, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4,
+                                            label = { Text("Ghi chú của tôi cho đoạn này") },
+                                            placeholder = { Text("Ghi nhanh ý kiến, việc cần làm hoặc nội dung cần hỏi lại…") })
+                                        OutlinedTextField(value = annotation.hashtags, onValueChange = { value ->
+                                            segmentAnnotations = segmentAnnotations + (annotationKey to annotation.copy(hashtags = value))
+                                        }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                                            label = { Text("Keywords / hashtag của đoạn") },
+                                            placeholder = { Text("#AnhPhong, #TienDo") })
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            FilterChip(selected = annotation.highlighted, onClick = {
+                                                segmentAnnotations = segmentAnnotations + (annotationKey to annotation.copy(highlighted = !annotation.highlighted))
+                                            }, label = { Text("Nổi bật") })
+                                            FilterChip(selected = annotation.category == "Quyết định", onClick = {
+                                                segmentAnnotations = segmentAnnotations + (annotationKey to annotation.copy(category = if (annotation.category == "Quyết định") "" else "Quyết định"))
+                                            }, label = { Text("Quyết định") })
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            FilterChip(selected = annotation.category == "Việc cần làm", onClick = {
+                                                segmentAnnotations = segmentAnnotations + (annotationKey to annotation.copy(category = if (annotation.category == "Việc cần làm") "" else "Việc cần làm"))
+                                            }, label = { Text("Việc cần làm") })
+                                            FilterChip(selected = annotation.category == "Cần xác minh", onClick = {
+                                                segmentAnnotations = segmentAnnotations + (annotationKey to annotation.copy(category = if (annotation.category == "Cần xác minh") "" else "Cần xác minh"))
+                                            }, label = { Text("Cần xác minh") })
+                                        }
                                     }
                                 }
                             }
@@ -629,7 +714,7 @@ private fun MeetingNoteHome(
         }
 
         Text(
-            "MeetingNote 0.5.0 · Bản ghi, transcript và bản nháp chỉnh sửa được lưu cục bộ; có thể chủ động xuất TXT.",
+            "MeetingNote 0.6.0 · Audio, transcript, ghi chú, highlight và hashtag được lưu cục bộ.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
