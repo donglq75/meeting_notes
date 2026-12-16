@@ -17,13 +17,16 @@ internal data class TimedMeetingNote(val timestampMs: Long, val text: String)
 
 internal data class PersonalReviewNote(val quote: String, val type: String, val note: String)
 
+internal data class TranscriptHighlight(val start: Int, val end: Int, val colorHex: String)
+
 internal data class MeetingWorkspace(
     val title: String = "",
     val notes: String = "",
     val keywords: String = "",
     val timedNotes: List<TimedMeetingNote> = emptyList(),
     val segmentAnnotations: Map<String, SegmentAnnotation> = emptyMap(),
-    val personalReviewNotes: List<PersonalReviewNote> = emptyList()
+    val personalReviewNotes: List<PersonalReviewNote> = emptyList(),
+    val transcriptHighlights: List<TranscriptHighlight> = emptyList()
 )
 
 private fun workspaceFile(context: Context, audioUri: String): File {
@@ -63,6 +66,16 @@ internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWo
                 if (text.isNotEmpty()) add(TimedMeetingNote(item.optLong("timestampMs"), text))
             }
         }
+        val transcriptHighlights = buildList {
+            val items = root.optJSONArray("transcriptHighlights") ?: JSONArray()
+            for (index in 0 until items.length()) {
+                val item = items.optJSONObject(index) ?: continue
+                val start = item.optInt("start")
+                val end = item.optInt("end")
+                val color = item.optString("colorHex")
+                if (start >= 0 && end > start && color.isNotBlank()) add(TranscriptHighlight(start, end, color))
+            }
+        }
         val personalReviewNotes = buildList {
             val items = root.optJSONArray("personalReviewNotes") ?: JSONArray()
             for (index in 0 until items.length()) {
@@ -76,7 +89,8 @@ internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWo
             keywords = root.optString("keywords"),
             timedNotes = timedNotes,
             segmentAnnotations = annotations,
-            personalReviewNotes = personalReviewNotes
+            personalReviewNotes = personalReviewNotes,
+            transcriptHighlights = transcriptHighlights
         )
     }.getOrDefault(MeetingWorkspace())
 }
@@ -90,6 +104,11 @@ internal fun saveMeetingWorkspace(context: Context, audioUri: String, workspace:
         .put("timedNotes", JSONArray().apply {
             workspace.timedNotes.forEach { note ->
                 put(JSONObject().put("timestampMs", note.timestampMs).put("text", note.text))
+            }
+        })
+        .put("transcriptHighlights", JSONArray().apply {
+            workspace.transcriptHighlights.forEach { item ->
+                put(JSONObject().put("start", item.start).put("end", item.end).put("colorHex", item.colorHex))
             }
         })
         .put("personalReviewNotes", JSONArray().apply {
