@@ -5,6 +5,7 @@ import android.media.MediaRecorder
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -82,7 +83,8 @@ class MainActivity : ComponentActivity() {
                     MeetingNoteHome(
                         describeAudio = ::describeAudio,
                         startRecording = ::startRecording,
-                        stopRecording = ::stopRecording
+                        stopRecording = ::stopRecording,
+                        activeRecordingSelection = ::activeRecordingSelection
                     )
                 }
             }
@@ -131,6 +133,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun activeRecordingSelection(): AudioSelection? {
+        val output = activeRecording ?: return null
+        return AudioSelection(Uri.fromFile(output), output.name, output.length())
+    }
+
     private fun stopRecording(): AudioSelection? {
         val recorder = mediaRecorder ?: return null
         val output = activeRecording
@@ -167,7 +174,8 @@ private data class AudioSelection(val uri: Uri, val name: String, val sizeBytes:
 private fun MeetingNoteHome(
     describeAudio: (Uri) -> AudioSelection,
     startRecording: () -> String?,
-    stopRecording: () -> AudioSelection?
+    stopRecording: () -> AudioSelection?,
+    activeRecordingSelection: () -> AudioSelection?
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -185,6 +193,9 @@ private fun MeetingNoteHome(
     var meetingTitle by remember { mutableStateOf("") }
     var meetingNotes by remember { mutableStateOf("") }
     var meetingKeywords by remember { mutableStateOf("") }
+    var timedNotes by remember { mutableStateOf<List<TimedMeetingNote>>(emptyList()) }
+    var quickNoteText by remember { mutableStateOf("") }
+    var recordingStartedAtElapsed by remember { mutableStateOf<Long?>(null) }
     var segmentAnnotations by remember { mutableStateOf<Map<String, SegmentAnnotation>>(emptyMap()) }
     var workspaceLoadedFor by remember { mutableStateOf<String?>(null) }
     var exportTextPending by remember { mutableStateOf<String?>(null) }
@@ -219,19 +230,20 @@ private fun MeetingNoteHome(
             meetingTitle = workspace.title
             meetingNotes = workspace.notes
             meetingKeywords = workspace.keywords
+            timedNotes = workspace.timedNotes
             segmentAnnotations = workspace.segmentAnnotations
             workspaceLoadedFor = audio.uri.toString()
         }
     }
 
-    LaunchedEffect(selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords, segmentAnnotations, workspaceLoadedFor) {
+    LaunchedEffect(selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, workspaceLoadedFor) {
         val audio = selectedAudio ?: return@LaunchedEffect
         if (workspaceLoadedFor != audio.uri.toString()) return@LaunchedEffect
         delay(500)
         runCatching {
             withContext(Dispatchers.IO) {
                 saveMeetingWorkspace(context, audio.uri.toString(),
-                    MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, segmentAnnotations))
+                    MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations))
             }
         }
     }
@@ -303,6 +315,11 @@ private fun MeetingNoteHome(
         if (granted) {
             recordingError = startRecording()
             isRecording = recordingError == null
+            if (isRecording) {
+                selectedAudio = activeRecordingSelection()
+                recordingStartedAtElapsed = SystemClock.elapsedRealtime()
+                quickNoteText = ""
+            }
         } else {
             recordingError = "Bạn chưa cấp quyền micro. Có thể bật quyền này trong Cài đặt ứng dụng."
         }
@@ -354,6 +371,7 @@ private fun MeetingNoteHome(
                         onClick = {
                             selectedAudio = stopRecording()
                             isRecording = false
+                            recordingStartedAtElapsed = null
                             if (selectedAudio == null) recordingError = "Bản ghi quá ngắn hoặc không thể hoàn tất. Hãy thử ghi lại."
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -548,6 +566,60 @@ private fun MeetingNoteHome(
                         modifier = Modifier.fillMaxWidth(), minLines = 3,
                         label = { Text("Ghi chú chung của cuộc họp") },
                         placeholder = { Text("Ghi nhanh ý chính, nội dung cần hỏi lại, kết luận…") })
+                    Text("Ghi chú nhanh theo thời điểm", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (isRecording) "Đang ghi âm · mốc hiện tại " + formatTimestamp(
+                            (SystemClock.elapsedRealtime() - (recordingStartedAtElapsed ?: SystemClock.elapsedRealtime())).coerceAtLeast(0L)
+                        ) else if (isPlaying) "Đang nghe lại · mốc hiện tại " + formatTimestamp(playbackPosition.toLong())
+                        else "Có thể thêm ghi chú tại vị trí đang nghe hoặc ghi chú chung.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(value = quickNoteText, onValueChange = { quickNoteText = it },
+                        modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4,
+                        label = { Text("Ghi nhanh ý vừa trao đổi") },
+                        placeholder = { Text("Ví dụ: Anh Phong xác nhận bàn giao ngày 15/01…") })
+                    Button(
+                        onClick = {
+                            val note = quickNoteText.trim()
+                            if (note.isNotEmpty()) {
+                                val timestamp = if (isRecording) {
+                                    (SystemClock.elapsedRealtime() - (recordingStartedAtElapsed ?: SystemClock.elapsedRealtime())).coerceAtLeast(0L)
+                                } else playbackPosition.toLong().coerceAtLeast(0L)
+                                timedNotes = (timedNotes + TimedMeetingNote(timestamp, note)).sortedBy { it.timestampMs }
+                                quickNoteText = ""
+                            }
+                        },
+                        enabled = quickNoteText.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (isRecording) "Lưu ghi chú tại thời điểm ghi âm" else "Lưu ghi chú tại mốc đang nghe") }
+                    if (timedNotes.isNotEmpty()) {
+                        Text("Ghi chú theo dòng thời gian", fontWeight = FontWeight.SemiBold)
+                        timedNotes.forEachIndexed { noteIndex, note ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    if (!isRecording) {
+                                        val target = note.timestampMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                                        playbackPosition = target
+                                        runCatching { mediaPlayer?.seekTo(target) }
+                                        if (mediaPlayer != null && !isPlaying) {
+                                            runCatching { mediaPlayer?.start() }
+                                            isPlaying = true
+                                        }
+                                    }
+                                }.padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(formatTimestamp(note.timestampMs), style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary)
+                                Text(note.text, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Text("×", modifier = Modifier.clickable {
+                                    timedNotes = timedNotes.filterIndexed { index, _ -> index != noteIndex }
+                                }, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
                     Text(if (workspaceLoadedFor == selectedAudio?.uri.toString()) "Tự lưu trên thiết bị" else "Đang khôi phục ghi chú…",
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 }
