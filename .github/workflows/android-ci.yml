@@ -64,6 +64,9 @@ jobs:
             exit 1
           fi
 
+      - name: Run local unit tests
+        run: gradle --no-daemon :app:testDebugUnitTest
+
       - name: Restore or create persistent test-only debug signing key
         shell: bash
         run: |
