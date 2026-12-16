@@ -634,18 +634,6 @@ private fun MeetingNoteHome(
     }
 }
 
-private fun normalizeTranscriptText(raw: String): String {
-    val lowered = raw.trim().lowercase(Locale.forLanguageTag("vi-VN"))
-    if (lowered.isEmpty()) return lowered
-    val sentenceStarts = Regex("([.!?]\\s+)([\\p{L}])")
-    val sentenceCased = sentenceStarts.replace(lowered) { match ->
-        match.groupValues[1] + match.groupValues[2].uppercase(Locale.forLanguageTag("vi-VN"))
-    }
-    return sentenceCased.replaceFirstChar { char ->
-        if (char.isLowerCase()) char.titlecase(Locale.forLanguageTag("vi-VN")) else char.toString()
-    }
-}
-
 private fun formatTranscriptSegments(segments: List<TranscriptSegment>): String =
     segments.joinToString("\n\n") { segment ->
         "[" + formatTimestamp(segment.startMs) + " – " + formatTimestamp(segment.endMs) + "]\n" + segment.text.trim()
