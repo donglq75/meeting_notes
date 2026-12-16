@@ -57,21 +57,24 @@ internal object SpeechSegmenter {
         if (runStart >= 0 && (frameCount - runStart) * FRAME_MS >= MIN_ACTIVE_MS) {
             rawRuns += runStart to frameCount
         }
-        // If the gate cannot confidently detect activity, keep the complete audio.
-        // This conservative fallback avoids silently losing quiet speech.
-        if (rawRuns.isEmpty()) return listOf(0 until samples.size)
-
+        // If the gate cannot confidently distinguish speech from noise, keep
+        // the complete audio. Still split long recordings so ASR never receives
+        // one unbounded chunk and quiet speech is not silently discarded.
         val merged = ArrayList<Pair<Int, Int>>()
-        var current = rawRuns.first()
-        for (next in rawRuns.drop(1)) {
-            if ((next.first - current.second) * FRAME_MS <= MERGE_GAP_MS) {
-                current = current.first to next.second
-            } else {
-                merged += current
-                current = next
+        if (rawRuns.isEmpty()) {
+            merged += 0 to frameCount
+        } else {
+            var current = rawRuns.first()
+            for (next in rawRuns.drop(1)) {
+                if ((next.first - current.second) * FRAME_MS <= MERGE_GAP_MS) {
+                    current = current.first to next.second
+                } else {
+                    merged += current
+                    current = next
+                }
             }
+            merged += current
         }
-        merged += current
 
         val maxFrames = (MAX_CHUNK_MS / FRAME_MS).coerceAtLeast(1)
         val targetFrames = (TARGET_CHUNK_MS / FRAME_MS).coerceAtLeast(1)
