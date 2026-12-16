@@ -64,6 +64,30 @@ jobs:
             exit 1
           fi
 
+      - name: Restore or create persistent test-only debug signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .signing app
+          if [ -f .signing/meetingnote-debug.jks ]; then
+            cp .signing/meetingnote-debug.jks app/meetingnote-debug.jks
+          else
+            keytool -genkeypair -noprompt \
+              -keystore .signing/meetingnote-debug.jks \
+              -storetype JKS \
+              -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android \
+              -dname "CN=Android Debug, OU=MeetingNote, O=MeetingNote, L=Hanoi, ST=Hanoi, C=VN"
+            cp .signing/meetingnote-debug.jks app/meetingnote-debug.jks
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f .signing/meetingnote-debug.jks
+            git commit -m "[skip ci] Persist test-only debug signing key"
+            git push
+          fi
+          keytool -list -keystore app/meetingnote-debug.jks -storepass android -alias androiddebugkey >/dev/null
+
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
 
@@ -104,7 +128,7 @@ jobs:
 
       - name: Remove temporary signing key
         if: always()
-        run: rm -f app/meetingnote-upload.jks
+        run: rm -f app/meetingnote-upload.jks app/meetingnote-debug.jks
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
