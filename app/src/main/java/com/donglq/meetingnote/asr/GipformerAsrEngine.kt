@@ -164,7 +164,8 @@ private object LocalSilenceGate {
             kotlin.math.sqrt(energy / (end - start).coerceAtLeast(1))
         }
         val sorted = rms.sorted()
-        val noiseFloor = sorted[(sorted.size * 0.20).coerceIn(0, sorted.lastIndex)]
+        val noiseFloorIndex = (sorted.size * 0.20).toInt().coerceIn(0, sorted.lastIndex)
+        val noiseFloor = sorted[noiseFloorIndex]
         val peak = sorted.lastOrNull() ?: 0.0
         val threshold = maxOf(0.0035, noiseFloor * 1.8, peak * 0.025)
         val active = BooleanArray(frameCount) { rms[it] >= threshold }
