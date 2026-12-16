@@ -26,6 +26,44 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
+      - name: Prepare bundled offline ASR runtime and model
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Pin sherpa-onnx runtime and compile its Kotlin/JNI API into this APK.
+          git clone --depth 1 --branch v2.0.4 https://github.com/k2-fsa/sherpa-onnx.git /tmp/sherpa-onnx
+          curl --fail --location --retry 3 \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-android.tar.bz2 \
+            --output /tmp/sherpa-onnx-android.tar.bz2
+          mkdir -p /tmp/sherpa-onnx-release
+          tar -xjf /tmp/sherpa-onnx-android.tar.bz2 -C /tmp/sherpa-onnx-release
+
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp -v /tmp/sherpa-onnx-release/jniLibs/arm64-v8a/*.so app/src/main/jniLibs/arm64-v8a/
+          mkdir -p app/src/main/java/com/k2fsa/sherpa/onnx
+          cp -v /tmp/sherpa-onnx/android/SherpaOnnxAar/sherpa_onnx/src/main/java/com/k2fsa/sherpa/onnx/*.kt \
+            app/src/main/java/com/k2fsa/sherpa/onnx/
+
+          # Pin model weights to an immutable Hugging Face revision.
+          model_dir="app/src/main/assets/gipformer"
+          model_revision="dd9227dcd8705c13f33bdbe59728d546ab94480f"
+          model_base="https://huggingface.co/g-group-ai-lab/gipformer1.5-68M-rnnt/resolve/${model_revision}"
+          mkdir -p "${model_dir}"
+          for model_file in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do
+            curl --fail --location --retry 3 --retry-delay 2 \
+              "${model_base}/${model_file}?download=true" \
+              --output "${model_dir}/${model_file}"
+            test -s "${model_dir}/${model_file}"
+          done
+          printf '%s\n' "${model_revision}" > "${model_dir}/MODEL_REVISION.txt"
+
+          # MeetingNote must never acquire the Android Internet permission.
+          if grep -R "android.permission.INTERNET" app/src/main/; then
+            echo "Internet permission is forbidden in MeetingNote."
+            exit 1
+          fi
+
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
 
