@@ -420,7 +420,7 @@ private fun MeetingNoteHome(
                     )
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
-                            enabled = !isPreparingAudio,
+                            enabled = !isPreparingAudio && !isRecording,
                             onClick = {
                                 playbackError = null
                                 try {
@@ -471,7 +471,7 @@ private fun MeetingNoteHome(
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
-                    if (playbackDuration > 0) {
+                    if (playbackDuration > 0 && !isRecording) {
                         Slider(
                             value = playbackPosition.toFloat().coerceIn(0f, playbackDuration.toFloat()) / playbackDuration.toFloat(),
                             onValueChange = { fraction ->
