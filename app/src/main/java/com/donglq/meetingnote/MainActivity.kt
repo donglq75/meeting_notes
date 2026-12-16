@@ -1,5 +1,6 @@
 package com.donglq.meetingnote
 
+import android.content.Intent
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Bundle
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
@@ -28,23 +30,32 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Divider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.donglq.meetingnote.asr.GipformerAsrEngine
 import java.io.File
+import java.io.FileInputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private var mediaRecorder: MediaRecorder? = null
@@ -85,7 +96,7 @@ class MainActivity : ComponentActivity() {
         return try {
             val directory = File(filesDir, "recordings").apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val output = File(directory, "MeetingNote_$stamp.m4a")
+            val output = File(directory, "MeetingNote_" + stamp + ".m4a")
             val recorder = MediaRecorder()
             recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
@@ -145,12 +156,32 @@ private fun MeetingNoteHome(
     startRecording: () -> String?,
     stopRecording: () -> AudioSelection?
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val asrEngine = remember(context) { GipformerAsrEngine(context.applicationContext) }
+
     var selectedAudio by remember { mutableStateOf<AudioSelection?>(null) }
     var isRecording by remember { mutableStateOf(false) }
     var recordingError by remember { mutableStateOf<String?>(null) }
+    var isRecognizing by remember { mutableStateOf(false) }
+    var asrProgress by remember { mutableStateOf(0f) }
+    var transcriptText by remember { mutableStateOf("") }
+    var transcriptStatus by remember { mutableStateOf<String?>(null) }
+    var transcriptError by remember { mutableStateOf<String?>(null) }
+
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        selectedAudio = uri?.let(describeAudio)
-        recordingError = null
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            selectedAudio = describeAudio(uri)
+            recordingError = null
+            transcriptError = null
+            transcriptStatus = null
+            transcriptText = ""
+        }
     }
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
@@ -168,11 +199,12 @@ private fun MeetingNoteHome(
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("MeetingNote", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             Text(
-                "Ghi nhận cuộc họp · Xử lý hoàn toàn trên thiết bị",
+                "Ghi nhận cuộc họp · Nhận dạng tiếng Việt ngay trên thiết bị",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
             Row(
                 modifier = Modifier.padding(16.dp),
@@ -180,15 +212,16 @@ private fun MeetingNoteHome(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.Default.Lock, contentDescription = null)
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Chế độ ngoại tuyến", fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Không có quyền Internet. Bản ghi được lưu trong vùng dữ liệu riêng của ứng dụng, không tự tải lên.",
+                        "Không khai báo quyền Internet. Audio được giải mã và nhận dạng trên máy; mô hình Gipformer 1.5 INT8 được đóng gói sẵn trong APK, không tải khi chạy.",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
             }
         }
+
         Text("Ghi âm cuộc họp", style = MaterialTheme.typography.titleLarge)
         Card {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -215,6 +248,7 @@ private fun MeetingNoteHome(
                 } else {
                     Button(
                         onClick = { microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO) },
+                        enabled = !isRecognizing,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Default.Mic, contentDescription = null)
@@ -229,17 +263,18 @@ private fun MeetingNoteHome(
                     Icon(Icons.Default.AudioFile, contentDescription = null)
                     Column {
                         Text("Hoặc chọn tệp audio có sẵn", fontWeight = FontWeight.SemiBold)
-                        Text("Dùng để thử nghiệm với bản ghi từ ứng dụng khác.", style = MaterialTheme.typography.bodySmall)
+                        Text("Hỗ trợ các định dạng âm thanh mà Android giải mã được, gồm M4A/AAC và WAV.", style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 OutlinedButton(
                     onClick = { audioPicker.launch(arrayOf("audio/*")) },
-                    enabled = !isRecording,
+                    enabled = !isRecording && !isRecognizing,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.UploadFile, contentDescription = null)
                     Text("  Chọn tệp âm thanh")
                 }
+
                 selectedAudio?.let { audio ->
                     Divider()
                     Text("Audio đã chọn", fontWeight = FontWeight.SemiBold)
@@ -249,39 +284,175 @@ private fun MeetingNoteHome(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Text("Có thể phát lại bằng trình phát âm thanh của máy; chức năng nhận dạng sẽ được bổ sung ở bước tiếp theo.", style = MaterialTheme.typography.bodySmall)
-                    OutlinedButton(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth()) {
-                        Text("Nhận dạng — đang tích hợp engine")
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                isRecognizing = true
+                                asrProgress = 0f
+                                transcriptError = null
+                                transcriptStatus = "Đang chuẩn bị nhận dạng…"
+                                transcriptText = ""
+                                try {
+                                    val input = withContext(Dispatchers.IO) {
+                                        if (audio.uri.scheme == "file") {
+                                            val path = audio.uri.path ?: error("Không đọc được đường dẫn bản ghi.")
+                                            FileInputStream(File(path))
+                                        } else {
+                                            context.contentResolver.openInputStream(audio.uri)
+                                                ?: error("Không mở được tệp âm thanh đã chọn.")
+                                        }
+                                    }
+                                    val result = asrEngine.transcribe(input, "audio/*") { value ->
+                                        scope.launch(Dispatchers.Main) {
+                                            asrProgress = value.coerceIn(0f, 1f)
+                                        }
+                                    }
+                                    transcriptText = result.segments.joinToString("\n\n") { segment ->
+                                        "[" + formatTimestamp(segment.startMs) + " – " +
+                                            formatTimestamp(segment.endMs) + "]\n" + segment.text
+                                    }
+                                    transcriptStatus = if (result.segments.isEmpty()) {
+                                        "Đã chạy ASR nhưng chưa nhận ra lời nói rõ ràng trong tệp."
+                                    } else {
+                                        "Hoàn tất · " + result.segments.size + " đoạn · " +
+                                            formatDuration(result.processingTimeMs) + " xử lý · " +
+                                            result.engineVersion
+                                    }
+                                } catch (error: Exception) {
+                                    transcriptError = error.localizedMessage ?: "Nhận dạng thất bại. Hãy thử lại với tệp âm thanh khác."
+                                    transcriptStatus = null
+                                } finally {
+                                    isRecognizing = false
+                                }
+                            }
+                        },
+                        enabled = !isRecognizing && !isRecording,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (isRecognizing) "Đang nhận dạng…" else "Nhận dạng tiếng Việt offline")
                     }
                 }
             }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Lộ trình gần nhất", style = MaterialTheme.typography.titleMedium)
-            RoadmapItem("01", "Ghi âm và import audio cục bộ", true)
-            RoadmapItem("02", "Tích hợp ASR tiếng Việt chạy offline", false)
-            RoadmapItem("03", "Hiển thị transcript và mốc thời gian", false)
-            RoadmapItem("04", "Phát lại, hiệu đính và benchmark model", false)
+
+        if (isRecognizing) {
+            Card {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Gipformer 1.5 đang xử lý trên điện thoại", fontWeight = FontWeight.SemiBold)
+                    LinearProgressIndicator(
+                        progress = { asrProgress },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "Lần đầu khởi tạo mô hình có thể mất thêm thời gian. Không cần kết nối mạng.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
+
+        transcriptError?.let {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onErrorContainer)
+            }
+        }
+
+        if (transcriptStatus != null || transcriptText.isNotBlank()) {
+            Card {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Bản ghi lời nói", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    transcriptStatus?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                    if (transcriptText.isNotBlank()) {
+                        Text(
+                            "Bạn có thể sửa trực tiếp nội dung bên dưới. Mốc thời gian hiện chia theo từng đoạn 30 giây, chưa phải thời điểm chính xác của từng từ.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = transcriptText,
+                            onValueChange = { transcriptText = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 8,
+                            maxLines = 24,
+                            label = { Text("Nội dung nhận dạng (có thể chỉnh sửa)") }
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val snapshot = transcriptText
+                                val audioName = selectedAudio?.name ?: "MeetingNote"
+                                scope.launch {
+                                    try {
+                                        val savedFile = withContext(Dispatchers.IO) {
+                                            val directory = File(context.filesDir, "transcripts").apply { mkdirs() }
+                                            val safeName = audioName.substringBeforeLast('.')
+                                                .replace(Regex("[^A-Za-z0-9_-]"), "_")
+                                                .take(48)
+                                            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                                            File(directory, safeName + "_" + stamp + ".txt").apply {
+                                                writeText(
+                                                    "MeetingNote · Gipformer 1.5 INT8\n\n" + snapshot,
+                                                    Charsets.UTF_8
+                                                )
+                                            }
+                                        }
+                                        transcriptStatus = "Đã lưu bản transcript cục bộ: " + savedFile.name
+                                    } catch (error: Exception) {
+                                        transcriptError = error.localizedMessage ?: "Không lưu được transcript."
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Save, contentDescription = null)
+                            Text("  Lưu transcript trên thiết bị")
+                        }
+                    }
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Engine ASR", style = MaterialTheme.typography.titleMedium)
+            Text("Gipformer 1.5 · 68M · INT8 · Sherpa-ONNX 2.0.4", fontWeight = FontWeight.SemiBold)
+            Text(
+                "Nhận dạng theo từng đoạn 30 giây để có mốc thời gian thô và giảm bộ nhớ đỉnh. Chưa có phân biệt người nói; chất lượng sẽ được đánh giá bằng bản ghi họp thực tế của bạn.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
         Text(
-            "Bản thử nghiệm 0.2.0 · Ghi âm lưu trong dữ liệu riêng của ứng dụng.",
+            "MeetingNote 0.3.0 · Mọi bản ghi và transcript được lưu trong vùng dữ liệu riêng của ứng dụng.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
 
-@Composable
-private fun RoadmapItem(number: String, title: String, complete: Boolean) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(number, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-        Text(title, style = MaterialTheme.typography.bodyMedium)
-        Spacer(Modifier.weight(1f))
-        Text(if (complete) "✓" else "○", color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
 private fun formatFileSize(bytes: Long): String {
     val mb = bytes / (1024.0 * 1024.0)
     return if (mb >= 1) "%.1f MB".format(mb) else "%.0f KB".format(bytes / 1024.0)
+}
+
+private fun formatTimestamp(milliseconds: Long): String {
+    val totalSeconds = milliseconds.coerceAtLeast(0L) / 1000L
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        "%02d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%02d:%02d".format(minutes, seconds)
+    }
+}
+
+private fun formatDuration(milliseconds: Long): String {
+    return if (milliseconds >= 60_000L) {
+        "%.1f phút".format(milliseconds / 60_000.0)
+    } else {
+        "%.1f giây".format(milliseconds / 1000.0)
+    }
 }
