@@ -3,6 +3,7 @@ package com.donglq.meetingnote
 import android.content.Context
 import java.io.File
 import java.security.MessageDigest
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class SegmentAnnotation(
