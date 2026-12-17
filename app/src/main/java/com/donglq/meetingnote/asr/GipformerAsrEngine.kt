@@ -64,7 +64,9 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                 }
 
                 onProgress(0.08f)
-                val sampleCount = AndroidAudioDecoder.decodeToMono16k(temporaryAudio, temporaryPcm)
+                val sampleCount = AndroidAudioDecoder.decodeToMono16k(temporaryAudio, temporaryPcm) { fraction ->
+                    onProgress(0.08f + 0.28f * fraction.coerceIn(0f, 1f))
+                }
                 require(sampleCount > 0L) { "Tệp âm thanh không có dữ liệu tiếng nói có thể giải mã." }
                 onProgress(0.36f)
 
@@ -142,7 +144,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
  * frames through a small linear resampler. No external audio service/library.
  */
 private object AndroidAudioDecoder {
-    fun decodeToMono16k(file: File, pcmOutput: File): Long {
+    fun decodeToMono16k(file: File, pcmOutput: File, onProgress: (Float) -> Unit = {}): Long {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var decoderStarted = false
@@ -174,6 +176,9 @@ private object AndroidAudioDecoder {
 
             var sampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var channelCount = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            val durationUs = if (inputFormat.containsKey(MediaFormat.KEY_DURATION))
+                inputFormat.getLong(MediaFormat.KEY_DURATION).coerceAtLeast(1L) else 0L
+            var lastReportedProgress = 0f
             var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
             val pcmOutputStream = DataOutputStream(BufferedOutputStream(FileOutputStream(pcmOutput)))
             pcmStream = pcmOutputStream
@@ -196,9 +201,17 @@ private object AndroidAudioDecoder {
                             )
                             inputEnded = true
                         } else {
+                            val sampleTimeUs = extractor.sampleTime
                             decoder.queueInputBuffer(
-                                inputIndex, 0, sampleSize, extractor.sampleTime, 0
+                                inputIndex, 0, sampleSize, sampleTimeUs, 0
                             )
+                            if (durationUs > 0L) {
+                                val fraction = (sampleTimeUs.toFloat() / durationUs.toFloat()).coerceIn(0f, 1f)
+                                if (fraction - lastReportedProgress >= 0.005f) {
+                                    lastReportedProgress = fraction
+                                    onProgress(fraction)
+                                }
+                            }
                             extractor.advance()
                         }
                     }
