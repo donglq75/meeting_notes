@@ -657,8 +657,8 @@ private fun MeetingNoteHome(
         if (!mainContentExpanded && !transcriptExpanded) Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("KEYWORDS / HASHTAGS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                val importantItems = meetingNotes.split("\\n").filter { it.isNotBlank() }
-                val hashtagItems = meetingKeywords.split(Regex("\\\\s+")).filter { it.isNotBlank() }
+                val importantItems = meetingNotes.split("\n").filter { it.isNotBlank() }
+                val hashtagItems = meetingKeywords.split(Regex("\\s+")).filter { it.isNotBlank() }
                 if (hashtagItems.isNotEmpty()) {
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -670,8 +670,8 @@ private fun MeetingNoteHome(
                                 selected = false,
                                 onClick = {
                                     val sourceIndex = importantItems.indexOfFirst { item ->
-                                        val generated = "#" + item.trim().replace(Regex("\\\\s+"), "_")
-                                            .replace(Regex("[^\\\\p{L}\\\\p{N}_#]"), "")
+                                        val generated = "#" + item.trim().replace(Regex("\\s+"), "_")
+                                            .replace(Regex("[^\\p{L}\\p{N}_#]"), "")
                                         generated.equals(tag, ignoreCase = true)
                                     }
                                     if (sourceIndex >= 0) {
