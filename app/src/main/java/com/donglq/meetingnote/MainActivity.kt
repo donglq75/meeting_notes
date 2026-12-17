@@ -446,7 +446,7 @@ private fun MeetingNoteHome(
             Text("MeetingNote", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
             TextButton(onClick = { showSavedNotesDialog = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text("Ghi chú ${personalReviewNotes.size}", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
             IconButton(onClick = { showPrivacyDialog = true }) { Icon(Icons.Default.CloudOff, contentDescription = "Quyền riêng tư") }
-            Text(when { isRecording -> "● REC"; isRecordingPaused -> "Ⅱ PAUSED"; else -> "" }, color = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+            if (isRecording) Text("● REC", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
             if (isRecording || isRecordingPaused) {
                 IconButton(onClick = {
                     if (isRecording) {
@@ -516,36 +516,6 @@ private fun MeetingNoteHome(
             }, enabled = selectedAudio != null && !isRecording && !isRecordingPaused && !isPreparingAudio) {
                 Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = "Nghe lại")
             }
-            IconButton(onClick = {
-                val audio = selectedAudio ?: return@IconButton
-                scope.launch {
-                    isRecognizing = true; asrProgress = 0f
-                    transcriptError = null
-                    transcriptStatus = "Đang nhận dạng offline…"
-                    transcriptText = ""; transcriptSegments = emptyList()
-                    transcriptHighlights = emptyList()
-                    try {
-                        val input = withContext(Dispatchers.IO) {
-                            if (audio.uri.scheme == "file") {
-                                val path = audio.uri.path ?: error("Không đọc được bản ghi.")
-                                FileInputStream(File(path))
-                            } else context.contentResolver.openInputStream(audio.uri) ?: error("Không mở được tệp audio.")
-                        }
-                        val result = asrEngine.transcribe(input, "audio/*") { value ->
-                            scope.launch(Dispatchers.Main) { asrProgress = value.coerceIn(0f, 1f) }
-                        }
-                        transcriptSegments = result.segments
-                        transcriptText = formatTranscriptSegments(result.segments)
-                        withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
-                        transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng." else "Hoàn tất · ${result.segments.size} đoạn"
-                    } catch (error: Exception) {
-                        transcriptError = error.localizedMessage ?: "Nhận dạng thất bại."
-                        transcriptStatus = null
-                    } finally { isRecognizing = false }
-                }
-            }, enabled = selectedAudio != null && !isRecognizing && !isRecording && !isRecordingPaused) {
-                Icon(Icons.Default.GraphicEq, contentDescription = "Nhận dạng giọng nói", modifier = Modifier.size(23.dp))
-            }
         }
         selectedAudio?.let { audio ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -554,6 +524,50 @@ private fun MeetingNoteHome(
                 if (isRecognizing) Text("${(asrProgress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
             }
             if (isRecognizing) LinearProgressIndicator(progress = { asrProgress }, modifier = Modifier.fillMaxWidth())
+        }
+        if (selectedAudio != null && !isRecording && !isRecordingPaused) {
+            OutlinedButton(
+                onClick = {
+                    val audio = selectedAudio ?: return@OutlinedButton
+                    scope.launch {
+                        isRecognizing = true
+                        asrProgress = 0f
+                        transcriptError = null
+                        transcriptStatus = "Đang nhận dạng offline…"
+                        transcriptText = ""
+                        transcriptSegments = emptyList()
+                        transcriptHighlights = emptyList()
+                        try {
+                            val input = withContext(Dispatchers.IO) {
+                                if (audio.uri.scheme == "file") {
+                                    val path = audio.uri.path ?: error("Không đọc được bản ghi.")
+                                    FileInputStream(File(path))
+                                } else context.contentResolver.openInputStream(audio.uri)
+                                    ?: error("Không mở được tệp audio.")
+                            }
+                            val result = asrEngine.transcribe(input, "audio/*") { value ->
+                                scope.launch(Dispatchers.Main) { asrProgress = value.coerceIn(0f, 1f) }
+                            }
+                            transcriptSegments = result.segments
+                            transcriptText = formatTranscriptSegments(result.segments)
+                            withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
+                            transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng."
+                                else "Hoàn tất · ${result.segments.size} đoạn"
+                        } catch (error: Exception) {
+                            transcriptError = error.localizedMessage ?: "Nhận dạng thất bại."
+                            transcriptStatus = null
+                        } finally {
+                            isRecognizing = false
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !isRecognizing
+            ) {
+                Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(8.dp))
+                Text(if (isRecognizing) "Đang chạy ASR offline…" else "CHẠY ASR OFFLINE")
+            }
         }
         recordingError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
         transcriptError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
