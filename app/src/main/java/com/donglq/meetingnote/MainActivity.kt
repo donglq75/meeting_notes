@@ -619,7 +619,7 @@ private fun MeetingNoteHome(
                                     highlight.start >= 0 && highlight.end <= transcriptText.length &&
                                         transcriptText.substring(highlight.start, highlight.end).trim() == item
                                 }
-                                val occurrence = meetingNotes.split("\\n").filter { it.isNotBlank() }
+                                val occurrence = meetingNotes.split("\n").filter { it.isNotBlank() }
                                     .take(index + 1).count { it == item } - 1
                                 val sourceRange = matchingHighlights.getOrNull(occurrence.coerceAtLeast(0))
                                 if (sourceRange != null) {
