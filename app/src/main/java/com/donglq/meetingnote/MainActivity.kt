@@ -34,7 +34,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Pause
@@ -297,11 +296,32 @@ private fun MeetingNoteHome(
 
     LaunchedEffect(selectedAudio?.uri) {
         val audio = selectedAudio ?: return@LaunchedEffect
+        val audioKey = audio.uri.toString()
+
+        // Clear the previous meeting immediately. Never leave its transcript or
+        // important content visible while a different session is being loaded.
         workspaceLoadedFor = null
-        val workspace = withContext(Dispatchers.IO) {
-            loadMeetingWorkspace(context, audio.uri.toString())
+        transcriptText = ""
+        transcriptFieldValue = TextFieldValue("")
+        transcriptSegments = emptyList()
+        transcriptHighlights = emptyList()
+        transcriptStatus = "Đang mở phiên họp…"
+        transcriptError = null
+        meetingTitle = ""
+        meetingNotes = ""
+        meetingKeywords = ""
+        timedNotes = emptyList()
+        segmentAnnotations = emptyMap()
+        personalReviewNotes = emptyList()
+        selectedTranscriptText = ""
+        selectedMainText = ""
+
+        val loaded = withContext(Dispatchers.IO) {
+            loadMeetingWorkspace(context, audioKey) to loadTranscriptDraft(context, audio)
         }
         if (selectedAudio?.uri == audio.uri) {
+            val workspace = loaded.first
+            val draft = loaded.second
             meetingTitle = workspace.title
             meetingNotes = workspace.notes
             meetingKeywords = workspace.keywords
@@ -309,7 +329,15 @@ private fun MeetingNoteHome(
             segmentAnnotations = workspace.segmentAnnotations
             personalReviewNotes = workspace.personalReviewNotes
             transcriptHighlights = workspace.transcriptHighlights
-            workspaceLoadedFor = audio.uri.toString()
+            transcriptSegments = draft.orEmpty()
+            transcriptText = formatTranscriptSegments(transcriptSegments)
+            transcriptStatus = when {
+                !draft.isNullOrEmpty() -> "Đã mở phụ đề đã lưu trên thiết bị."
+                audio.uri.scheme == "file" && audio.uri.path?.let { File(it).exists() } == true ->
+                    "Phiên này chưa có phụ đề. Nhấn biểu tượng sóng âm để chạy ASR."
+                else -> "Chưa có phụ đề đã lưu cho phiên này."
+            }
+            workspaceLoadedFor = audioKey
         }
     }
 
@@ -408,17 +436,18 @@ private fun MeetingNoteHome(
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(Icons.Default.GraphicEq, contentDescription = "MeetingNote - âm thanh và ghi chú", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(23.dp))
-            Text("MeetingNote", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
             IconButton(onClick = {
                 scope.launch {
                     savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
                     showSavedMeetingsDialog = true
                 }
-            }) { Icon(Icons.Default.FolderOpen, contentDescription = "Các phiên họp đã lưu") }
+            }) {
+                Icon(Icons.Default.GraphicEq, contentDescription = "Mở danh sách phiên họp", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(23.dp))
+            }
+            Text("MeetingNote", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
             TextButton(onClick = { showSavedNotesDialog = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text("Ghi chú ${personalReviewNotes.size}", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
             IconButton(onClick = { showPrivacyDialog = true }) { Icon(Icons.Default.CloudOff, contentDescription = "Quyền riêng tư") }
-            Text(when { isRecording -> "● REC"; isRecordingPaused -> "TẠM DỪNG"; else -> "" }, color = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            Text(when { isRecording -> "● ĐANG GHI"; isRecordingPaused -> "Ⅱ ĐÃ TẠM DỪNG"; else -> "" }, color = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
             if (isRecording || isRecordingPaused) {
                 IconButton(onClick = {
                     if (isRecording) {
@@ -738,27 +767,12 @@ private fun MeetingNoteHome(
                         Column(Modifier.fillMaxWidth().clickable {
                             val audio = AudioSelection(Uri.parse(session.audioUri), session.audioName, null)
                             selectedAudio = audio
-                            transcriptText = ""
-                            transcriptSegments = emptyList()
-                            transcriptHighlights = emptyList()
-                            transcriptStatus = "Đang mở phiên đã lưu…"
                             showSavedMeetingsDialog = false
-                            scope.launch {
-                                val draft = withContext(Dispatchers.IO) { loadTranscriptDraft(context, audio) }
-                                if (selectedAudio?.uri == audio.uri) {
-                                    if (!draft.isNullOrEmpty()) {
-                                        transcriptSegments = draft
-                                        transcriptText = formatTranscriptSegments(draft)
-                                        transcriptStatus = "Đã mở bản chép lời và nội dung đã lưu trên thiết bị."
-                                    } else {
-                                        transcriptStatus = "Không tìm thấy bản chép lời của phiên này."
-                                    }
-                                }
-                            }
                         }.padding(vertical = 5.dp)) {
                             Text(session.title.ifBlank { session.audioName }, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "${session.noteCount} ý chính · " + SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(session.updatedAt)),
+                                "${if (session.hasTranscript) "Có phụ đề" else "Chưa ASR"} · ${session.noteCount} ý chính · " +
+                                    SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(session.updatedAt)),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
