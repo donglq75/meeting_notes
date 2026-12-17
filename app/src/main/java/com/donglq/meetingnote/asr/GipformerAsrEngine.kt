@@ -233,7 +233,7 @@ private object AndroidAudioDecoder {
                 }
             }
 
-            pcmStream.flush()
+            pcmOutputStream.flush()
             val sampleCount = pcmOutput.length() / 2L
             require(sampleCount > 0L) { "Không giải mã được dữ liệu PCM từ tệp âm thanh." }
             return sampleCount
