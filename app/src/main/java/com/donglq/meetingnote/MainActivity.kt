@@ -217,6 +217,8 @@ private fun MeetingNoteHome(
     var transcriptError by remember { mutableStateOf<String?>(null) }
     var meetingTitle by remember { mutableStateOf("") }
     var meetingNotes by remember { mutableStateOf("") }
+    var mainContentFieldValue by remember { mutableStateOf(TextFieldValue("")) }
+    var selectedMainText by remember { mutableStateOf("") }
     var meetingKeywords by remember { mutableStateOf("") }
     var timedNotes by remember { mutableStateOf<List<TimedMeetingNote>>(emptyList()) }
     var quickNoteText by remember { mutableStateOf("") }
@@ -242,6 +244,13 @@ private fun MeetingNoteHome(
         while (isPlaying && mediaPlayer != null) {
             playbackPosition = runCatching { mediaPlayer?.currentPosition ?: 0 }.getOrDefault(0)
             delay(250)
+        }
+    }
+
+    LaunchedEffect(meetingNotes) {
+        if (mainContentFieldValue.text != meetingNotes) {
+            mainContentFieldValue = TextFieldValue(meetingNotes, selection = TextRange(meetingNotes.length))
+            selectedMainText = ""
         }
     }
 
@@ -523,11 +532,31 @@ private fun MeetingNoteHome(
                     }
                 }
                 OutlinedTextField(
-                    value = meetingNotes, onValueChange = { meetingNotes = it },
-                    modifier = Modifier.fillMaxSize(), placeholder = { Text("Các câu/ý đã chọn từ phụ đề…") },
+                    value = mainContentFieldValue,
+                    onValueChange = { value ->
+                        mainContentFieldValue = value
+                        meetingNotes = value.text
+                        val range = value.selection
+                        selectedMainText = if (!range.collapsed) value.text.substring(range.min, range.max) else ""
+                    },
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    placeholder = { Text("Các câu/ý đã chọn từ phụ đề…") },
                     textStyle = MaterialTheme.typography.bodySmall,
                     maxLines = 5
                 )
+                if (selectedMainText.isNotBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(selectedMainText.take(45), style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f), maxLines = 1)
+                        TextButton(onClick = {
+                            val tag = "#" + selectedMainText.trim().replace(Regex("\\s+"), "_")
+                            val existing = meetingKeywords.split(Regex("\\s+")).filter { it.isNotBlank() }
+                            if (existing.none { it.equals(tag, ignoreCase = true) }) {
+                                meetingKeywords = (existing + tag).joinToString(" ")
+                            }
+                            selectedMainText = ""
+                        }) { Text("→ Hashtag") }
+                    }
+                }
             }
         }
 
