@@ -64,7 +64,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -196,7 +195,6 @@ private fun MeetingNoteHome(
     activeRecordingSelection: () -> AudioSelection?
 ) {
     val context = LocalContext.current
-    val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val asrEngine = remember(context) { GipformerAsrEngine(context.applicationContext) }
 
@@ -487,7 +485,10 @@ private fun MeetingNoteHome(
                 }
                 if (selectedTranscriptText.isNotBlank()) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        TextButton(onClick = { clipboardManager.setText(AnnotatedString(selectedTranscriptText)) }) { Text("Copy") }
+                        TextButton(onClick = {
+                            val manager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            manager.setPrimaryClip(android.content.ClipData.newPlainText("MeetingNote", selectedTranscriptText))
+                        }) { Text("Copy") }
                         TextButton(onClick = {
                             meetingNotes = if (meetingNotes.isBlank()) selectedTranscriptText.trim()
                                 else meetingNotes.trimEnd() + "\n" + selectedTranscriptText.trim()
