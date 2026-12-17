@@ -96,7 +96,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
-    private var mediaRecorder: MediaRecorder? = null
     private var activeRecording: File? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -138,30 +137,20 @@ class MainActivity : ComponentActivity() {
             val directory = File(filesDir, "recordings").apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val output = File(directory, "MeetingNote_" + stamp + ".m4a")
-            val recorder = MediaRecorder()
-            recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
-            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            recorder.setAudioEncodingBitRate(128000)
-            recorder.setAudioSamplingRate(44100)
-            recorder.setOutputFile(output.absolutePath)
-            recorder.prepare()
-            recorder.start()
-            mediaRecorder = recorder
+            startForegroundService(Intent(this, RecordingService::class.java).setAction(RecordingService.ACTION_START))
+            RecordingService.startRecorder(output)
             activeRecording = output
             null
         } catch (error: Exception) {
-            runCatching { mediaRecorder?.release() }
-            mediaRecorder = null
-            activeRecording?.delete()
+            RecordingService.stopRecorder()
             activeRecording = null
             error.message ?: "Không thể bắt đầu ghi âm. Hãy kiểm tra quyền micro."
         }
     }
 
-    private fun pauseRecording(): Boolean = runCatching { mediaRecorder?.pause(); mediaRecorder != null }.getOrDefault(false)
+    private fun pauseRecording(): Boolean = RecordingService.pauseRecorder()
 
-    private fun resumeRecording(): Boolean = runCatching { mediaRecorder?.resume(); mediaRecorder != null }.getOrDefault(false)
+    private fun resumeRecording(): Boolean = RecordingService.resumeRecorder()
 
     private fun activeRecordingSelection(): AudioSelection? {
         val output = activeRecording ?: return null
@@ -169,31 +158,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopRecording(): AudioSelection? {
-        val recorder = mediaRecorder ?: return null
         val output = activeRecording
-        return try {
-            recorder.stop()
-            output?.takeIf { it.exists() && it.length() > 0L }?.let {
-                AudioSelection(Uri.fromFile(it), it.name, it.length())
-            }
-        } catch (_: RuntimeException) {
-            output?.delete()
-            null
-        } finally {
-            runCatching { recorder.reset() }
-            runCatching { recorder.release() }
-            mediaRecorder = null
-            activeRecording = null
+        val stopped = RecordingService.stopRecorder()
+        activeRecording = null
+        stopService(Intent(this, RecordingService::class.java))
+        val file = stopped ?: output
+        return file?.takeIf { it.exists() && it.length() > 0L }?.let {
+            AudioSelection(Uri.fromFile(it), it.name, it.length())
         }
     }
 
     override fun onDestroy() {
-        mediaRecorder?.let { recorder ->
-            runCatching { recorder.stop() }
-            runCatching { recorder.release() }
-        }
-        mediaRecorder = null
-        activeRecording = null
+        // Recording belongs to the foreground service, not the Activity lifecycle.
         super.onDestroy()
     }
 }
