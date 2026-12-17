@@ -754,7 +754,7 @@ private fun MeetingNoteHome(
     if (showSavedMeetingsDialog) {
         AlertDialog(
             onDismissRequest = { showSavedMeetingsDialog = false },
-            title = { Text("Các phiên họp đã xử lý (${savedMeetingSessions.size})") },
+            title = { Text("Các phiên họp đã lưu (${savedMeetingSessions.size})") },
             text = {
                 Column(
                     Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
