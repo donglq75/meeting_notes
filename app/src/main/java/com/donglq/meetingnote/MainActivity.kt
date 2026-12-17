@@ -603,16 +603,20 @@ private fun MeetingNoteHome(
                         )
                         if (selectedTranscriptText.isNotBlank()) {
                             Surface(
-                                modifier = Modifier.align(Alignment.TopCenter).padding(5.dp),
-                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp),
+                                shape = RoundedCornerShape(20.dp),
                                 color = MaterialTheme.colorScheme.surface,
-                                shadowElevation = 9.dp,
+                                shadowElevation = 8.dp,
                                 tonalElevation = 4.dp
                             ) {
-                                Row(Modifier.padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Column(
+                                    Modifier.padding(horizontal = 5.dp, vertical = 7.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
                                     listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
                                         val color = Color(android.graphics.Color.parseColor(hex))
-                                        Box(Modifier.size(27.dp).background(color, CircleShape).clickable {
+                                        Box(Modifier.size(30.dp).background(color, CircleShape).clickable {
                                             val range = transcriptFieldValue.selection
                                             if (!range.collapsed) {
                                                 val quote = transcriptText.substring(range.min, range.max).trim()
@@ -628,7 +632,10 @@ private fun MeetingNoteHome(
                                             }
                                         })
                                     }
-                                    IconButton(onClick = { editingReviewNoteIndex = null; reviewNoteDraft = ""; showReviewDialog = true }) {
+                                    IconButton(
+                                        onClick = { editingReviewNoteIndex = null; reviewNoteDraft = ""; showReviewDialog = true },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
                                         Icon(Icons.Default.Edit, contentDescription = "Ghi chú cho đoạn chọn")
                                     }
                                 }
