@@ -111,6 +111,7 @@ class RecordingService : Service() {
         fun pauseRecorder(): Boolean = runCatching {
             val active = recorder ?: return false
             active.pause()
+            paused = true
             true
         }.getOrDefault(false)
 
@@ -118,21 +119,25 @@ class RecordingService : Service() {
         fun resumeRecorder(): Boolean = runCatching {
             val active = recorder ?: return false
             active.resume()
+            paused = false
             true
         }.getOrDefault(false)
 
         @Synchronized
         fun stopRecorder(): File? {
             val active = recorder ?: return null
+            val output = activeOutput
             return try {
                 active.stop()
-                null
+                output
             } catch (_: RuntimeException) {
                 null
             } finally {
                 runCatching { active.reset() }
                 runCatching { active.release() }
                 recorder = null
+                activeOutput = null
+                paused = false
             }
         }
     }
