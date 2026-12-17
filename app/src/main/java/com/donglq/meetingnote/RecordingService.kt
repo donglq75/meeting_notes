@@ -30,7 +30,7 @@ class RecordingService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -77,6 +77,12 @@ class RecordingService : Service() {
         private const val NOTIFICATION_ID = 9041
 
         @Volatile private var recorder: MediaRecorder? = null
+        @Volatile private var activeOutput: File? = null
+        @Volatile private var paused: Boolean = false
+
+        fun currentRecordingFile(): File? = activeOutput?.takeIf { it.exists() }
+        fun isRecordingActive(): Boolean = recorder != null && !paused
+        fun isRecordingPaused(): Boolean = recorder != null && paused
 
         @Synchronized
         fun startRecorder(output: File) {
@@ -92,6 +98,8 @@ class RecordingService : Service() {
                 created.prepare()
                 created.start()
                 recorder = created
+                activeOutput = output
+                paused = false
             } catch (error: Exception) {
                 runCatching { created.release() }
                 output.delete()
