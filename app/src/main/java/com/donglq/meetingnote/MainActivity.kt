@@ -438,6 +438,19 @@ private fun MeetingNoteHome(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             IconButton(onClick = {
                 scope.launch {
+                    val currentAudio = selectedAudio
+                    if (currentAudio != null && workspaceLoadedFor == currentAudio.uri.toString()) {
+                        withContext(Dispatchers.IO) {
+                            saveMeetingWorkspace(
+                                context,
+                                currentAudio.uri.toString(),
+                                MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights)
+                            )
+                            if (transcriptSegments.isNotEmpty()) {
+                                saveTranscriptDraft(context, currentAudio, transcriptSegments)
+                            }
+                        }
+                    }
                     savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
                     showSavedMeetingsDialog = true
                 }
@@ -447,7 +460,7 @@ private fun MeetingNoteHome(
             Text("MeetingNote", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
             TextButton(onClick = { showSavedNotesDialog = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text("Ghi chú ${personalReviewNotes.size}", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
             IconButton(onClick = { showPrivacyDialog = true }) { Icon(Icons.Default.CloudOff, contentDescription = "Quyền riêng tư") }
-            Text(when { isRecording -> "● ĐANG GHI"; isRecordingPaused -> "Ⅱ ĐÃ TẠM DỪNG"; else -> "" }, color = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+            Text(when { isRecording -> "● REC"; isRecordingPaused -> "Ⅱ PAUSED"; else -> "" }, color = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
             if (isRecording || isRecordingPaused) {
                 IconButton(onClick = {
                     if (isRecording) {
@@ -537,6 +550,7 @@ private fun MeetingNoteHome(
                         }
                         transcriptSegments = result.segments
                         transcriptText = formatTranscriptSegments(result.segments)
+                        withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
                         transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng." else "Hoàn tất · ${result.segments.size} đoạn"
                     } catch (error: Exception) {
                         transcriptError = error.localizedMessage ?: "Nhận dạng thất bại."
