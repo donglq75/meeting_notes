@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
@@ -37,6 +38,10 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.IconButton
@@ -219,6 +224,7 @@ private fun MeetingNoteHome(
     var meetingNotes by remember { mutableStateOf("") }
     var mainContentFieldValue by remember { mutableStateOf(TextFieldValue("")) }
     var selectedMainText by remember { mutableStateOf("") }
+    var mainContentExpanded by remember { mutableStateOf(false) }
     var meetingKeywords by remember { mutableStateOf("") }
     var timedNotes by remember { mutableStateOf<List<TimedMeetingNote>>(emptyList()) }
     var quickNoteText by remember { mutableStateOf("") }
@@ -369,12 +375,13 @@ private fun MeetingNoteHome(
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("MeetingNote", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Text(if (isRecording) "● REC" else "OFFLINE", color = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+            Icon(Icons.Default.Lock, contentDescription = "Lưu cục bộ", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+            Text("Note", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+            Text(if (isRecording) "● REC" else "LOCAL", color = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, maxLines = 1)
             IconButton(onClick = {
                 if (isRecording) {
                     selectedAudio = stopRecording()
@@ -468,10 +475,10 @@ private fun MeetingNoteHome(
         transcriptError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
         playbackError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
 
-        Card(modifier = Modifier.fillMaxWidth().weight(2f), shape = RoundedCornerShape(10.dp)) {
+        if (!mainContentExpanded) Card(modifier = Modifier.fillMaxWidth().weight(2f), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("VĂN BẢN PHỤ ĐỀ", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("NỘI DUNG GỐC", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
                     transcriptStatus?.let { Text(it, style = MaterialTheme.typography.labelSmall, maxLines = 1) }
                 }
                 if (transcriptText.isBlank()) {
@@ -493,68 +500,67 @@ private fun MeetingNoteHome(
                     )
                 }
                 if (selectedTranscriptText.isNotBlank()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        TextButton(onClick = {
-                            val manager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                            manager.setPrimaryClip(android.content.ClipData.newPlainText("MeetingNote", selectedTranscriptText))
-                        }) { Text("Copy") }
-                        TextButton(onClick = {
-                            meetingNotes = if (meetingNotes.isBlank()) selectedTranscriptText.trim()
-                                else meetingNotes.trimEnd() + "\n" + selectedTranscriptText.trim()
-                            selectedTranscriptText = ""
-                        }) { Text("Nội dung chính") }
-                        TextButton(onClick = { showReviewDialog = true }) { Text("Note") }
-                        listOf("#55B86A", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Text("Đánh dấu", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                        listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
                             val color = Color(android.graphics.Color.parseColor(hex))
-                            Box(Modifier.size(25.dp).background(color, CircleShape).clickable {
+                            Box(Modifier.size(27.dp).background(color, CircleShape).clickable {
                                 val range = transcriptFieldValue.selection
                                 if (!range.collapsed) {
-                                    transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex)
-                                    transcriptFieldValue = TextFieldValue(
-                                        buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
-                                        selection = TextRange(range.max)
-                                    )
+                                    val quote = transcriptText.substring(range.min, range.max).trim()
+                                    if (quote.isNotBlank()) {
+                                        transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex)
+                                        meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
+                                        transcriptFieldValue = TextFieldValue(
+                                            buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
+                                            selection = TextRange(range.max)
+                                        )
+                                    }
                                     selectedTranscriptText = ""
                                 }
                             })
+                        }
+                        IconButton(onClick = { reviewNoteDraft = ""; showReviewDialog = true }) {
+                            Icon(Icons.Default.Save, contentDescription = "Ghi chú tự do")
                         }
                     }
                 }
             }
         }
 
-        Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
-            Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (!mainContentExpanded) Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
+            Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("NỘI DUNG ĐÁNG CHÚ Ý", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("NỘI DUNG QUAN TRỌNG", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
                     TextButton(onClick = { showSavedNotesDialog = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
-                        Text("Notes ${personalReviewNotes.size}")
+                        Text("Note ${personalReviewNotes.size}", style = MaterialTheme.typography.labelSmall)
+                    }
+                    IconButton(onClick = { mainContentExpanded = !mainContentExpanded }) {
+                        Icon(if (mainContentExpanded) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                            contentDescription = if (mainContentExpanded) "Thu nhỏ nội dung" else "Phóng lớn nội dung")
                     }
                 }
-                OutlinedTextField(
-                    value = mainContentFieldValue,
-                    onValueChange = { value ->
-                        mainContentFieldValue = value
-                        meetingNotes = value.text
-                        val range = value.selection
-                        selectedMainText = if (!range.collapsed) value.text.substring(range.min, range.max) else ""
-                    },
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    placeholder = { Text("Các câu/ý đã chọn từ phụ đề…") },
-                    textStyle = MaterialTheme.typography.bodySmall,
-                    maxLines = 5
-                )
-                if (selectedMainText.isNotBlank()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(selectedMainText.take(45), style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f), maxLines = 1)
-                        TextButton(onClick = {
-                            val tag = "#" + selectedMainText.trim().replace(Regex("\\s+"), "_")
-                            val existing = meetingKeywords.split(Regex("\\s+")).filter { it.isNotBlank() }
-                            if (existing.none { it.equals(tag, ignoreCase = true) }) {
-                                meetingKeywords = (existing + tag).joinToString(" ")
+                if (meetingNotes.isBlank()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("Chọn đoạn trong nội dung gốc rồi bấm màu để đưa xuống đây.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        meetingNotes.split("\n").filter { it.isNotBlank() }.forEachIndexed { index, item ->
+                            Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                                Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 3.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(item, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = {
+                                        val tag = "#" + item.trim().replace(Regex("\\s+"), "_").replace(Regex("[^\\p{L}\\p{N}_#]"), "")
+                                        val existing = meetingKeywords.split(Regex("\\s+")).filter { it.isNotBlank() }
+                                        if (tag.length > 1 && existing.none { it.equals(tag, ignoreCase = true) }) meetingKeywords = (existing + tag).joinToString(" ")
+                                    }) { Icon(Icons.Default.Tag, contentDescription = "Thêm hashtag") }
+                                    IconButton(onClick = {
+                                        meetingNotes = meetingNotes.split("\n").filterIndexed { i, _ -> i != index }.joinToString("\n")
+                                    }) { Icon(Icons.Default.Delete, contentDescription = "Xóa ý") }
+                                }
                             }
-                            selectedMainText = ""
-                        }) { Text("→ Hashtag") }
+                        }
                     }
                 }
             }
@@ -579,19 +585,15 @@ private fun MeetingNoteHome(
             title = { Text("Ghi chú cá nhân") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Đoạn được ghi chú:", style = MaterialTheme.typography.labelSmall)
                     Text("“${selectedTranscriptText.take(220)}”", style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf("Thông tin sai", "Phản biện", "Bổ sung", "Theo dõi").forEach { kind ->
-                            FilterChip(selected = reviewNoteType == kind, onClick = { reviewNoteType = kind }, label = { Text(kind, style = MaterialTheme.typography.labelSmall) })
-                        }
-                    }
-                    OutlinedTextField(value = reviewNoteDraft, onValueChange = { reviewNoteDraft = it }, label = { Text("Nhận xét của bạn") }, minLines = 2)
+                    OutlinedTextField(value = reviewNoteDraft, onValueChange = { reviewNoteDraft = it }, label = { Text("Gõ ghi chú tự do…") }, minLines = 3)
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     if (selectedTranscriptText.isNotBlank() && reviewNoteDraft.isNotBlank()) {
-                        personalReviewNotes = personalReviewNotes + PersonalReviewNote(selectedTranscriptText.trim(), reviewNoteType, reviewNoteDraft.trim())
+                        personalReviewNotes = personalReviewNotes + PersonalReviewNote(selectedTranscriptText.trim(), "Ghi chú", reviewNoteDraft.trim())
                         reviewNoteDraft = ""; selectedTranscriptText = ""
                     }
                     showReviewDialog = false
