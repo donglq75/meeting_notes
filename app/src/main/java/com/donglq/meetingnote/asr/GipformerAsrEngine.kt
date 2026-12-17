@@ -175,8 +175,9 @@ private object AndroidAudioDecoder {
             var sampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var channelCount = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
-            pcmStream = DataOutputStream(BufferedOutputStream(FileOutputStream(pcmOutput)))
-            val resampler = StreamingMonoResampler(sampleRate, TARGET_RATE, pcmStream)
+            val pcmOutputStream = DataOutputStream(BufferedOutputStream(FileOutputStream(pcmOutput)))
+            pcmStream = pcmOutputStream
+            val resampler = StreamingMonoResampler(sampleRate, TARGET_RATE, pcmOutputStream)
             val info = MediaCodec.BufferInfo()
             var inputEnded = false
             var outputEnded = false
