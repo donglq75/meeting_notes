@@ -31,7 +31,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Pause
@@ -250,6 +251,7 @@ private fun MeetingNoteHome(
     var playbackPosition by remember { mutableStateOf(0) }
     var playbackDuration by remember { mutableStateOf(0) }
     var playbackError by remember { mutableStateOf<String?>(null) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(selectedAudio?.uri) {
         onDispose {
@@ -392,10 +394,11 @@ private fun MeetingNoteHome(
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(Icons.Default.Lock, contentDescription = "Lưu cục bộ", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-            Text("Note", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+            Icon(Icons.Default.GraphicEq, contentDescription = "MeetingNote - âm thanh và ghi chú", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(23.dp))
+            Text("MeetingNote", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
             TextButton(onClick = { showSavedNotesDialog = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text("Ghi chú ${personalReviewNotes.size}", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
-            Text(when { isRecording -> "● REC"; isRecordingPaused -> "TẠM DỪNG"; else -> "LOCAL" }, color = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            IconButton(onClick = { showPrivacyDialog = true }) { Icon(Icons.Default.CloudOff, contentDescription = "Quyền riêng tư") }
+            Text(when { isRecording -> "● REC"; isRecordingPaused -> "TẠM DỪNG"; else -> "" }, color = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, maxLines = 1)
             if (isRecording || isRecordingPaused) {
                 IconButton(onClick = {
                     if (isRecording) {
@@ -619,6 +622,15 @@ private fun MeetingNoteHome(
                 )
             }
         }
+    }
+
+    if (showPrivacyDialog) {
+        AlertDialog(
+            onDismissRequest = { showPrivacyDialog = false },
+            title = { Text("Riêng tư là mặc định") },
+            text = { Text("Toàn bộ bản ghi âm, bản chép lời và ghi chú được lưu trên điện thoại. Nhận dạng và xử lý âm thanh diễn ra ngay trên thiết bị. MeetingNote không tải nội dung cuộc họp lên cloud và không gửi nội dung tới máy chủ bên ngoài.") },
+            confirmButton = { TextButton(onClick = { showPrivacyDialog = false }) { Text("Đã hiểu") } }
+        )
     }
 
     if (showReviewDialog) {
