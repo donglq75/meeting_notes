@@ -25,6 +25,7 @@ internal data class SavedMeetingSession(
     val audioName: String,
     val title: String,
     val noteCount: Int,
+    val hasTranscript: Boolean,
     val updatedAt: Long
 )
 
@@ -47,28 +48,76 @@ private fun workspaceFile(context: Context, audioUri: String): File {
 }
 
 internal fun listSavedMeetingSessions(context: Context): List<SavedMeetingSession> {
-    val directory = File(context.filesDir, "workspaces")
-    return directory.listFiles()
+    val sessions = linkedMapOf<String, SavedMeetingSession>()
+    val workspaceDirectory = File(context.filesDir, "workspaces")
+    workspaceDirectory.listFiles()
         ?.filter { it.isFile && it.name.startsWith("meeting_") && it.extension == "json" }
-        ?.mapNotNull { file ->
+        ?.forEach { file ->
             runCatching {
                 val root = JSONObject(file.readText(Charsets.UTF_8))
-                val audioUri = root.optString("audioUri").takeIf { it.isNotBlank() } ?: return@runCatching null
+                val audioUri = root.optString("audioUri").takeIf { it.isNotBlank() } ?: return@runCatching
                 val uri = Uri.parse(audioUri)
                 val audioName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
                     ?: "Tệp âm thanh"
                 val notes = root.optString("notes")
-                SavedMeetingSession(
+                sessions[audioUri] = SavedMeetingSession(
                     audioUri = audioUri,
                     audioName = audioName,
                     title = root.optString("title"),
                     noteCount = notes.lineSequence().count { it.isNotBlank() },
+                    hasTranscript = false,
                     updatedAt = file.lastModified()
                 )
-            }.getOrNull()
+            }
         }
-        ?.sortedByDescending { it.updatedAt }
-        ?: emptyList()
+
+    // Transcript drafts are also valid saved sessions. This includes recordings
+    // that have completed ASR even if the user has not added highlights or notes.
+    val transcriptDirectory = File(context.filesDir, "transcripts")
+    transcriptDirectory.listFiles()
+        ?.filter { it.isFile && it.name.startsWith("draft_") && it.extension == "json" }
+        ?.forEach { file ->
+            runCatching {
+                val root = JSONObject(file.readText(Charsets.UTF_8))
+                val audioUri = root.optString("audioUri").takeIf { it.isNotBlank() } ?: return@runCatching
+                val previous = sessions[audioUri]
+                val segments = root.optJSONArray("segments")
+                val hasTranscript = segments != null && segments.length() > 0
+                val uri = Uri.parse(audioUri)
+                val audioName = root.optString("audioName").takeIf { it.isNotBlank() }
+                    ?: previous?.audioName
+                    ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                    ?: "Tệp âm thanh"
+                sessions[audioUri] = SavedMeetingSession(
+                    audioUri = audioUri,
+                    audioName = audioName,
+                    title = previous?.title.orEmpty(),
+                    noteCount = previous?.noteCount ?: 0,
+                    hasTranscript = previous?.hasTranscript == true || hasTranscript,
+                    updatedAt = maxOf(previous?.updatedAt ?: 0L, file.lastModified())
+                )
+            }
+        }
+
+    // Include locally recorded audio even before the first transcript or note is saved.
+    val recordingsDirectory = File(context.filesDir, "recordings")
+    recordingsDirectory.listFiles()
+        ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) && it.length() > 0L }
+        ?.forEach { file ->
+            val audioUri = Uri.fromFile(file).toString()
+            if (audioUri !in sessions) {
+                sessions[audioUri] = SavedMeetingSession(
+                    audioUri = audioUri,
+                    audioName = file.name,
+                    title = "",
+                    noteCount = 0,
+                    hasTranscript = false,
+                    updatedAt = file.lastModified()
+                )
+            }
+        }
+
+    return sessions.values.sortedByDescending { it.updatedAt }
 }
 
 internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWorkspace {
