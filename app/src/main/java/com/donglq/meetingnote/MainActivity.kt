@@ -153,7 +153,8 @@ class MainActivity : ComponentActivity() {
     private fun resumeRecording(): Boolean = RecordingService.resumeRecorder()
 
     private fun activeRecordingSelection(): AudioSelection? {
-        val output = activeRecording ?: return null
+        val output = activeRecording ?: RecordingService.currentRecordingFile() ?: return null
+        activeRecording = output
         return AudioSelection(Uri.fromFile(output), output.name, output.length())
     }
 
@@ -259,13 +260,12 @@ private fun MeetingNoteHome(
 
     LaunchedEffect(Unit) {
         val activeFile = RecordingService.currentRecordingFile()
-        val recentFile = activeFile ?: File(filesDir, "recordings").listFiles()
+        val recentFile = activeFile ?: File(context.filesDir, "recordings").listFiles()
             ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
             ?.maxByOrNull { it.lastModified() }
         if (recentFile != null && selectedAudio == null) {
             val restored = AudioSelection(Uri.fromFile(recentFile), recentFile.name, recentFile.length())
             selectedAudio = restored
-            activeRecording = if (activeFile != null) activeFile else null
             isRecording = RecordingService.isRecordingActive()
             isRecordingPaused = RecordingService.isRecordingPaused()
             if (activeFile != null) recordingStartedAtElapsed = SystemClock.elapsedRealtime()
