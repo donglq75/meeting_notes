@@ -376,6 +376,7 @@ private fun MeetingNoteHome(
         if (granted) {
             recordingError = startRecording()
             isRecording = recordingError == null
+            isRecordingPaused = false
             if (isRecording) {
                 selectedAudio = activeRecordingSelection()
                 recordingStartedAtElapsed = SystemClock.elapsedRealtime()
@@ -423,7 +424,7 @@ private fun MeetingNoteHome(
                     Icon(Icons.Default.Mic, contentDescription = "Bắt đầu ghi âm")
                 }
             }
-            IconButton(onClick = { audioPicker.launch(arrayOf("audio/*")) }, enabled = !isRecording && !isRecognizing) {
+            IconButton(onClick = { audioPicker.launch(arrayOf("audio/*")) }, enabled = !isRecording && !isRecordingPaused && !isRecognizing) {
                 Icon(Icons.Default.AudioFile, contentDescription = "Chọn tệp âm thanh")
             }
             IconButton(onClick = {
@@ -461,7 +462,7 @@ private fun MeetingNoteHome(
                     isPreparingAudio = false
                     playbackError = error.localizedMessage ?: "Không mở được audio."
                 }
-            }, enabled = selectedAudio != null && !isRecording && !isPreparingAudio) {
+            }, enabled = selectedAudio != null && !isRecording && !isRecordingPaused && !isPreparingAudio) {
                 Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = "Nghe lại")
             }
             IconButton(onClick = {
@@ -490,7 +491,7 @@ private fun MeetingNoteHome(
                         transcriptStatus = null
                     } finally { isRecognizing = false }
                 }
-            }, enabled = selectedAudio != null && !isRecognizing && !isRecording) {
+            }, enabled = selectedAudio != null && !isRecognizing && !isRecording && !isRecordingPaused) {
                 Text("ASR", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
             }
         }
@@ -565,6 +566,7 @@ private fun MeetingNoteHome(
                             }
                         }
                     }
+                }
             }
         }
 
