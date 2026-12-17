@@ -285,12 +285,6 @@ private fun MeetingNoteHome(
             isRecording = RecordingService.isRecordingActive()
             isRecordingPaused = RecordingService.isRecordingPaused()
             if (activeFile != null) recordingStartedAtElapsed = SystemClock.elapsedRealtime()
-            val savedDraft = withContext(Dispatchers.IO) { loadTranscriptDraft(context, restored) }
-            if (!savedDraft.isNullOrEmpty()) {
-                transcriptSegments = savedDraft
-                transcriptText = formatTranscriptSegments(savedDraft)
-                transcriptStatus = "Đã khôi phục bản chép lời đã lưu trên thiết bị."
-            }
         }
     }
 
@@ -334,7 +328,7 @@ private fun MeetingNoteHome(
             transcriptStatus = when {
                 !draft.isNullOrEmpty() -> "Đã mở phụ đề đã lưu trên thiết bị."
                 audio.uri.scheme == "file" && audio.uri.path?.let { File(it).exists() } == true ->
-                    "Phiên này chưa có phụ đề. Nhấn biểu tượng sóng âm để chạy ASR."
+                    "Phiên này chưa có phụ đề. Nhấn nút ASR trên thanh công cụ để nhận dạng."
                 else -> "Chưa có phụ đề đã lưu cho phiên này."
             }
             workspaceLoadedFor = audioKey
@@ -406,14 +400,6 @@ private fun MeetingNoteHome(
             transcriptStatus = null
             transcriptText = ""
             transcriptSegments = emptyList()
-            scope.launch {
-                val savedDraft = withContext(Dispatchers.IO) { loadTranscriptDraft(context, selection) }
-                if (selectedAudio?.uri == selection.uri && !savedDraft.isNullOrEmpty()) {
-                    transcriptSegments = savedDraft
-                    transcriptText = formatTranscriptSegments(savedDraft)
-                    transcriptStatus = "Đã khôi phục bản transcript đã tự lưu trên thiết bị."
-                }
-            }
         }
     }
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
