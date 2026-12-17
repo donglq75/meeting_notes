@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.IconButton
@@ -106,7 +107,9 @@ class MainActivity : ComponentActivity() {
                         describeAudio = ::describeAudio,
                         startRecording = ::startRecording,
                         stopRecording = ::stopRecording,
-                        activeRecordingSelection = ::activeRecordingSelection
+                        activeRecordingSelection = ::activeRecordingSelection,
+                        pauseRecording = ::pauseRecording,
+                        resumeRecording = ::resumeRecording
                     )
                 }
             }
@@ -155,6 +158,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun pauseRecording(): Boolean = runCatching { mediaRecorder?.pause(); mediaRecorder != null }.getOrDefault(false)
+
+    private fun resumeRecording(): Boolean = runCatching { mediaRecorder?.resume(); mediaRecorder != null }.getOrDefault(false)
+
     private fun activeRecordingSelection(): AudioSelection? {
         val output = activeRecording ?: return null
         return AudioSelection(Uri.fromFile(output), output.name, output.length())
@@ -197,7 +204,9 @@ private fun MeetingNoteHome(
     describeAudio: (Uri) -> AudioSelection,
     startRecording: () -> String?,
     stopRecording: () -> AudioSelection?,
-    activeRecordingSelection: () -> AudioSelection?
+    activeRecordingSelection: () -> AudioSelection?,
+    pauseRecording: () -> Boolean,
+    resumeRecording: () -> Boolean
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -205,6 +214,7 @@ private fun MeetingNoteHome(
 
     var selectedAudio by remember { mutableStateOf<AudioSelection?>(null) }
     var isRecording by remember { mutableStateOf(false) }
+    var isRecordingPaused by remember { mutableStateOf(false) }
     var recordingError by remember { mutableStateOf<String?>(null) }
     var isRecognizing by remember { mutableStateOf(false) }
     var asrProgress by remember { mutableStateOf(0f) }
@@ -225,6 +235,8 @@ private fun MeetingNoteHome(
     var mainContentFieldValue by remember { mutableStateOf(TextFieldValue("")) }
     var selectedMainText by remember { mutableStateOf("") }
     var mainContentExpanded by remember { mutableStateOf(false) }
+    var transcriptExpanded by remember { mutableStateOf(false) }
+    var editingReviewNoteIndex by remember { mutableStateOf<Int?>(null) }
     var meetingKeywords by remember { mutableStateOf("") }
     var timedNotes by remember { mutableStateOf<List<TimedMeetingNote>>(emptyList()) }
     var quickNoteText by remember { mutableStateOf("") }
@@ -381,16 +393,35 @@ private fun MeetingNoteHome(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Icon(Icons.Default.Lock, contentDescription = "Lưu cục bộ", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
             Text("Note", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
-            Text(if (isRecording) "● REC" else "LOCAL", color = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-            IconButton(onClick = {
-                if (isRecording) {
+            TextButton(onClick = { showSavedNotesDialog = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text("Ghi chú ${personalReviewNotes.size}", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+            Text(when { isRecording -> "● REC"; isRecordingPaused -> "TẠM DỪNG"; else -> "LOCAL" }, color = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            if (isRecording || isRecordingPaused) {
+                IconButton(onClick = {
+                    if (isRecording) {
+                        isRecordingPaused = pauseRecording()
+                        isRecording = !isRecordingPaused
+                        if (!isRecordingPaused) recordingError = "Không thể tạm dừng ghi âm."
+                    } else {
+                        isRecording = resumeRecording()
+                        if (isRecording) isRecordingPaused = false else recordingError = "Không thể tiếp tục ghi âm."
+                    }
+                }, enabled = !isRecognizing) {
+                    Icon(if (isRecording) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (isRecording) "Tạm dừng cuộc họp" else "Tiếp tục cuộc họp")
+                }
+                IconButton(onClick = {
                     selectedAudio = stopRecording()
                     isRecording = false
+                    isRecordingPaused = false
                     recordingStartedAtElapsed = null
                     if (selectedAudio == null) recordingError = "Bản ghi không thể hoàn tất."
-                } else microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO)
-            }, enabled = !isRecognizing) {
-                Icon(if (isRecording) Icons.Default.Stop else Icons.Default.Mic, contentDescription = if (isRecording) "Dừng ghi âm" else "Ghi âm")
+                }, enabled = !isRecognizing) {
+                    Icon(Icons.Default.Stop, contentDescription = "Kết thúc phiên ghi âm")
+                }
+            } else {
+                IconButton(onClick = { microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO) }, enabled = !isRecognizing) {
+                    Icon(Icons.Default.Mic, contentDescription = "Bắt đầu ghi âm")
+                }
             }
             IconButton(onClick = { audioPicker.launch(arrayOf("audio/*")) }, enabled = !isRecording && !isRecognizing) {
                 Icon(Icons.Default.AudioFile, contentDescription = "Chọn tệp âm thanh")
@@ -475,60 +506,69 @@ private fun MeetingNoteHome(
         transcriptError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
         playbackError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
 
-        if (!mainContentExpanded) Card(modifier = Modifier.fillMaxWidth().weight(2f), shape = RoundedCornerShape(10.dp)) {
+        if (!mainContentExpanded) Card(modifier = Modifier.fillMaxWidth().weight(if (transcriptExpanded) 1f else 2f), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("NỘI DUNG GỐC", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
                     transcriptStatus?.let { Text(it, style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                    IconButton(onClick = { transcriptExpanded = !transcriptExpanded }) {
+                        Icon(if (transcriptExpanded) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                            contentDescription = if (transcriptExpanded) "Thu nhỏ nội dung gốc" else "Phóng lớn nội dung gốc")
+                    }
                 }
                 if (transcriptText.isBlank()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("Ghi âm hoặc chọn file, sau đó nhấn ASR", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
                 } else {
-                    BasicTextField(
-                        value = transcriptFieldValue,
-                        onValueChange = { value ->
-                            transcriptFieldValue = value
-                            val selection = value.selection
-                            selectedTranscriptText = if (!selection.collapsed) value.text.substring(selection.min, selection.max) else ""
-                        },
-                        readOnly = true,
-                        modifier = Modifier.fillMaxWidth().weight(1f).background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp)).padding(6.dp),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                        cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary)
-                    )
-                }
-                if (selectedTranscriptText.isNotBlank()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Text("Đánh dấu", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                        listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
-                            val color = Color(android.graphics.Color.parseColor(hex))
-                            Box(Modifier.size(27.dp).background(color, CircleShape).clickable {
-                                val range = transcriptFieldValue.selection
-                                if (!range.collapsed) {
-                                    val quote = transcriptText.substring(range.min, range.max).trim()
-                                    if (quote.isNotBlank()) {
-                                        transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex)
-                                        meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
-                                        transcriptFieldValue = TextFieldValue(
-                                            buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
-                                            selection = TextRange(range.max)
-                                        )
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        BasicTextField(
+                            value = transcriptFieldValue,
+                            onValueChange = { value ->
+                                transcriptFieldValue = value
+                                val selection = value.selection
+                                selectedTranscriptText = if (!selection.collapsed) value.text.substring(selection.min, selection.max) else ""
+                            },
+                            readOnly = true,
+                            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp)).padding(6.dp),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary)
+                        )
+                        if (selectedTranscriptText.isNotBlank()) {
+                            Surface(
+                                modifier = Modifier.align(Alignment.TopCenter).padding(5.dp),
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                shadowElevation = 9.dp,
+                                tonalElevation = 4.dp
+                            ) {
+                                Row(Modifier.padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
+                                        val color = Color(android.graphics.Color.parseColor(hex))
+                                        Box(Modifier.size(27.dp).background(color, CircleShape).clickable {
+                                            val range = transcriptFieldValue.selection
+                                            if (!range.collapsed) {
+                                                val quote = transcriptText.substring(range.min, range.max).trim()
+                                                if (quote.isNotBlank()) {
+                                                    transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex)
+                                                    meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
+                                                    transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights), selection = TextRange(range.max))
+                                                }
+                                                selectedTranscriptText = ""
+                                            }
+                                        })
                                     }
-                                    selectedTranscriptText = ""
+                                    IconButton(onClick = { editingReviewNoteIndex = null; reviewNoteDraft = ""; showReviewDialog = true }) {
+                                        Icon(Icons.Default.Edit, contentDescription = "Ghi chú cho đoạn chọn")
+                                    }
                                 }
-                            })
-                        }
-                        IconButton(onClick = { reviewNoteDraft = ""; showReviewDialog = true }) {
-                            Icon(Icons.Default.Save, contentDescription = "Ghi chú tự do")
+                            }
                         }
                     }
-                }
             }
         }
 
-        if (!mainContentExpanded) Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
+        if (!transcriptExpanded) Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("NỘI DUNG QUAN TRỌNG", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
@@ -566,7 +606,7 @@ private fun MeetingNoteHome(
             }
         }
 
-        if (!mainContentExpanded)         Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
+        if (!mainContentExpanded && !transcriptExpanded) Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("KEYWORDS / HASHTAGS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 OutlinedTextField(
@@ -593,7 +633,12 @@ private fun MeetingNoteHome(
             confirmButton = {
                 TextButton(onClick = {
                     if (selectedTranscriptText.isNotBlank() && reviewNoteDraft.isNotBlank()) {
-                        personalReviewNotes = personalReviewNotes + PersonalReviewNote(selectedTranscriptText.trim(), "Ghi chú", reviewNoteDraft.trim())
+                        val updated = PersonalReviewNote(selectedTranscriptText.trim(), "Ghi chú", reviewNoteDraft.trim())
+                        val editIndex = editingReviewNoteIndex
+                        personalReviewNotes = if (editIndex != null && editIndex in personalReviewNotes.indices) {
+                            personalReviewNotes.toMutableList().also { it[editIndex] = updated }
+                        } else personalReviewNotes + updated
+                        editingReviewNoteIndex = null
                         reviewNoteDraft = ""; selectedTranscriptText = ""
                     }
                     showReviewDialog = false
@@ -613,7 +658,16 @@ private fun MeetingNoteHome(
                             Text(item.type, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                             Text("“${item.quote}”", style = MaterialTheme.typography.bodySmall)
                             Text(item.note, style = MaterialTheme.typography.bodyMedium)
-                            TextButton(onClick = { personalReviewNotes = personalReviewNotes.filterIndexed { i, _ -> i != index } }) { Text("Xóa") }
+                            Row {
+                                TextButton(onClick = {
+                                    selectedTranscriptText = item.quote
+                                    reviewNoteDraft = item.note
+                                    editingReviewNoteIndex = index
+                                    showSavedNotesDialog = false
+                                    showReviewDialog = true
+                                }) { Text("Sửa") }
+                                TextButton(onClick = { personalReviewNotes = personalReviewNotes.filterIndexed { i, _ -> i != index } }) { Text("Xóa") }
+                            }
                         }
                         Divider()
                     }
