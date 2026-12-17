@@ -1,6 +1,7 @@
 package com.donglq.meetingnote
 
 import android.content.Context
+import android.net.Uri
 import java.io.File
 import java.security.MessageDigest
 import org.json.JSONArray
@@ -19,6 +20,14 @@ internal data class PersonalReviewNote(val quote: String, val type: String, val 
 
 internal data class TranscriptHighlight(val start: Int, val end: Int, val colorHex: String)
 
+internal data class SavedMeetingSession(
+    val audioUri: String,
+    val audioName: String,
+    val title: String,
+    val noteCount: Int,
+    val updatedAt: Long
+)
+
 internal data class MeetingWorkspace(
     val title: String = "",
     val notes: String = "",
@@ -35,6 +44,31 @@ private fun workspaceFile(context: Context, audioUri: String): File {
         .take(12)
         .joinToString("") { "%02x".format(it) }
     return File(File(context.filesDir, "workspaces").apply { mkdirs() }, "meeting_" + key + ".json")
+}
+
+internal fun listSavedMeetingSessions(context: Context): List<SavedMeetingSession> {
+    val directory = File(context.filesDir, "workspaces")
+    return directory.listFiles()
+        ?.filter { it.isFile && it.name.startsWith("meeting_") && it.extension == "json" }
+        ?.mapNotNull { file ->
+            runCatching {
+                val root = JSONObject(file.readText(Charsets.UTF_8))
+                val audioUri = root.optString("audioUri").takeIf { it.isNotBlank() } ?: return@runCatching null
+                val uri = Uri.parse(audioUri)
+                val audioName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                    ?: "Tệp âm thanh"
+                val notes = root.optString("notes")
+                SavedMeetingSession(
+                    audioUri = audioUri,
+                    audioName = audioName,
+                    title = root.optString("title"),
+                    noteCount = notes.lineSequence().count { it.isNotBlank() },
+                    updatedAt = file.lastModified()
+                )
+            }.getOrNull()
+        }
+        ?.sortedByDescending { it.updatedAt }
+        ?: emptyList()
 }
 
 internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWorkspace {
