@@ -16,6 +16,11 @@ import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import java.io.File
 import java.io.FileOutputStream
+import java.io.FileInputStream
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +54,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
         recognizerMutex.withLock {
             val startedAt = System.nanoTime()
             val temporaryAudio = File.createTempFile("meetingnote-asr-", ".audio", appContext.cacheDir)
+            val temporaryPcm = File.createTempFile("meetingnote-asr-", ".pcm", appContext.cacheDir)
             try {
                 onProgress(0.03f)
                 audio.use { input ->
@@ -58,35 +64,38 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                 }
 
                 onProgress(0.08f)
-                val decoded = AndroidAudioDecoder.decodeToMono16k(temporaryAudio)
-                require(decoded.isNotEmpty()) { "Tệp âm thanh không có dữ liệu tiếng nói có thể giải mã." }
+                val sampleCount = AndroidAudioDecoder.decodeToMono16k(temporaryAudio, temporaryPcm)
+                require(sampleCount > 0L) { "Tệp âm thanh không có dữ liệu tiếng nói có thể giải mã." }
                 onProgress(0.36f)
 
                 val activeRecognizer = recognizer ?: createRecognizer().also { recognizer = it }
-                // Adaptive local energy segmentation uses pause-aware boundaries
-                // and retains original PCM offsets for playback timestamps.
-                val workChunks = SpeechSegmenter.split(decoded, TARGET_SAMPLE_RATE)
-                val segments = ArrayList<TranscriptSegment>(workChunks.size)
-                val totalChunks = workChunks.size.coerceAtLeast(1)
-
-                workChunks.forEachIndexed { chunkIndex, range ->
-                    val chunk = decoded.copyOfRange(range.first, range.last + 1)
-                    val stream = activeRecognizer.createStream()
-                    try {
-                        stream.acceptWaveform(chunk, TARGET_SAMPLE_RATE)
-                        activeRecognizer.decode(stream)
-                        val text = TranscriptTextFormatter.format(activeRecognizer.getResult(stream).text.trim())
-                        if (text.isNotEmpty()) {
-                            segments += TranscriptSegment(
-                                startMs = range.first * 1000L / TARGET_SAMPLE_RATE,
-                                endMs = range.last * 1000L / TARGET_SAMPLE_RATE,
-                                text = text
-                            )
+                // Read fixed-size PCM windows from disk. Memory use stays bounded
+                // regardless of source recording length or compressed file size.
+                val chunkSamples = TARGET_SAMPLE_RATE * CHUNK_SECONDS
+                val segments = ArrayList<TranscriptSegment>()
+                var samplesRead = 0L
+                DataInputStream(BufferedInputStream(FileInputStream(temporaryPcm))).use { pcm ->
+                    while (samplesRead < sampleCount) {
+                        val count = minOf(chunkSamples.toLong(), sampleCount - samplesRead).toInt()
+                        val chunk = FloatArray(count) { pcm.readShort().toFloat() / 32768.0f }
+                        val stream = activeRecognizer.createStream()
+                        try {
+                            stream.acceptWaveform(chunk, TARGET_SAMPLE_RATE)
+                            activeRecognizer.decode(stream)
+                            val text = TranscriptTextFormatter.format(activeRecognizer.getResult(stream).text.trim())
+                            if (text.isNotEmpty()) {
+                                segments += TranscriptSegment(
+                                    startMs = samplesRead * 1000L / TARGET_SAMPLE_RATE,
+                                    endMs = (samplesRead + count) * 1000L / TARGET_SAMPLE_RATE,
+                                    text = text
+                                )
+                            }
+                        } finally {
+                            stream.release()
                         }
-                    } finally {
-                        stream.release()
+                        samplesRead += count
+                        onProgress(0.36f + 0.62f * samplesRead.toFloat() / sampleCount.toFloat())
                     }
-                    onProgress(0.36f + 0.62f * (chunkIndex + 1).toFloat() / totalChunks)
                 }
 
                 AsrResult(
@@ -97,6 +106,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                 )
             } finally {
                 temporaryAudio.delete()
+                temporaryPcm.delete()
             }
         }
     }
@@ -132,10 +142,11 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
  * frames through a small linear resampler. No external audio service/library.
  */
 private object AndroidAudioDecoder {
-    fun decodeToMono16k(file: File): FloatArray {
+    fun decodeToMono16k(file: File, pcmOutput: File): Long {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var decoderStarted = false
+        var pcmStream: DataOutputStream? = null
         try {
             extractor.setDataSource(file.absolutePath)
             var audioTrack = -1
@@ -164,7 +175,8 @@ private object AndroidAudioDecoder {
             var sampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var channelCount = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
-            val resampler = StreamingMonoResampler(sampleRate, TARGET_RATE)
+            pcmStream = DataOutputStream(BufferedOutputStream(FileOutputStream(pcmOutput)))
+            val resampler = StreamingMonoResampler(sampleRate, TARGET_RATE, pcmStream)
             val info = MediaCodec.BufferInfo()
             var inputEnded = false
             var outputEnded = false
@@ -220,10 +232,12 @@ private object AndroidAudioDecoder {
                 }
             }
 
-            val samples = resampler.toArray()
-            require(samples.isNotEmpty()) { "Không giải mã được dữ liệu PCM từ tệp âm thanh." }
-            return samples
+            pcmStream.flush()
+            val sampleCount = pcmOutput.length() / 2L
+            require(sampleCount > 0L) { "Không giải mã được dữ liệu PCM từ tệp âm thanh." }
+            return sampleCount
         } finally {
+            runCatching { pcmStream?.close() }
             if (decoderStarted) runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
             extractor.release()
@@ -237,9 +251,9 @@ private object AndroidAudioDecoder {
 /** Downmixes PCM to mono and resamples without retaining the full-rate source. */
 private class StreamingMonoResampler(
     private val inputRate: Int,
-    private val outputRate: Int
+    private val outputRate: Int,
+    private val output: DataOutputStream
 ) {
-    private val output = FloatArrayBuilder()
     private val step = inputRate.toDouble() / outputRate.toDouble()
     private var sourceIndex = 0L
     private var previousSample: Float? = null
@@ -278,7 +292,7 @@ private class StreamingMonoResampler(
         val previous = previousSample
         if (previous == null) {
             previousSample = sample
-            output.add(sample)
+            writeSample(sample)
             nextOutputPosition = step
             sourceIndex = 1L
             return
@@ -287,24 +301,15 @@ private class StreamingMonoResampler(
         val currentIndex = sourceIndex.toDouble()
         while (nextOutputPosition <= currentIndex) {
             val fraction = (nextOutputPosition - (currentIndex - 1.0)).coerceIn(0.0, 1.0)
-            output.add((previous + (sample - previous) * fraction.toFloat()).coerceIn(-1f, 1f))
+            writeSample((previous + (sample - previous) * fraction.toFloat()).coerceIn(-1f, 1f))
             nextOutputPosition += step
         }
         previousSample = sample
         sourceIndex++
     }
 
-    fun toArray(): FloatArray = output.toArray()
-}
-
-private class FloatArrayBuilder {
-    private var values = FloatArray(16_384)
-    private var count = 0
-
-    fun add(value: Float) {
-        if (count == values.size) values = values.copyOf(values.size * 2)
-        values[count++] = value
+    private fun writeSample(sample: Float) {
+        output.writeShort((sample.coerceIn(-1f, 1f) * 32767.0f).toInt())
     }
-
-    fun toArray(): FloatArray = values.copyOf(count)
 }
+
