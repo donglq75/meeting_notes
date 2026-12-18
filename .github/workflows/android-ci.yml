@@ -91,6 +91,15 @@ jobs:
           fi
           keytool -list -keystore app/meetingnote-debug.jks -storepass android -alias androiddebugkey >/dev/null
 
+      - name: Print MSAL Android redirect signature hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          signature_hash=$(keytool -exportcert -keystore app/meetingnote-debug.jks -storepass android -alias androiddebugkey | openssl sha1 -binary | openssl base64 -A)
+          echo "MSAL_ANDROID_PACKAGE=com.donglq.meetingnote.debug"
+          echo "MSAL_ANDROID_SIGNATURE_HASH=${signature_hash}"
+          echo "MSAL_ANDROID_REDIRECT_URI=msauth://com.donglq.meetingnote.debug/${signature_hash}"
+
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
 
