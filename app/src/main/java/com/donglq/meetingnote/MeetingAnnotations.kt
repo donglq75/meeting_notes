@@ -20,6 +20,9 @@ internal data class PersonalReviewNote(val quote: String, val type: String, val 
 
 internal data class TranscriptHighlight(val start: Int, val end: Int, val colorHex: String)
 
+/** A reversible hidden range in the original transcript. Source text is never deleted. */
+internal data class TranscriptHiddenRange(val start: Int, val end: Int)
+
 internal data class SavedMeetingSession(
     val audioUri: String,
     val audioName: String,
@@ -36,7 +39,8 @@ internal data class MeetingWorkspace(
     val timedNotes: List<TimedMeetingNote> = emptyList(),
     val segmentAnnotations: Map<String, SegmentAnnotation> = emptyMap(),
     val personalReviewNotes: List<PersonalReviewNote> = emptyList(),
-    val transcriptHighlights: List<TranscriptHighlight> = emptyList()
+    val transcriptHighlights: List<TranscriptHighlight> = emptyList(),
+    val hiddenTranscriptRanges: List<TranscriptHiddenRange> = emptyList()
 )
 
 private fun workspaceFile(context: Context, audioUri: String): File {
@@ -159,6 +163,15 @@ internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWo
                 if (start >= 0 && end > start && color.isNotBlank()) add(TranscriptHighlight(start, end, color))
             }
         }
+        val hiddenTranscriptRanges = buildList {
+            val items = root.optJSONArray("hiddenTranscriptRanges") ?: JSONArray()
+            for (index in 0 until items.length()) {
+                val item = items.optJSONObject(index) ?: continue
+                val start = item.optInt("start", -1)
+                val end = item.optInt("end", -1)
+                if (start >= 0 && end > start) add(TranscriptHiddenRange(start, end))
+            }
+        }
         val personalReviewNotes = buildList {
             val items = root.optJSONArray("personalReviewNotes") ?: JSONArray()
             for (index in 0 until items.length()) {
@@ -173,7 +186,8 @@ internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWo
             timedNotes = timedNotes,
             segmentAnnotations = annotations,
             personalReviewNotes = personalReviewNotes,
-            transcriptHighlights = transcriptHighlights
+            transcriptHighlights = transcriptHighlights,
+            hiddenTranscriptRanges = hiddenTranscriptRanges
         )
     }.getOrDefault(MeetingWorkspace())
 }
@@ -192,6 +206,11 @@ internal fun saveMeetingWorkspace(context: Context, audioUri: String, workspace:
         .put("transcriptHighlights", JSONArray().apply {
             workspace.transcriptHighlights.forEach { item ->
                 put(JSONObject().put("start", item.start).put("end", item.end).put("colorHex", item.colorHex))
+            }
+        })
+        .put("hiddenTranscriptRanges", JSONArray().apply {
+            workspace.hiddenTranscriptRanges.forEach { item ->
+                put(JSONObject().put("start", item.start).put("end", item.end))
             }
         })
         .put("personalReviewNotes", JSONArray().apply {
