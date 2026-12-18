@@ -300,6 +300,7 @@ internal class VaultSessionSync(
             .take(12).joinToString("") { "%02x".format(it) }
         val directory = File(app.filesDir, "transcripts").apply { mkdirs() }
         val json = JSONObject().put("audioUri", audioUri).put("audioName", audioName)
+            .put("originalText", segments.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(" "))
             .put("segments", JSONArray().apply {
                 segments.forEach { put(JSONObject().put("startMs", it.startMs).put("endMs", it.endMs)
                     .put("text", it.text).put("speakerId", it.speakerId ?: JSONObject.NULL)) }
