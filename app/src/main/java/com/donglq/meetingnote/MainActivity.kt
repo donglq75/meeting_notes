@@ -578,7 +578,7 @@ private fun MeetingNoteHome(
                     } finally { isRecognizing = false }
                 }
             }, enabled = selectedAudio != null && !isRecording && !isRecordingPaused && !isRecognizing) {
-                Icon(Icons.Default.GraphicEq, contentDescription = "Chạy ASR offline")
+                Text("ASR", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
             }
             IconButton(onClick = {
                 val audio = selectedAudio ?: return@IconButton
@@ -589,7 +589,7 @@ private fun MeetingNoteHome(
                     audioExcerptExporter.launch("MeetingNote_NoI_Dung_Chinh.m4a")
                 }
             }, enabled = selectedAudio != null && !isRecording && !isRecordingPaused && meetingNotes.isNotBlank() && !isRecognizing) {
-                Icon(Icons.Default.AudioFile, contentDescription = "Tạo audio nội dung chính")
+                Icon(Icons.Default.Save, contentDescription = "Tạo bản âm thanh nội dung chính")
             }
         }
         if (isRecognizing) LinearProgressIndicator(progress = { asrProgress }, modifier = Modifier.fillMaxWidth())
@@ -597,7 +597,16 @@ private fun MeetingNoteHome(
         transcriptError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
         playbackError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
         audioExcerptStatus?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall) }
-        publicStorageStatus?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 2) }
+        publicStorageStatus?.let { status ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(status, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                TextButton(onClick = { musicFolderPicker.launch(publicStorageTree) }) { Text("Chọn lại") }
+                IconButton(onClick = { publicStorageStatus = null }, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Delete, contentDescription = "Ẩn thông báo", modifier = Modifier.size(16.dp))
+                }
+            }
+        }
 
         if (!mainContentExpanded) Card(modifier = Modifier.fillMaxWidth().weight(if (transcriptExpanded) 1f else 2f), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -796,20 +805,6 @@ private fun MeetingNoteHome(
         }
     }
 
-    publicStorageStatus?.let { status ->
-        Surface(
-            modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 12.dp, vertical = 6.dp),
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(status, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
-                TextButton(onClick = { musicFolderPicker.launch(publicStorageTree) }) { Text("Chọn lại") }
-                IconButton(onClick = { publicStorageStatus = null }) { Icon(Icons.Default.Delete, contentDescription = "Đóng") }
-            }
-        }
-    }
-
     if (selectedTranscriptText.isNotBlank()) {
         Surface(
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp),
@@ -818,10 +813,10 @@ private fun MeetingNoteHome(
             shadowElevation = 10.dp,
             tonalElevation = 5.dp
         ) {
-            Row(
-                Modifier.padding(horizontal = 5.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(0.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                Modifier.padding(horizontal = 4.dp, vertical = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
                     val color = Color(android.graphics.Color.parseColor(hex))
@@ -831,7 +826,7 @@ private fun MeetingNoteHome(
                             val quote = transcriptText.substring(range.min, range.max).trim()
                             if (quote.isNotBlank()) {
                                 transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex)
-                                meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
+                                meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\\n" + quote
                                 transcriptFieldValue = TextFieldValue(
                                     buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
                                         if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges),
@@ -840,8 +835,8 @@ private fun MeetingNoteHome(
                             }
                             selectedTranscriptText = ""
                         }
-                    }, modifier = Modifier.size(36.dp)) {
-                        Box(Modifier.size(21.dp).background(color, CircleShape))
+                    }, modifier = Modifier.size(40.dp)) {
+                        Box(Modifier.size(23.dp).background(color, CircleShape))
                     }
                 }
                 IconButton(onClick = {
@@ -856,17 +851,16 @@ private fun MeetingNoteHome(
                         transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
                             if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges), selection = TextRange(start))
                     }
-                }, modifier = Modifier.size(36.dp)) {
+                }, modifier = Modifier.size(40.dp)) {
                     Icon(if (showHiddenTranscript) Icons.Default.Visibility else Icons.Default.VisibilityOff,
                         contentDescription = if (showHiddenTranscript) "Bỏ ẩn đoạn đã chọn" else "Ẩn đoạn đã chọn",
-                        modifier = Modifier.size(21.dp))
+                        modifier = Modifier.size(22.dp))
                 }
                 IconButton(onClick = { editingReviewNoteIndex = null; reviewNoteDraft = ""; showReviewDialog = true },
-                    modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.Edit, contentDescription = "Ghi chú cho đoạn chọn", modifier = Modifier.size(21.dp))
+                    modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Default.Edit, contentDescription = "Ghi chú cho đoạn chọn", modifier = Modifier.size(22.dp))
                 }
-            }
-        }
+            }        }
     }
     }
 
