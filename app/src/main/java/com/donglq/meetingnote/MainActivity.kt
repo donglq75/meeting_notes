@@ -23,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
@@ -339,6 +340,7 @@ private fun MeetingNoteHome(
     var showRenameMeetingDialog by remember { mutableStateOf(false) }
     var renameMeetingDraft by remember { mutableStateOf("") }
     var savedMeetingSessions by remember { mutableStateOf<List<SavedMeetingSession>>(emptyList()) }
+    var sessionPendingDeletion by remember { mutableStateOf<SavedMeetingSession?>(null) }
     var showSourcePreviewDialog by remember { mutableStateOf(false) }
     var sourcePreviewText by remember { mutableStateOf("") }
     var transcriptSegments by remember { mutableStateOf<List<TranscriptSegment>>(emptyList()) }
@@ -1099,24 +1101,50 @@ private fun MeetingNoteHome(
                         Text("Chưa có phiên nào được lưu. Sau khi chọn hoặc ghi âm và xử lý nội dung, phiên sẽ xuất hiện tại đây.")
                     }
                     savedMeetingSessions.forEach { session ->
-                        Column(Modifier.fillMaxWidth().clickable {
-                            val audio = AudioSelection(Uri.parse(session.audioUri), session.audioName, null)
-                            selectedAudio = audio
-                            showSavedMeetingsDialog = false
-                        }.padding(vertical = 5.dp)) {
-                            Text(session.title.ifBlank { session.audioName }, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "${if (session.hasTranscript) "Có phụ đề" else "Chưa ASR"} · ${session.noteCount} ý chính · " +
-                                    SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(session.updatedAt)),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f).clickable {
+                                val audio = AudioSelection(Uri.parse(session.audioUri), session.audioName, null)
+                                selectedAudio = audio
+                                showSavedMeetingsDialog = false
+                            }) {
+                                Text(session.title.ifBlank { session.audioName }, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${if (session.hasTranscript) "Có phụ đề" else "Chưa ASR"} · ${session.noteCount} ý chính · " +
+                                        SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(session.updatedAt)),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { sessionPendingDeletion = session }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Xóa cuộc họp")
+                            }
                         }
                         Divider()
                     }
                 }
             },
             confirmButton = { TextButton(onClick = { showSavedMeetingsDialog = false }) { Text("Đóng") } }
+        )
+    }
+
+    sessionPendingDeletion?.let { session ->
+        AlertDialog(
+            onDismissRequest = { sessionPendingDeletion = null },
+            title = { Text("Xóa cuộc họp?") },
+            text = { Text("Xóa dữ liệu mnote cục bộ của “${session.title.ifBlank { session.audioName }}”? Bản ghi gốc do bạn chọn từ ứng dụng khác sẽ không bị xóa.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    runCatching { deleteSavedMeetingSession(context, session.audioUri) }
+                        .onSuccess {
+                            savedMeetingSessions = savedMeetingSessions.filterNot { it.audioUri == session.audioUri }
+                            if (selectedAudio?.uri?.toString() == session.audioUri) selectedAudio = null
+                            publicStorageStatus = "Đã xóa mnote cục bộ."
+                        }
+                        .onFailure { publicStorageStatus = "Không xóa được mnote: ${it.localizedMessage ?: "Lỗi lưu trữ."}" }
+                    sessionPendingDeletion = null
+                }) { Text("Xóa", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { sessionPendingDeletion = null }) { Text("Hủy") } }
         )
     }
 
