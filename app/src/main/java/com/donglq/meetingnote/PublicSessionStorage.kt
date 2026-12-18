@@ -64,6 +64,22 @@ internal fun syncPublicSessionFiles(
             }
         })
     writeNamedJson(context, "MeetingNote.json", relativePath, workspaceJson.toString())
+    val readableNotes = buildString {
+        if (workspace.title.isNotBlank()) appendLine(workspace.title).appendLine()
+        appendLine("NỘI DUNG QUAN TRỌNG")
+        appendLine(workspace.notes.ifBlank { "(Chưa có nội dung chính)" }).appendLine()
+        appendLine("HASHTAGS")
+        appendLine(workspace.keywords.ifBlank { "(Chưa có hashtag)" })
+        if (workspace.timedNotes.isNotEmpty()) {
+            appendLine().appendLine("GHI CHÚ THEO THỜI ĐIỂM")
+            workspace.timedNotes.forEach { appendLine("[${it.timestampMs} ms] ${it.text}") }
+        }
+        if (workspace.personalReviewNotes.isNotEmpty()) {
+            appendLine().appendLine("GHI CHÚ CÁ NHÂN")
+            workspace.personalReviewNotes.forEach { appendLine("- ${it.quote}: ${it.note}") }
+        }
+    }
+    writeNamedText(context, "GhiChu.txt", relativePath, readableNotes)
 
     if (segments.isNotEmpty()) {
         val transcriptJson = JSONObject()
@@ -75,7 +91,13 @@ internal fun syncPublicSessionFiles(
                 }
             })
         writeNamedJson(context, "Transcript.json", relativePath, transcriptJson.toString())
+        writeNamedText(context, "Transcript.txt", relativePath, segments.joinToString(" ") { it.text.trim() })
     }
+}
+
+private fun writeNamedText(context: Context, name: String, relativePath: String, text: String) {
+    val (uri, created) = findOrCreate(context, name, relativePath, "text/plain")
+    writeMedia(context, uri, created) { output -> output.write(text.toByteArray(Charsets.UTF_8)) }
 }
 
 private fun writeNamedJson(context: Context, name: String, relativePath: String, text: String) {
