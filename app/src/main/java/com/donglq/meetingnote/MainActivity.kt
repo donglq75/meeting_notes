@@ -100,6 +100,7 @@ import com.donglq.meetingnote.asr.GipformerAsrEngine
 import com.donglq.meetingnote.security.LocalVaultStore
 import com.donglq.meetingnote.sync.auth.OneDriveAuthManager
 import com.donglq.meetingnote.sync.provider.OneDriveGraphStorageProvider
+import com.donglq.meetingnote.sync.VaultAudioSyncTest
 import com.donglq.meetingnote.core.asr.TranscriptSegment
 import java.io.File
 import java.io.FileInputStream
@@ -174,9 +175,37 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    ,
+                        onUploadSyncTest = ::uploadSyncTestRecording,
+                        onRestoreSyncTest = ::restoreSyncTestRecording
                     )
                 }
             }
+        }
+    }
+
+    private fun uploadSyncTestRecording(uri: Uri, onComplete: (Result<String>) -> Unit) {
+        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
+            tokenResult.onSuccess { token ->
+                CoroutineScope(Dispatchers.IO).launch {
+                    val result = runCatching { VaultAudioSyncTest(applicationContext) { token }.uploadRecording(uri) }
+                    runOnUiThread { onComplete(result) }
+                }
+            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
+        }
+    }
+
+    private fun restoreSyncTestRecording(onComplete: (Result<AudioSelection>) -> Unit) {
+        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
+            tokenResult.onSuccess { token ->
+                CoroutineScope(Dispatchers.IO).launch {
+                    val result = runCatching {
+                        val file = VaultAudioSyncTest(applicationContext) { token }.restoreRecording()
+                        AudioSelection(Uri.fromFile(file), file.name, file.length())
+                    }
+                    runOnUiThread { onComplete(result) }
+                }
+            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
         }
     }
 
@@ -250,7 +279,9 @@ private fun MeetingNoteHome(
     pauseRecording: () -> Boolean,
     resumeRecording: () -> Boolean,
     oneDriveStatus: String,
-    onConnectOneDrive: () -> Unit
+    onConnectOneDrive: () -> Unit,
+    onUploadSyncTest: (Uri, (Result<String>) -> Unit) -> Unit,
+    onRestoreSyncTest: ((Result<AudioSelection>) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -306,6 +337,7 @@ private fun MeetingNoteHome(
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var showVaultDialog by remember { mutableStateOf(false) }
     var showOneDriveDialog by remember { mutableStateOf(false) }
+    var syncTestStatus by remember { mutableStateOf<String?>(null) }
     var publicStorageStatus by remember { mutableStateOf<String?>(null) }
     var publicStorageTree by remember { mutableStateOf(context.getSharedPreferences("meetingnote_storage", android.content.Context.MODE_PRIVATE).getString("music_tree_uri", null)?.let(Uri::parse)) }
     var personalNotePreview by remember { mutableStateOf<PersonalReviewNote?>(null) }
@@ -1027,11 +1059,38 @@ private fun MeetingNoteHome(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(oneDriveStatus)
-                    Text("Đăng nhập chỉ cấp quyền cho MeetingNote truy cập tệp OneDrive theo quyền Files.ReadWrite. Ứng dụng không gửi bản ghi, bản chép lời hay ghi chú ở dạng rõ; phần truyền dữ liệu mã hóa sẽ được bật sau khi kiểm thử.", style = MaterialTheme.typography.bodySmall)
+                    Text("Đăng nhập chỉ cấp quyền cho MeetingNote truy cập tệp OneDrive theo quyền Files.ReadWrite. Bản ghi thử nghiệm được mã hóa ngay trên thiết bị; OneDrive chỉ nhận ciphertext và mã object ngẫu nhiên.", style = MaterialTheme.typography.bodySmall)
+                    syncTestStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("Thành công")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
+                    OutlinedButton(
+                        onClick = {
+                            val audio = selectedAudio
+                            if (audio != null) {
+                                syncTestStatus = "Đang mã hóa và tải bản ghi lên OneDrive…"
+                                onUploadSyncTest(audio.uri) { result ->
+                                    syncTestStatus = result.fold(
+                                        onSuccess = { "Đã tải object mã hóa lên thành công (mã: ${it.take(8)}…). Giờ mở MeetingNote trên máy tính bảng và chọn khôi phục." },
+                                        onFailure = { "Tải bản ghi thử nghiệm thất bại: ${it.localizedMessage ?: "Lỗi đồng bộ."}" }
+                                    )
+                                }
+                            }
+                        },
+                        enabled = selectedAudio != null && !isRecording && !isRecordingPaused
+                    ) { Text("Tải bản ghi hiện tại lên (mã hóa)") }
+                    OutlinedButton(onClick = {
+                        syncTestStatus = "Đang tìm và giải mã bản ghi thử nghiệm…"
+                        onRestoreSyncTest { result ->
+                            result.onSuccess { restored ->
+                                selectedAudio = restored
+                                syncTestStatus = "Thành công: đã khôi phục bản ghi trên thiết bị này. Bạn có thể nhấn Nghe lại để kiểm tra."
+                            }.onFailure { error ->
+                                syncTestStatus = "Chưa khôi phục được: ${error.localizedMessage ?: "Chưa tìm thấy object thử nghiệm."}"
+                            }
+                        }
+                    }) { Text("Khôi phục bản ghi từ OneDrive") }
                 }
             },
             confirmButton = {
-                Button(onClick = onConnectOneDrive) { Text("Đăng nhập Microsoft") }
+                Button(onClick = onConnectOneDrive) { Text("Đăng nhập / kiểm tra OneDrive") }
             },
             dismissButton = { TextButton(onClick = { showOneDriveDialog = false }) { Text("Đóng") } }
         )
