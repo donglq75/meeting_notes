@@ -657,7 +657,7 @@ private fun MeetingNoteHome(
                         )
                         if (selectedTranscriptText.isNotBlank()) {
                             Surface(
-                                modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp),
+                                modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = 8.dp, end = 8.dp),
                                 shape = RoundedCornerShape(20.dp),
                                 color = MaterialTheme.colorScheme.surface,
                                 shadowElevation = 8.dp,
@@ -701,17 +701,18 @@ private fun MeetingNoteHome(
                                             selectedTranscriptText = ""
                                             transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights, if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges), selection = TextRange(start))
                                         }
-                                    }, modifier = Modifier.size(34.dp)) {
+                                    }, modifier = Modifier.size(44.dp)) {
                                         Icon(
                                             if (showHiddenTranscript) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                            contentDescription = if (showHiddenTranscript) "Bỏ ẩn đoạn đã chọn" else "Ẩn đoạn đã chọn khỏi bản duyệt"
+                                            contentDescription = if (showHiddenTranscript) "Bỏ ẩn đoạn đã chọn" else "Ẩn đoạn đã chọn khỏi bản duyệt",
+                                            modifier = Modifier.size(24.dp)
                                         )
                                     }
                                     IconButton(
                                         onClick = { editingReviewNoteIndex = null; reviewNoteDraft = ""; showReviewDialog = true },
-                                        modifier = Modifier.size(34.dp)
+                                        modifier = Modifier.size(44.dp)
                                     ) {
-                                        Icon(Icons.Default.Edit, contentDescription = "Ghi chú cho đoạn chọn")
+                                        Icon(Icons.Default.Edit, contentDescription = "Ghi chú cho đoạn chọn", modifier = Modifier.size(24.dp))
                                     }
                                 }
                             }
@@ -762,15 +763,39 @@ private fun MeetingNoteHome(
                                 showSourcePreviewDialog = true
                             }) {
                                 Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 3.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(item, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                                    IconButton(onClick = {
-                                        val tag = "#" + item.trim().replace(Regex("\\s+"), "_").replace(Regex("[^\\p{L}\\p{N}_#]"), "")
-                                        val existing = meetingKeywords.split(Regex("\\s+")).filter { it.isNotBlank() }
-                                        if (tag.length > 1 && existing.none { it.equals(tag, ignoreCase = true) }) meetingKeywords = (existing + tag).joinToString(" ")
-                                    }) { Icon(Icons.Default.Tag, contentDescription = "Thêm hashtag") }
-                                    IconButton(onClick = {
-                                        meetingNotes = meetingNotes.split("\n").filterIndexed { i, _ -> i != index }.joinToString("\n")
-                                    }) { Icon(Icons.Default.Delete, contentDescription = "Xóa ý") }
+                                    var itemSelection by remember(index, item) { mutableStateOf(TextFieldValue(item)) }
+                                    BasicTextField(
+                                        value = itemSelection,
+                                        onValueChange = { value ->
+                                            itemSelection = value
+                                            val range = value.selection
+                                            selectedMainText = if (!range.collapsed) value.text.substring(range.min, range.max).trim() else ""
+                                        },
+                                        readOnly = true,
+                                        modifier = Modifier.weight(1f).padding(vertical = 5.dp),
+                                        textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
+                                        cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary)
+                                    )
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                                        IconButton(
+                                            onClick = {
+                                                val word = selectedMainText.trim()
+                                                val tag = "#" + word.replace(Regex("\\s+"), "_").replace(Regex("[^\\p{L}\\p{N}_]"), "")
+                                                val existing = meetingKeywords.split(Regex("\\s+")).filter { it.isNotBlank() }
+                                                if (tag.length > 1 && existing.none { it.equals(tag, ignoreCase = true) }) meetingKeywords = (existing + tag).joinToString(" ")
+                                                selectedMainText = ""
+                                                itemSelection = itemSelection.copy(selection = TextRange.Zero)
+                                            },
+                                            enabled = selectedMainText.isNotBlank(),
+                                            modifier = Modifier.size(40.dp)
+                                        ) { Icon(Icons.Default.Tag, contentDescription = "Thêm từ đang chọn vào hashtag", modifier = Modifier.size(22.dp)) }
+                                        IconButton(onClick = {
+                                            meetingNotes = meetingNotes.split("\n").filterIndexed { i, _ -> i != index }.joinToString("\n")
+                                            selectedMainText = ""
+                                        }, modifier = Modifier.size(40.dp)) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Xóa ý", modifier = Modifier.size(22.dp))
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -794,10 +819,11 @@ private fun MeetingNoteHome(
                             FilterChip(
                                 selected = false,
                                 onClick = {
+                                    val keyword = tag.removePrefix("#").replace("_", " ")
                                     val sourceIndex = importantItems.indexOfFirst { item ->
                                         val generated = "#" + item.trim().replace(Regex("\\s+"), "_")
                                             .replace(Regex("[^\\p{L}\\p{N}_#]"), "")
-                                        generated.equals(tag, ignoreCase = true)
+                                        generated.equals(tag, ignoreCase = true) || item.contains(keyword, ignoreCase = true)
                                     }
                                     if (sourceIndex >= 0) {
                                         val item = importantItems[sourceIndex]
