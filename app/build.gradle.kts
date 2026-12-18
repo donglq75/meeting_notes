@@ -12,8 +12,8 @@ android {
         applicationId = "com.donglq.meetingnote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 27
-        versionName = "0.9.10"
+        versionCode = 28
+        versionName = "0.9.11"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += "arm64-v8a"
