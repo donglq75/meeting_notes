@@ -788,17 +788,21 @@ private fun MeetingNoteHome(
                                 .padding(start = 8.dp, top = 6.dp, end = 6.dp, bottom = 6.dp)
                                 .pointerInput(personalReviewNotes, transcriptTextLayout) {
                                     awaitEachGesture {
-                                        val down = awaitFirstDown(requireUnconsumed = false)
-                                        val up = waitForUpOrCancellation()
-                                        if (up != null && (up.position - down.position).getDistance() < viewConfiguration.touchSlop) {
-                                            val layout = transcriptTextLayout
-                                            if (layout != null) {
-                                                val displayOffset = layout.getOffsetForPosition(up.position)
-                                                findPersonalNoteAtDisplayOffset(transcriptText, personalReviewNotes, displayOffset)?.let { note ->
-                                                    up.consume()
-                                                    personalNotePreview = note
-                                                }
-                                            }
+                                        // Inspect the Initial pass so BasicTextField cannot consume a
+                                        // tap on the marker before we can open its note. Non-marker
+                                        // taps are left untouched for normal text selection.
+                                        val down = awaitFirstDown(
+                                            pass = PointerEventPass.Initial,
+                                            requireUnconsumed = false
+                                        )
+                                        val layout = transcriptTextLayout
+                                        val noteAtDown = layout?.let { textLayout ->
+                                            val offset = textLayout.getOffsetForPosition(down.position)
+                                            findPersonalNoteAtDisplayOffset(transcriptText, personalReviewNotes, offset)
+                                        }
+                                        if (noteAtDown != null) {
+                                            down.consume()
+                                            personalNotePreview = noteAtDown
                                         }
                                     }
                                 },
@@ -1537,7 +1541,9 @@ private fun findPersonalNoteAtDisplayOffset(
     var insertedCharacters = 0
     for ((note, anchorEnd) in anchors) {
         val markerStart = anchorEnd + insertedCharacters
-        if (displayOffset in markerStart..(markerStart + 1)) return note
+        // getOffsetForPosition may return the trailing caret offset just after
+        // the triangle glyph, so include the end boundary as part of its hit area.
+        if (displayOffset in markerStart..(markerStart + 2)) return note
         insertedCharacters += 2
     }
     return null
