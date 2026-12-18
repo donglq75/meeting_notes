@@ -49,6 +49,37 @@ class OneDriveAuthManager(context: Context) {
             onResult(initializationError ?: "MSAL đang khởi tạo. Bạn thử lại sau ít giây nhé.")
             return
         }
+
+        // The app uses MSAL SINGLE-account mode. Never call signIn() when an
+        // account is already cached; MSAL rejects that request. Reuse the
+        // current account and let the caller acquire its token silently.
+        client.getCurrentAccountAsync(object : ISingleAccountPublicClientApplication.CurrentAccountCallback {
+            override fun onAccountLoaded(activeAccount: com.microsoft.identity.client.IAccount?) {
+                if (activeAccount != null) {
+                    onResult("Đã có tài khoản Microsoft đăng nhập. Đang dùng tài khoản hiện có để kết nối OneDrive.")
+                } else {
+                    startInteractiveSignIn(client, activity, onResult)
+                }
+            }
+
+            override fun onAccountChanged(
+                priorAccount: com.microsoft.identity.client.IAccount?,
+                currentAccount: com.microsoft.identity.client.IAccount?
+            ) {
+                // Account state is handled by onAccountLoaded for this request.
+            }
+
+            override fun onError(exception: MsalException) {
+                onResult("Không kiểm tra được tài khoản Microsoft hiện có: ${exception.localizedMessage ?: "Lỗi MSAL."}")
+            }
+        })
+    }
+
+    private fun startInteractiveSignIn(
+        client: ISingleAccountPublicClientApplication,
+        activity: Activity,
+        onResult: (String) -> Unit
+    ) {
         val parameters = SignInParameters.builder()
             .withActivity(activity)
             .withScopes(GRAPH_SCOPES.toList())
@@ -67,8 +98,6 @@ class OneDriveAuthManager(context: Context) {
                 }
             })
             .build()
-        // In SINGLE-account mode, first-time authentication must use signIn().
-        // acquireToken() is for reauthorizing an account that is already signed in.
         client.signIn(parameters)
     }
 
