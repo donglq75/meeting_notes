@@ -21,8 +21,7 @@
 - [x] Lưu DEK đã bọc bằng Android Keystore và recovery envelope mã hóa trong vùng no-backup app-private.
 - [ ] Repository lưu vault header và encrypted objects.
 - [x] UI tạo vault, hiển thị Recovery Key và yêu cầu xác nhận đã lưu.
-- [ ] UI bổ sung khôi phục vault trên thiết bị mới.
-- [ ] UI khôi phục vault trên thiết bị mới.
+- [x] UI xuất recovery envelope đã mã hóa và nhập envelope + Recovery Key để khôi phục trên thiết bị mới.
 - [ ] Rà soát zeroization và vòng đời khóa.
 
 ## Phase 2 — Provider abstraction and OneDrive Education
