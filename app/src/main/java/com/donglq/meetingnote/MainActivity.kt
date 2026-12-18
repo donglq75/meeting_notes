@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -75,12 +76,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.withStyle
@@ -243,6 +246,7 @@ private fun MeetingNoteHome(
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var publicStorageStatus by remember { mutableStateOf<String?>(null) }
     var personalNotePreview by remember { mutableStateOf<PersonalReviewNote?>(null) }
+    var transcriptTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
 
     DisposableEffect(selectedAudio?.uri) {
         onDispose {
@@ -585,23 +589,6 @@ private fun MeetingNoteHome(
                             contentDescription = if (transcriptExpanded) "Thu nhỏ nội dung gốc" else "Phóng lớn nội dung gốc")
                     }
                 }
-                if (personalReviewNotes.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        personalReviewNotes.forEachIndexed { index, note ->
-                            Surface(color = MaterialTheme.colorScheme.tertiaryContainer, shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.clickable { personalNotePreview = note }) {
-                                Row(Modifier.padding(horizontal = 7.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(Icons.Default.WarningAmber, contentDescription = "Mở ghi chú ${index + 1}",
-                                        tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(17.dp))
-                                    Text(note.quote.take(22) + if (note.quote.length > 22) "…" else "",
-                                        style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                                }
-                            }
-                        }
-                    }
-                }
                 if (transcriptText.isBlank()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("Ghi âm hoặc chọn file, sau đó nhấn ASR", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -616,11 +603,28 @@ private fun MeetingNoteHome(
                                 selectedTranscriptText = if (!selection.collapsed) value.text.substring(selection.min, selection.max) else ""
                             },
                             readOnly = true,
-                            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp)).padding(6.dp),
+                            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp)).padding(start = 28.dp, top = 6.dp, end = 6.dp, bottom = 6.dp),
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary)
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                            onTextLayout = { transcriptTextLayout = it }
                         )
-
+                        val layout = transcriptTextLayout
+                        if (layout != null) {
+                            personalReviewNotes.forEach { note ->
+                                val noteStart = transcriptText.indexOf(note.quote).takeIf { it >= 0 }
+                                if (noteStart != null) {
+                                    val line = layout.getLineForOffset(noteStart.coerceIn(0, transcriptText.length))
+                                    val markerTop = with(LocalDensity.current) { layout.getLineTop(line).toDp() } + 6.dp
+                                    IconButton(
+                                        onClick = { personalNotePreview = note },
+                                        modifier = Modifier.align(Alignment.TopStart).offset(y = markerTop).size(24.dp)
+                                    ) {
+                                        Icon(Icons.Default.WarningAmber, contentDescription = "Mở ghi chú: ${note.quote.take(35)}",
+                                            tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(19.dp))
+                                    }
+                                }
+                            }
+                        }
                     }
                     if (selectedTranscriptText.isNotBlank()) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
