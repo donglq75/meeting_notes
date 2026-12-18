@@ -8,8 +8,8 @@
 - [x] Mã hóa phía client; đồng bộ toàn bộ dữ liệu, bao gồm audio gốc.
 - [x] Dùng Recovery Key ngẫu nhiên để khôi phục vault.
 - [x] Tách hợp đồng cloud provider khỏi Vault/Crypto.
-- [ ] Xác minh tenant policy và Microsoft Entra app registration.
-- [ ] Xác minh cấu hình Android/thiết bị thực tế.
+- [x] Xác minh tenant policy và Microsoft Entra app registration.
+- [x] Xác minh cấu hình Android debug và redirect URI.
 
 ## Phase 1 — Vault security foundation
 
@@ -28,7 +28,7 @@
 
 - [x] Định nghĩa hợp đồng CloudStorageProvider chỉ nhận object ID opaque và ciphertext.
 - [x] Tách encrypted upload coordinator khỏi lớp mã hóa.
-- [ ] Tích hợp MSAL Android public client (không client secret).
+- [x] Thêm MSAL Android SDK, tenant config và callback redirect cho debug build (chờ kiểm thử đăng nhập thực tế).
 - [ ] Xác định tenant/account authority và đăng nhập Education.
 - [ ] Xác nhận delegated Graph permission tối thiểu tenant cho phép.
 - [ ] Tạo/chọn thư mục MeetingNote trong drive người dùng.
