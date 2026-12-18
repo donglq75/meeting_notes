@@ -60,6 +60,7 @@ internal fun createAudioExcerpt(
         muxer.start()
         muxerStarted = true
         var outputCursorUs = 0L
+        var totalSamplesWritten = 0
 
         ranges.forEach { range ->
             extractor.seekTo(range.startMs * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
@@ -81,11 +82,13 @@ internal fun createAudioExcerpt(
                     flags = extractor.sampleFlags
                 }
                 muxer.writeSampleData(outputTrack, buffer, info)
+                totalSamplesWritten++
                 lastOutputPts = info.presentationTimeUs
                 extractor.advance()
             }
             if (firstSourcePts >= 0L) outputCursorUs = lastOutputPts + frameDurationUs
         }
+        require(totalSamplesWritten > 0) { "Không tìm thấy dữ liệu âm thanh trong các khoảng thời gian đã chọn." }
         muxer.stop()
         muxerStarted = false
         muxer.release()
