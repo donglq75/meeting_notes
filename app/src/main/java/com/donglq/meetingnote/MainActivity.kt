@@ -691,12 +691,21 @@ private fun MeetingNoteHome(
                                         if (!range.collapsed) {
                                             val start = range.min.coerceIn(0, transcriptText.length)
                                             val end = range.max.coerceIn(start, transcriptText.length)
-                                            if (end > start) hiddenTranscriptRanges = (hiddenTranscriptRanges + TranscriptHiddenRange(start, end)).distinctBy { it.start to it.end }
+                                            if (end > start) {
+                                                hiddenTranscriptRanges = if (showHiddenTranscript) {
+                                                    hiddenTranscriptRanges.filterNot { it.start < end && it.end > start }
+                                                } else {
+                                                    (hiddenTranscriptRanges + TranscriptHiddenRange(start, end)).distinctBy { it.start to it.end }
+                                                }
+                                            }
                                             selectedTranscriptText = ""
                                             transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights, if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges), selection = TextRange(start))
                                         }
                                     }, modifier = Modifier.size(34.dp)) {
-                                        Icon(Icons.Default.VisibilityOff, contentDescription = "Ẩn đoạn đã chọn khỏi bản duyệt")
+                                        Icon(
+                                            if (showHiddenTranscript) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                            contentDescription = if (showHiddenTranscript) "Bỏ ẩn đoạn đã chọn" else "Ẩn đoạn đã chọn khỏi bản duyệt"
+                                        )
                                     }
                                     IconButton(
                                         onClick = { editingReviewNoteIndex = null; reviewNoteDraft = ""; showReviewDialog = true },
