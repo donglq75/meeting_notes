@@ -1070,8 +1070,19 @@ private fun VaultSetupDialog(onDismiss: () -> Unit) {
             runCatching {
                 val recovery = recoveryKey?.trim().orEmpty()
                 require(recovery.isNotBlank()) { "Nhập Recovery Key trước khi chọn tệp." }
-                val envelope = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: error("Không đọc được tệp khôi phục.")
+                val envelope = context.contentResolver.openInputStream(uri)?.use { input ->
+                    val buffer = ByteArray(70)
+                    var total = 0
+                    while (total < buffer.size) {
+                        val count = input.read(buffer, total, buffer.size - total)
+                        if (count < 0) break
+                        total += count
+                    }
+                    require(total == 69 && input.read() == -1) {
+                        "Tệp recovery envelope không đúng kích thước."
+                    }
+                    buffer.copyOf(total)
+                } ?: error("Không đọc được tệp khôi phục.")
                 try {
                     store.restoreWithRecoveryKey(envelope, recovery)
                 } finally {
