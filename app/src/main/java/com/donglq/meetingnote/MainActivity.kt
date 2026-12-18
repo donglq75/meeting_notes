@@ -1485,7 +1485,7 @@ private fun resolvePersonalNoteAnchors(
         note.anchorEnd <= transcript.length &&
         transcript.substring(note.anchorStart, note.anchorEnd).trim() == note.quote.trim()
     ) note.anchorStart else {
-        val contextAt = note.anchorContext.takeIf { it.isNotBlank() }?.let(transcript::indexOf) ?: -1
+        val contextAt = note.anchorContext.takeIf { it.isNotBlank() }?.let { transcript.indexOf(it) } ?: -1
         val quoteInContext = note.anchorContext.indexOf(note.quote)
         if (contextAt >= 0 && quoteInContext >= 0) contextAt + quoteInContext
         else transcript.indexOf(note.quote).takeIf { it >= 0 }
