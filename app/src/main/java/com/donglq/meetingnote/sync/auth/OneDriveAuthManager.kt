@@ -8,6 +8,7 @@ import com.microsoft.identity.client.IAuthenticationResult
 import com.microsoft.identity.client.IPublicClientApplication
 import com.microsoft.identity.client.ISingleAccountPublicClientApplication
 import com.microsoft.identity.client.PublicClientApplication
+import com.microsoft.identity.client.SignInParameters
 import com.microsoft.identity.client.exception.MsalException
 
 /**
@@ -48,10 +49,10 @@ class OneDriveAuthManager(context: Context) {
             onResult(initializationError ?: "MSAL đang khởi tạo. Bạn thử lại sau ít giây nhé.")
             return
         }
-        client.acquireToken(
-            activity,
-            GRAPH_SCOPES,
-            object : AuthenticationCallback {
+        val parameters = SignInParameters.builder()
+            .withActivity(activity)
+            .withScopes(GRAPH_SCOPES.toList())
+            .withCallback(object : AuthenticationCallback {
                 override fun onSuccess(authenticationResult: IAuthenticationResult) {
                     // Never log or persist the access token. MSAL owns token caching.
                     onResult("Đã đăng nhập Microsoft thành công. OneDrive sẵn sàng cho bước kiểm tra kết nối.")
@@ -64,8 +65,11 @@ class OneDriveAuthManager(context: Context) {
                 override fun onCancel() {
                     onResult("Bạn đã hủy đăng nhập Microsoft.")
                 }
-            }
-        )
+            })
+            .build()
+        // In SINGLE-account mode, first-time authentication must use signIn().
+        // acquireToken() is for reauthorizing an account that is already signed in.
+        client.signIn(parameters)
     }
 
     fun acquireTokenSilently(onResult: (Result<String>) -> Unit) {
