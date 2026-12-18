@@ -32,37 +32,42 @@ internal fun syncPublicSessionFiles(
         error("Bạn hãy chọn đúng thư mục Music của bộ nhớ trong, không chọn thư mục con.")
     }
 
-    // Reuse one stable folder name for each audio URI. The old fallback used Date()
-    // on every autosave, creating a new directory every time the workspace changed.
+    // One date folder per day. Each meeting gets a single HHmmss_title folder.
+    // Keep old per-session folders untouched; new saves use the compact date layout.
     val sessionKey = java.security.MessageDigest.getInstance("SHA-256")
         .digest(audioUri.toString().toByteArray(Charsets.UTF_8))
         .take(12).joinToString("") { "%02x".format(it) }
     val preferences = context.getSharedPreferences("meetingnote_storage", Context.MODE_PRIVATE)
-    val stampPreferenceKey = "session_stamp_$sessionKey"
-    val stamp = preferences.getString(stampPreferenceKey, null) ?: run {
-        val fromName = Regex("(\\d{8}_\\d{6})").find(audioName)?.groupValues?.get(1)
-            ?.let {
-                runCatching {
-                    SimpleDateFormat("yyMMdd_HHmmss", Locale.US)
-                        .format(SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).parse(it)!!)
-                }.getOrNull()
-            }
-        val fromFile = if (audioUri.scheme == "file") {
-            runCatching {
-                val modified = File(audioUri.path ?: "").lastModified()
-                if (modified > 0L) SimpleDateFormat("yyMMdd_HHmmss", Locale.US).format(Date(modified)) else null
-            }.getOrNull()
-        } else null
-        (fromName ?: fromFile ?: SimpleDateFormat("yyMMdd_HHmmss", Locale.US).format(Date()))
-            .also { preferences.edit().putString(stampPreferenceKey, it).apply() }
+    val datePreferenceKey = "session_date_$sessionKey"
+    val folderPreferenceKey = "session_folder_$sessionKey"
+    val existingDate = preferences.getString(datePreferenceKey, null)
+    val existingFolder = preferences.getString(folderPreferenceKey, null)
+    val sourceDate = if (audioUri.scheme == "file") {
+        runCatching {
+            val modified = File(audioUri.path ?: "").lastModified()
+            if (modified > 0L) Date(modified) else Date()
+        }.getOrDefault(Date())
+    } else Date()
+    val dateFolderName = existingDate ?: SimpleDateFormat("yyyyMMdd", Locale.US).format(sourceDate)
+    val timePrefix = SimpleDateFormat("HHmmss", Locale.US).format(sourceDate)
+    val titleForFolder = workspace.title.ifBlank { audioName.substringBeforeLast('.') }
+        .replace(Regex("[^A-Za-z0-9가-힣_-]"), "_")
+        .trim('_').take(48).ifBlank { "MeetingNote" }
+    val sessionFolderName = existingFolder ?: "${timePrefix}_${titleForFolder}"
+    if (existingDate == null || existingFolder == null) {
+        preferences.edit().putString(datePreferenceKey, dateFolderName)
+            .putString(folderPreferenceKey, sessionFolderName).apply()
     }
 
     val mnoteFolder = musicRoot.findFile("mnote")?.takeIf { it.isDirectory }
         ?: musicRoot.createDirectory("mnote")
         ?: error("Android không tạo được thư mục Music/mnote.")
-    val sessionFolder = mnoteFolder.findFile(stamp)?.takeIf { it.isDirectory }
-        ?: mnoteFolder.createDirectory(stamp)
-        ?: error("Android không tạo được thư mục phiên $stamp.")
+    val dateFolder = mnoteFolder.findFile(dateFolderName)?.takeIf { it.isDirectory }
+        ?: mnoteFolder.createDirectory(dateFolderName)
+        ?: error("Android không tạo được thư mục ngày $dateFolderName.")
+    val sessionFolder = dateFolder.findFile(sessionFolderName)?.takeIf { it.isDirectory }
+        ?: dateFolder.createDirectory(sessionFolderName)
+        ?: error("Android không tạo được thư mục phiên $sessionFolderName.")
 
     val safeAudioName = audioName.substringAfterLast('/').substringAfterLast('\\')
         .takeIf { it.isNotBlank() } ?: "MeetingNote_$stamp.m4a"
@@ -139,7 +144,7 @@ internal fun syncPublicSessionFiles(
         writeText(context, sessionFolder, "Transcript.txt", "text/plain",
             segments.joinToString(" ") { it.text.trim() })
     }
-    return "Đã lưu vào Music/mnote/$stamp/"
+    return "Đã lưu vào Music/mnote/$dateFolderName/$sessionFolderName/"
 }
 
 private fun findOrCreateFile(
