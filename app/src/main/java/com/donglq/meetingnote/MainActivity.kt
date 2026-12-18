@@ -454,6 +454,7 @@ private fun MeetingNoteHome(
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
@@ -577,7 +578,6 @@ private fun MeetingNoteHome(
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("NỘI DUNG GỐC", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
-                    transcriptStatus?.let { Text(it, style = MaterialTheme.typography.labelSmall, maxLines = 1) }
                     if (hiddenTranscriptRanges.isNotEmpty()) {
                         IconButton(onClick = { showHiddenTranscript = !showHiddenTranscript }, modifier = Modifier.size(36.dp)) {
                             Icon(if (showHiddenTranscript) Icons.Default.VisibilityOff else Icons.Default.Visibility,
@@ -626,46 +626,7 @@ private fun MeetingNoteHome(
                             }
                         }
                     }
-                    if (selectedTranscriptText.isNotBlank()) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                            listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
-                                val color = Color(android.graphics.Color.parseColor(hex))
-                                IconButton(onClick = {
-                                    val range = transcriptFieldValue.selection
-                                    if (!range.collapsed) {
-                                        val quote = transcriptText.substring(range.min, range.max).trim()
-                                        if (quote.isNotBlank()) {
-                                            transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex)
-                                            meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
-                                            transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
-                                                if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges), selection = TextRange(range.start))
-                                        }
-                                        selectedTranscriptText = ""
-                                    }
-                                }, modifier = Modifier.size(38.dp)) { Box(Modifier.size(22.dp).background(color, CircleShape)) }
-                            }
-                            IconButton(onClick = {
-                                val range = transcriptFieldValue.selection
-                                if (!range.collapsed) {
-                                    val start = range.min.coerceIn(0, transcriptText.length)
-                                    val end = range.max.coerceIn(start, transcriptText.length)
-                                    if (end > start) hiddenTranscriptRanges = if (showHiddenTranscript)
-                                        hiddenTranscriptRanges.filterNot { it.start < end && it.end > start }
-                                    else (hiddenTranscriptRanges + TranscriptHiddenRange(start, end)).distinctBy { it.start to it.end }
-                                    selectedTranscriptText = ""
-                                    transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
-                                        if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges), selection = TextRange(start))
-                                }
-                            }, modifier = Modifier.size(38.dp)) {
-                                Icon(if (showHiddenTranscript) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                    contentDescription = if (showHiddenTranscript) "Bỏ ẩn đoạn đã chọn" else "Ẩn đoạn đã chọn", modifier = Modifier.size(22.dp))
-                            }
-                            IconButton(onClick = { editingReviewNoteIndex = null; reviewNoteDraft = ""; showReviewDialog = true },
-                                modifier = Modifier.size(38.dp)) {
-                                Icon(Icons.Default.Edit, contentDescription = "Ghi chú cho đoạn chọn", modifier = Modifier.size(22.dp))
-                            }
-                        }
-                    }
+
                 }
             }
         }
@@ -808,6 +769,66 @@ private fun MeetingNoteHome(
                 )
             }
         }
+    }
+
+    if (selectedTranscriptText.isNotBlank()) {
+        Surface(
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 10.dp,
+            tonalElevation = 5.dp
+        ) {
+            Row(
+                Modifier.padding(horizontal = 5.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
+                    val color = Color(android.graphics.Color.parseColor(hex))
+                    IconButton(onClick = {
+                        val range = transcriptFieldValue.selection
+                        if (!range.collapsed) {
+                            val quote = transcriptText.substring(range.min, range.max).trim()
+                            if (quote.isNotBlank()) {
+                                transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex)
+                                meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\\n" + quote
+                                transcriptFieldValue = TextFieldValue(
+                                    buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
+                                        if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges),
+                                    selection = TextRange(range.start)
+                                )
+                            }
+                            selectedTranscriptText = ""
+                        }
+                    }, modifier = Modifier.size(36.dp)) {
+                        Box(Modifier.size(21.dp).background(color, CircleShape))
+                    }
+                }
+                IconButton(onClick = {
+                    val range = transcriptFieldValue.selection
+                    if (!range.collapsed) {
+                        val start = range.min.coerceIn(0, transcriptText.length)
+                        val end = range.max.coerceIn(start, transcriptText.length)
+                        if (end > start) hiddenTranscriptRanges = if (showHiddenTranscript)
+                            hiddenTranscriptRanges.filterNot { it.start < end && it.end > start }
+                        else (hiddenTranscriptRanges + TranscriptHiddenRange(start, end)).distinctBy { it.start to it.end }
+                        selectedTranscriptText = ""
+                        transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
+                            if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges), selection = TextRange(start))
+                    }
+                }, modifier = Modifier.size(36.dp)) {
+                    Icon(if (showHiddenTranscript) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                        contentDescription = if (showHiddenTranscript) "Bỏ ẩn đoạn đã chọn" else "Ẩn đoạn đã chọn",
+                        modifier = Modifier.size(21.dp))
+                }
+                IconButton(onClick = { editingReviewNoteIndex = null; reviewNoteDraft = ""; showReviewDialog = true },
+                    modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.Edit, contentDescription = "Ghi chú cho đoạn chọn", modifier = Modifier.size(21.dp))
+                }
+            }
+        }
+    }
     }
 
     if (showSourcePreviewDialog) {
