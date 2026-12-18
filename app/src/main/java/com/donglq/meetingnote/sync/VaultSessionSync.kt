@@ -1,0 +1,288 @@
+package com.donglq.meetingnote.sync
+
+import android.content.Context
+import android.net.Uri
+import com.donglq.meetingnote.MeetingWorkspace
+import com.donglq.meetingnote.PersonalReviewNote
+import com.donglq.meetingnote.SegmentAnnotation
+import com.donglq.meetingnote.TimedMeetingNote
+import com.donglq.meetingnote.TranscriptHighlight
+import com.donglq.meetingnote.TranscriptHiddenRange
+import com.donglq.meetingnote.saveMeetingWorkspace
+import com.donglq.meetingnote.core.asr.TranscriptSegment
+import com.donglq.meetingnote.security.LocalVaultStore
+import com.donglq.meetingnote.security.VaultCrypto
+import com.donglq.meetingnote.sync.provider.OneDriveGraphStorageProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+
+/**
+ * Full meeting-session sync. Every audio chunk and the final manifest is encrypted
+ * independently; the manifest is uploaded last and is the commit point.
+ * OneDrive receives only random IDs and AES-GCM ciphertext.
+ */
+internal class VaultSessionSync(
+    context: Context,
+    private val accessToken: suspend () -> String
+) {
+    private val app = context.applicationContext
+    private val vault = LocalVaultStore(app)
+    private val random = SecureRandom()
+
+    suspend fun upload(
+        audioUri: Uri,
+        audioName: String,
+        workspace: MeetingWorkspace,
+        transcript: List<TranscriptSegment>
+    ): String = withContext(Dispatchers.IO) {
+        check(vault.hasVault()) { "Thiết bị chưa thiết lập kho mã hóa." }
+        val audio = app.contentResolver.openInputStream(audioUri)?.use { it.readBytes() }
+            ?: error("Không đọc được bản ghi.")
+        require(audio.isNotEmpty()) { "Bản ghi âm đang rỗng." }
+        val key = vault.unlockOnThisDevice()
+        val provider = OneDriveGraphStorageProvider(accessToken)
+        val chunkIds = mutableListOf<String>()
+        try {
+            val count = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
+            for (index in 0 until count) {
+                val from = index * CHUNK_BYTES
+                val to = minOf(audio.size, from + CHUNK_BYTES)
+                val plain = ByteArrayOutputStream(to - from + 16).also { buffer ->
+                    DataOutputStream(buffer).use { out ->
+                        out.write(CHUNK_MAGIC)
+                        out.writeInt(index)
+                        out.writeInt(count)
+                        out.write(audio, from, to - from)
+                    }
+                }.toByteArray()
+                val encrypted = VaultCrypto.encryptObject(key, plain, CHUNK_AAD)
+                plain.fill(0)
+                val id = newObjectId()
+                try {
+                    provider.uploadObject(id, encrypted)
+                    chunkIds += id
+                } finally {
+                    encrypted.fill(0)
+                }
+            }
+
+            val manifest = JSONObject()
+                .put("format", "MN-SESSION-1")
+                .put("audioName", safeName(audioName))
+                .put("audioLength", audio.size)
+                .put("chunkIds", JSONArray(chunkIds))
+                .put("workspace", workspaceToJson(workspace))
+                .put("transcript", JSONArray().apply {
+                    transcript.forEach { segment ->
+                        put(JSONObject()
+                            .put("startMs", segment.startMs)
+                            .put("endMs", segment.endMs)
+                            .put("text", segment.text)
+                            .put("speakerId", segment.speakerId ?: JSONObject.NULL))
+                    }
+                })
+            val manifestBytes = (MANIFEST_MAGIC + manifest.toString().toByteArray(Charsets.UTF_8))
+            val encryptedManifest = VaultCrypto.encryptObject(key, manifestBytes, MANIFEST_AAD)
+            val manifestId = newObjectId()
+            try {
+                provider.uploadObject(manifestId, encryptedManifest)
+            } finally {
+                encryptedManifest.fill(0)
+                manifestBytes.fill(0)
+            }
+            manifestId
+        } finally {
+            audio.fill(0)
+            key.fill(0)
+            provider.close()
+        }
+    }
+
+    suspend fun restore(): RestoredSession = withContext(Dispatchers.IO) {
+        check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
+        val key = vault.unlockOnThisDevice()
+        val provider = OneDriveGraphStorageProvider(accessToken)
+        try {
+            var pageToken: String? = null
+            var found: JSONObject? = null
+            do {
+                val page = provider.listObjects(pageToken)
+                for (remote in page.objects) {
+                    val encrypted = runCatching { provider.downloadObject(remote.objectId) }.getOrNull() ?: continue
+                    val plain = try {
+                        VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
+                    } catch (_: Exception) {
+                        encrypted.fill(0)
+                        continue
+                    }
+                    encrypted.fill(0)
+                    try {
+                        if (plain.size > MANIFEST_MAGIC.size &&
+                            plain.copyOfRange(0, MANIFEST_MAGIC.size).contentEquals(MANIFEST_MAGIC)
+                        ) {
+                            found = JSONObject(String(plain, MANIFEST_MAGIC.size, plain.size - MANIFEST_MAGIC.size, Charsets.UTF_8))
+                            break
+                        }
+                    } finally {
+                        plain.fill(0)
+                    }
+                }
+                if (found != null) break
+                pageToken = page.continuationToken
+            } while (pageToken != null)
+
+            val manifest = found ?: error("Chưa tìm thấy phiên họp đầy đủ trên OneDrive.")
+            require(manifest.optString("format") == "MN-SESSION-1") { "Phiên họp có định dạng không được hỗ trợ." }
+            val ids = manifest.optJSONArray("chunkIds") ?: error("Manifest thiếu danh sách audio.")
+            val output = ByteArrayOutputStream(manifest.optInt("audioLength").coerceAtLeast(0))
+            val seen = BooleanArray(ids.length())
+            for (i in 0 until ids.length()) {
+                val id = ids.getString(i)
+                val encrypted = provider.downloadObject(id)
+                val plain = try {
+                    VaultCrypto.decryptObject(key, encrypted, CHUNK_AAD)
+                } finally {
+                    encrypted.fill(0)
+                }
+                try {
+                    val input = java.io.DataInputStream(plain.inputStream())
+                    val magic = ByteArray(CHUNK_MAGIC.size).also(input::readFully)
+                    require(magic.contentEquals(CHUNK_MAGIC)) { "Chunk audio không hợp lệ." }
+                    val index = input.readInt()
+                    val total = input.readInt()
+                    require(total == ids.length() && index in seen.indices && !seen[index]) {
+                        "Thứ tự chunk audio không hợp lệ."
+                    }
+                    val bytes = ByteArray(input.available()).also(input::readFully)
+                    chunkParts[index] = bytes
+                    seen[index] = true
+                } finally {
+                    plain.fill(0)
+                }
+            }
+            require(seen.all { it }) { "Phiên họp còn thiếu một phần audio." }
+            val audio = ByteArrayOutputStream(manifest.optInt("audioLength")).also { out ->
+                chunkParts.forEach { part -> out.write(part); part.fill(0) }
+            }.toByteArray()
+            require(audio.size == manifest.optInt("audioLength")) { "Kích thước audio khôi phục không khớp." }
+
+            val directory = File(app.filesDir, "recordings").apply { mkdirs() }
+            val name = safeName(manifest.optString("audioName"))
+            val outputFile = File(directory, "Restored_${System.currentTimeMillis()}_$name")
+            outputFile.writeBytes(audio)
+            audio.fill(0)
+            val audioUri = Uri.fromFile(outputFile)
+            val workspace = workspaceFromJson(manifest.optJSONObject("workspace") ?: JSONObject())
+            saveMeetingWorkspace(app, audioUri.toString(), workspace)
+            val segments = buildList {
+                val array = manifest.optJSONArray("transcript") ?: JSONArray()
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    add(TranscriptSegment(item.optLong("startMs"), item.optLong("endMs"),
+                        item.optString("text"), item.optString("speakerId").takeIf { it.isNotBlank() && it != "null" }))
+                }
+            }
+            saveTranscriptDraft(audioUri.toString(), outputFile.name, segments)
+            RestoredSession(outputFile, workspace, segments)
+        } finally {
+            key.fill(0)
+            provider.close()
+        }
+    }
+
+    private val chunkParts = mutableMapOf<Int, ByteArray>()
+
+    private fun saveTranscriptDraft(audioUri: String, audioName: String, segments: List<TranscriptSegment>) {
+        val key = MessageDigest.getInstance("SHA-256").digest(audioUri.toByteArray(Charsets.UTF_8))
+            .take(12).joinToString("") { "%02x".format(it) }
+        val directory = File(app.filesDir, "transcripts").apply { mkdirs() }
+        val json = JSONObject().put("audioUri", audioUri).put("audioName", audioName)
+            .put("segments", JSONArray().apply {
+                segments.forEach { put(JSONObject().put("startMs", it.startMs).put("endMs", it.endMs)
+                    .put("text", it.text).put("speakerId", it.speakerId ?: JSONObject.NULL)) }
+            })
+        File(directory, "draft_$key.json").writeText(json.toString(), Charsets.UTF_8)
+    }
+
+    private fun workspaceToJson(w: MeetingWorkspace) = JSONObject()
+        .put("title", w.title).put("notes", w.notes).put("keywords", w.keywords)
+        .put("timedNotes", JSONArray().apply { w.timedNotes.forEach {
+            put(JSONObject().put("timestampMs", it.timestampMs).put("text", it.text))
+        } })
+        .put("segmentAnnotations", JSONObject().apply { w.segmentAnnotations.forEach { (k, v) ->
+            put(k, JSONObject().put("note", v.note).put("category", v.category)
+                .put("highlighted", v.highlighted).put("hashtags", v.hashtags))
+        } })
+        .put("personalReviewNotes", JSONArray().apply { w.personalReviewNotes.forEach {
+            put(JSONObject().put("quote", it.quote).put("type", it.type).put("note", it.note))
+        } })
+        .put("transcriptHighlights", JSONArray().apply { w.transcriptHighlights.forEach {
+            put(JSONObject().put("start", it.start).put("end", it.end).put("colorHex", it.colorHex))
+        } })
+        .put("hiddenTranscriptRanges", JSONArray().apply { w.hiddenTranscriptRanges.forEach {
+            put(JSONObject().put("start", it.start).put("end", it.end))
+        } })
+
+    private fun workspaceFromJson(root: JSONObject): MeetingWorkspace {
+        val annotations = linkedMapOf<String, SegmentAnnotation>()
+        root.optJSONObject("segmentAnnotations")?.let { obj ->
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optJSONObject(k) ?: continue
+                annotations[k] = SegmentAnnotation(v.optString("note"), v.optString("category"),
+                    v.optBoolean("highlighted"), v.optString("hashtags"))
+            }
+        }
+        fun array(name: String) = root.optJSONArray(name) ?: JSONArray()
+        val timed = buildList { val a = array("timedNotes"); for (i in 0 until a.length()) {
+            val x = a.optJSONObject(i) ?: continue
+            add(TimedMeetingNote(x.optLong("timestampMs"), x.optString("text")))
+        } }
+        val reviews = buildList { val a = array("personalReviewNotes"); for (i in 0 until a.length()) {
+            val x = a.optJSONObject(i) ?: continue
+            add(PersonalReviewNote(x.optString("quote"), x.optString("type"), x.optString("note")))
+        } }
+        val highlights = buildList { val a = array("transcriptHighlights"); for (i in 0 until a.length()) {
+            val x = a.optJSONObject(i) ?: continue
+            add(TranscriptHighlight(x.optInt("start"), x.optInt("end"), x.optString("colorHex")))
+        } }
+        val hidden = buildList { val a = array("hiddenTranscriptRanges"); for (i in 0 until a.length()) {
+            val x = a.optJSONObject(i) ?: continue
+            add(TranscriptHiddenRange(x.optInt("start"), x.optInt("end")))
+        } }
+        return MeetingWorkspace(root.optString("title"), root.optString("notes"), root.optString("keywords"),
+            timed, annotations, reviews, highlights, hidden)
+    }
+
+    private fun newObjectId(): String = ByteArray(24).also(random::nextBytes)
+        .let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
+
+    private fun safeName(value: String): String {
+        val name = value.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[^A-Za-z0-9._-]"), "_").take(100)
+        return name.ifBlank { "MeetingNote.m4a" }
+    }
+
+    companion object {
+        private const val CHUNK_BYTES = 2 * 1024 * 1024
+        private val CHUNK_MAGIC = "MNCHUNK1".toByteArray(Charsets.US_ASCII)
+        private val MANIFEST_MAGIC = "MNMANIFEST1".toByteArray(Charsets.US_ASCII)
+        private val CHUNK_AAD = "MeetingNote:SessionAudioChunk:v1".toByteArray(Charsets.US_ASCII)
+        private val MANIFEST_AAD = "MeetingNote:SessionManifest:v1".toByteArray(Charsets.US_ASCII)
+    }
+}
+
+internal data class RestoredSession(
+    val audioFile: File,
+    val workspace: MeetingWorkspace,
+    val transcript: List<TranscriptSegment>
+)
