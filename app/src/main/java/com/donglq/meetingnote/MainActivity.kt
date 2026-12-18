@@ -313,6 +313,8 @@ private fun MeetingNoteHome(
     var showReviewDialog by remember { mutableStateOf(false) }
     var showSavedNotesDialog by remember { mutableStateOf(false) }
     var showSavedMeetingsDialog by remember { mutableStateOf(false) }
+    var showRenameMeetingDialog by remember { mutableStateOf(false) }
+    var renameMeetingDraft by remember { mutableStateOf("") }
     var savedMeetingSessions by remember { mutableStateOf<List<SavedMeetingSession>>(emptyList()) }
     var showSourcePreviewDialog by remember { mutableStateOf(false) }
     var sourcePreviewText by remember { mutableStateOf("") }
@@ -607,6 +609,14 @@ private fun MeetingNoteHome(
                 Icon(Icons.Default.GraphicEq, contentDescription = "Mở danh sách phiên họp", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(23.dp))
             }
             Text("MeetingNote", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+            if (selectedAudio != null && !isRecording && !isRecordingPaused) {
+                IconButton(onClick = {
+                    renameMeetingDraft = meetingTitle
+                    showRenameMeetingDialog = true
+                }) {
+                    Icon(Icons.Default.Edit, contentDescription = "Đổi tên cuộc họp")
+                }
+            }
             if (isRecording) Text("● REC", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall, maxLines = 1)
             IconButton(onClick = { showOneDriveDialog = true }) { Icon(Icons.Default.CloudUpload, contentDescription = "Kết nối OneDrive") }
             IconButton(onClick = { showVaultDialog = true }) { Icon(Icons.Default.Lock, contentDescription = "Thiết lập kho mã hóa") }
@@ -1021,6 +1031,33 @@ private fun MeetingNoteHome(
             confirmButton = { TextButton(onClick = { personalNotePreview = null }) { Text("Đóng") } })
     }
 
+    if (showRenameMeetingDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameMeetingDialog = false },
+            title = { Text("Đổi tên cuộc họp") },
+            text = {
+                OutlinedTextField(
+                    value = renameMeetingDraft,
+                    onValueChange = { renameMeetingDraft = it },
+                    label = { Text("Tên cuộc họp") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    meetingTitle = renameMeetingDraft.trim()
+                    showRenameMeetingDialog = false
+                }, enabled = renameMeetingDraft.trim().isNotEmpty()) {
+                    Text("Lưu tên")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameMeetingDialog = false }) { Text("Hủy") }
+            }
+        )
+    }
+
     if (showSavedMeetingsDialog) {
         AlertDialog(
             onDismissRequest = { showSavedMeetingsDialog = false },
@@ -1075,7 +1112,7 @@ private fun MeetingNoteHome(
                                 syncTestStatus = "Đang mã hóa và tải toàn bộ phiên họp lên OneDrive…"
                                 onUploadSyncTest(audio.uri) { result ->
                                     syncTestStatus = result.fold(
-                                        onSuccess = { "Đã tải phiên họp mã hóa lên thành công. Giờ mở MeetingNote trên máy tính bảng và chọn khôi phục phiên họp." },
+                                        onSuccess = { "Đã đồng bộ phiên họp mã hóa lên OneDrive. Có thể mở thiết bị còn lại và tải phiên bản mới nhất về." },
                                         onFailure = { "Tải phiên họp thất bại: ${it.localizedMessage ?: "Lỗi đồng bộ."}" }
                                     )
                                 }
@@ -1093,7 +1130,7 @@ private fun MeetingNoteHome(
                                 syncTestStatus = "Chưa khôi phục được: ${error.localizedMessage ?: "Chưa tìm thấy phiên họp."}"
                             }
                         }
-                    }) { Text("Khôi phục phiên họp từ OneDrive") }
+                    }) { Text("Tải phiên bản mới nhất từ OneDrive") }
                 }
             },
             confirmButton = {
