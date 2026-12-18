@@ -100,7 +100,7 @@ import com.donglq.meetingnote.asr.GipformerAsrEngine
 import com.donglq.meetingnote.security.LocalVaultStore
 import com.donglq.meetingnote.sync.auth.OneDriveAuthManager
 import com.donglq.meetingnote.sync.provider.OneDriveGraphStorageProvider
-import com.donglq.meetingnote.sync.VaultAudioSyncTest
+import com.donglq.meetingnote.sync.VaultSessionSync
 import com.donglq.meetingnote.core.asr.TranscriptSegment
 import java.io.File
 import java.io.FileInputStream
@@ -188,7 +188,14 @@ class MainActivity : ComponentActivity() {
         oneDriveAuthManager.acquireTokenSilently { tokenResult ->
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
-                    val result = runCatching { VaultAudioSyncTest(applicationContext) { token }.uploadRecording(uri) }
+                    val result = runCatching {
+                        val audio = describeAudio(uri)
+                        val workspace = loadMeetingWorkspace(applicationContext, uri.toString())
+                        val transcript = loadTranscriptDraft(applicationContext, audio).orEmpty()
+                        VaultSessionSync(applicationContext) { token }.upload(
+                            uri, audio.name, workspace, transcript
+                        )
+                    }
                     runOnUiThread { onComplete(result) }
                 }
             }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
@@ -200,8 +207,8 @@ class MainActivity : ComponentActivity() {
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
-                        val file = VaultAudioSyncTest(applicationContext) { token }.restoreRecording()
-                        AudioSelection(Uri.fromFile(file), file.name, file.length())
+                        val restored = VaultSessionSync(applicationContext) { token }.restore()
+                        AudioSelection(Uri.fromFile(restored.audioFile), restored.audioFile.name, restored.audioFile.length())
                     }
                     runOnUiThread { onComplete(result) }
                 }
@@ -1059,34 +1066,34 @@ private fun MeetingNoteHome(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(oneDriveStatus)
-                    Text("Đăng nhập chỉ cấp quyền cho MeetingNote truy cập tệp OneDrive theo quyền Files.ReadWrite. Bản ghi thử nghiệm được mã hóa ngay trên thiết bị; OneDrive chỉ nhận ciphertext và mã object ngẫu nhiên.", style = MaterialTheme.typography.bodySmall)
+                    Text("Đăng nhập chỉ cấp quyền cho MeetingNote truy cập tệp OneDrive theo quyền Files.ReadWrite. Toàn bộ phiên họp (audio, transcript, highlight, note và hashtag) được mã hóa ngay trên thiết bị; OneDrive chỉ nhận ciphertext và mã object ngẫu nhiên.", style = MaterialTheme.typography.bodySmall)
                     syncTestStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("Thành công")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
                     OutlinedButton(
                         onClick = {
                             val audio = selectedAudio
                             if (audio != null) {
-                                syncTestStatus = "Đang mã hóa và tải bản ghi lên OneDrive…"
+                                syncTestStatus = "Đang mã hóa và tải toàn bộ phiên họp lên OneDrive…"
                                 onUploadSyncTest(audio.uri) { result ->
                                     syncTestStatus = result.fold(
-                                        onSuccess = { "Đã tải object mã hóa lên thành công (mã: ${it.take(8)}…). Giờ mở MeetingNote trên máy tính bảng và chọn khôi phục." },
-                                        onFailure = { "Tải bản ghi thử nghiệm thất bại: ${it.localizedMessage ?: "Lỗi đồng bộ."}" }
+                                        onSuccess = { "Đã tải phiên họp mã hóa lên thành công. Giờ mở MeetingNote trên máy tính bảng và chọn khôi phục phiên họp." },
+                                        onFailure = { "Tải phiên họp thất bại: ${it.localizedMessage ?: "Lỗi đồng bộ."}" }
                                     )
                                 }
                             }
                         },
                         enabled = selectedAudio != null && !isRecording && !isRecordingPaused
-                    ) { Text("Tải bản ghi hiện tại lên (mã hóa)") }
+                    ) { Text("Tải toàn bộ phiên họp lên (mã hóa)") }
                     OutlinedButton(onClick = {
-                        syncTestStatus = "Đang tìm và giải mã bản ghi thử nghiệm…"
+                        syncTestStatus = "Đang tìm và giải mã phiên họp…"
                         onRestoreSyncTest { result ->
                             result.onSuccess { restored ->
                                 selectedAudio = restored
-                                syncTestStatus = "Thành công: đã khôi phục bản ghi trên thiết bị này. Bạn có thể nhấn Nghe lại để kiểm tra."
+                                syncTestStatus = "Thành công: đã khôi phục audio, transcript, highlight, note và hashtag. Bạn có thể mở phiên họp để kiểm tra."
                             }.onFailure { error ->
-                                syncTestStatus = "Chưa khôi phục được: ${error.localizedMessage ?: "Chưa tìm thấy object thử nghiệm."}"
+                                syncTestStatus = "Chưa khôi phục được: ${error.localizedMessage ?: "Chưa tìm thấy phiên họp."}"
                             }
                         }
-                    }) { Text("Khôi phục bản ghi từ OneDrive") }
+                    }) { Text("Khôi phục phiên họp từ OneDrive") }
                 }
             },
             confirmButton = {
