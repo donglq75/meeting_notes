@@ -18,8 +18,10 @@
 - [x] Bọc/mở DEK bằng Recovery Key.
 - [x] Bảo vệ DEK local bằng Android Keystore.
 - [x] Unit tests cho round-trip, nonce, tamper detection và sai Recovery Key.
+- [x] Lưu DEK đã bọc bằng Android Keystore và recovery envelope mã hóa trong vùng no-backup app-private.
 - [ ] Repository lưu vault header và encrypted objects.
-- [ ] UI tạo vault, hiển thị/xác nhận Recovery Key.
+- [x] UI tạo vault, hiển thị Recovery Key và yêu cầu xác nhận đã lưu.
+- [ ] UI bổ sung khôi phục vault trên thiết bị mới.
 - [ ] UI khôi phục vault trên thiết bị mới.
 - [ ] Rà soát zeroization và vòng đời khóa.
 
