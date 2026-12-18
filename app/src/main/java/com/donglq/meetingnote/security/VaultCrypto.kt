@@ -39,7 +39,7 @@ internal object VaultCrypto {
 
     fun parseRecoveryKey(value: String): ByteArray {
         require(value.startsWith(RECOVERY_PREFIX)) { "Recovery Key không đúng định dạng." }
-        val encoded = value.removePrefix(RECOVERY_PREFIX).replace("-", "").replace(" ", "")
+        val encoded = value.removePrefix(RECOVERY_PREFIX).replace(" ", "")
         val decoded = try {
             Base64.getUrlDecoder().decode(encoded)
         } catch (_: IllegalArgumentException) {
