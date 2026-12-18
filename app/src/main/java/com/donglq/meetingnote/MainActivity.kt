@@ -145,8 +145,11 @@ class MainActivity : ComponentActivity() {
                                                 val connectionResult = runCatching {
                                                     // This probe only lists/creates the generic Vault folder.
                                                     // No meeting data, filenames, keys or ciphertext are uploaded here.
-                                                    OneDriveGraphStorageProvider(accessToken = { token }).use { provider ->
+                                                    val provider = OneDriveGraphStorageProvider(accessToken = { token })
+                                                    try {
                                                         provider.listObjects()
+                                                    } finally {
+                                                        provider.close()
                                                     }
                                                 }
                                                 runOnUiThread {
