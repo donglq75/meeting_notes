@@ -1191,10 +1191,13 @@ private fun MeetingNoteHome(
                     if (selectedTranscriptText.isNotBlank() && reviewNoteDraft.isNotBlank()) {
                         val editIndex = editingReviewNoteIndex
                         val existing = editIndex?.takeIf { it in personalReviewNotes.indices }?.let { personalReviewNotes[it] }
+                        val resolvedExisting = existing?.let { resolvePersonalNoteAnchors(transcriptText, listOf(it)).firstOrNull()?.second }
                         val selection = transcriptFieldValue.selection
                         val start = existing?.anchorStart?.takeIf { it >= 0 }
+                            ?: resolvedExisting?.minus(existing.quote.length)
                             ?: selection.min.coerceIn(0, transcriptText.length)
                         val end = existing?.anchorEnd?.takeIf { it > start }
+                            ?: resolvedExisting?.coerceAtLeast(start)
                             ?: selection.max.coerceIn(start, transcriptText.length)
                         val contextStart = (start - 48).coerceAtLeast(0)
                         val contextEnd = (end + 48).coerceAtMost(transcriptText.length)
