@@ -81,6 +81,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -277,6 +279,27 @@ class MainActivity : ComponentActivity() {
 
 private data class AudioSelection(val uri: Uri, val name: String, val sizeBytes: Long?)
 
+private val audioSelectionSaver = Saver<AudioSelection?, Bundle>(
+    save = { audio ->
+        Bundle().apply {
+            if (audio != null) {
+                putString("audio_uri", audio.uri.toString())
+                putString("audio_name", audio.name)
+                putLong("audio_size", audio.sizeBytes ?: -1L)
+            }
+        }
+    },
+    restore = { bundle ->
+        val uri = bundle.getString("audio_uri")
+        if (uri.isNullOrBlank()) null else AudioSelection(
+            Uri.parse(uri),
+            bundle.getString("audio_name").orEmpty(),
+            bundle.getLong("audio_size", -1L).takeIf { it >= 0L }
+        )
+    }
+)
+
+
 @Composable
 private fun MeetingNoteHome(
     describeAudio: (Uri) -> AudioSelection,
@@ -294,7 +317,7 @@ private fun MeetingNoteHome(
     val scope = rememberCoroutineScope()
     val asrEngine = remember(context) { GipformerAsrEngine(context.applicationContext) }
 
-    var selectedAudio by remember { mutableStateOf<AudioSelection?>(null) }
+    var selectedAudio by rememberSaveable(stateSaver = audioSelectionSaver) { mutableStateOf<AudioSelection?>(null) }
     var isRecording by remember { mutableStateOf(false) }
     var isRecordingPaused by remember { mutableStateOf(false) }
     var showRecordReminder by remember { mutableStateOf(true) }
@@ -745,7 +768,7 @@ private fun MeetingNoteHome(
                         Text("Ghi âm hoặc chọn file, sau đó nhấn ASR", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
                 } else {
-                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                    Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
                         BasicTextField(
                             value = transcriptFieldValue,
                             onValueChange = { value ->
@@ -764,11 +787,12 @@ private fun MeetingNoteHome(
                             personalReviewNotes.forEach { note ->
                                 val noteStart = transcriptText.indexOf(note.quote).takeIf { it >= 0 }
                                 if (noteStart != null) {
-                                    val line = layout.getLineForOffset(noteStart.coerceIn(0, transcriptText.length))
-                                    val markerTop = with(LocalDensity.current) { layout.getLineTop(line).toDp() } + 6.dp
+                                    val bounds = layout.getBoundingBox(noteStart.coerceIn(0, transcriptText.length))
+                                    val markerLeft = with(LocalDensity.current) { bounds.left.toDp() + 4.dp }
+                                    val markerTop = with(LocalDensity.current) { bounds.top.toDp() + 2.dp }
                                     IconButton(
                                         onClick = { personalNotePreview = note },
-                                        modifier = Modifier.align(Alignment.TopStart).offset(y = markerTop).size(24.dp)
+                                        modifier = Modifier.offset(x = markerLeft, y = markerTop).size(24.dp)
                                     ) {
                                         Icon(Icons.Default.WarningAmber, contentDescription = "Mở ghi chú: ${note.quote.take(35)}",
                                             tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(19.dp))
