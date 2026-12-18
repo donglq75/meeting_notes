@@ -50,7 +50,28 @@ internal class VaultSessionSync(
         val key = vault.unlockOnThisDevice()
         val provider = OneDriveGraphStorageProvider(accessToken)
         val chunkIds = mutableListOf<String>()
+        var manifestCommitted = false
         try {
+            val localMeta = readSyncMetadata(audioUri.toString())
+            val remoteManifests = findRemoteManifests(provider, key)
+            val sessionId: String
+            val nextRevision: Long
+            if (localMeta == null) {
+                sessionId = newObjectId()
+                nextRevision = 1L
+            } else {
+                val heads = remoteManifests.filter { it.sessionId == localMeta.sessionId }
+                val latest = heads.maxByOrNull { it.revision }
+                    ?: error("Không tìm thấy phiên bản Vault tương ứng trên OneDrive. Hãy khôi phục lại phiên trước khi tải lên.")
+                check(heads.count { it.revision == latest.revision } == 1) {
+                    "Phát hiện hai bản cập nhật cùng phiên bản. Để tránh ghi đè dữ liệu, hãy khôi phục bản mới nhất trước."
+                }
+                check(latest.revision == localMeta.revision) {
+                    "Phiên họp trên OneDrive đã được cập nhật từ thiết bị khác. Hãy khôi phục bản mới nhất trước khi tải thay đổi lên."
+                }
+                sessionId = localMeta.sessionId
+                nextRevision = latest.revision + 1L
+            }
             val count = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
             for (index in 0 until count) {
                 val from = index * CHUNK_BYTES
@@ -75,7 +96,10 @@ internal class VaultSessionSync(
             }
 
             val manifest = JSONObject()
-                .put("format", "MN-SESSION-1")
+                .put("format", "MN-SESSION-2")
+                .put("sessionId", sessionId)
+                .put("revision", nextRevision)
+                .put("updatedAt", System.currentTimeMillis())
                 .put("audioName", safeName(audioName))
                 .put("audioLength", audio.size)
                 .put("chunkIds", JSONArray(chunkIds))
@@ -94,12 +118,17 @@ internal class VaultSessionSync(
             val manifestId = newObjectId()
             try {
                 provider.uploadObject(manifestId, encryptedManifest)
+                manifestCommitted = true
             } finally {
                 encryptedManifest.fill(0)
                 manifestBytes.fill(0)
             }
+            writeSyncMetadata(audioUri.toString(), SyncMetadata(sessionId, nextRevision))
             manifestId
         } finally {
+            if (!manifestCommitted) {
+                chunkIds.forEach { id -> runCatching { provider.deleteObject(id) } }
+            }
             audio.fill(0)
             key.fill(0)
             provider.close()
@@ -111,38 +140,19 @@ internal class VaultSessionSync(
         val key = vault.unlockOnThisDevice()
         val provider = OneDriveGraphStorageProvider(accessToken)
         try {
-            var pageToken: String? = null
-            var found: JSONObject? = null
-            do {
-                val page = provider.listObjects(pageToken)
-                for (remote in page.objects) {
-                    val encrypted = runCatching { provider.downloadObject(remote.objectId) }.getOrNull() ?: continue
-                    val plain = try {
-                        VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
-                    } catch (_: Exception) {
-                        encrypted.fill(0)
-                        continue
-                    }
-                    encrypted.fill(0)
-                    try {
-                        if (plain.size > MANIFEST_MAGIC.size &&
-                            plain.copyOfRange(0, MANIFEST_MAGIC.size).contentEquals(MANIFEST_MAGIC)
-                        ) {
-                            found = JSONObject(String(plain, MANIFEST_MAGIC.size, plain.size - MANIFEST_MAGIC.size, Charsets.UTF_8))
-                            break
-                        }
-                    } finally {
-                        plain.fill(0)
-                    }
-                }
-                if (found != null) break
-                pageToken = page.continuationToken
-            } while (pageToken != null)
-
-            val manifest = found ?: error("Chưa tìm thấy phiên họp đầy đủ trên OneDrive.")
-            require(manifest.optString("format") == "MN-SESSION-1") { "Phiên họp có định dạng không được hỗ trợ." }
+            val candidates = findRemoteManifests(provider, key)
+            val selected = candidates.maxWithOrNull(
+                compareBy<RemoteManifest> { it.updatedAt }.thenBy { it.revision }
+            ) ?: error("Chưa tìm thấy phiên họp đầy đủ trên OneDrive.")
+            val manifest = selected.manifest
+            val sessionId = selected.sessionId
+            val revision = selected.revision
+            require(manifest.optString("format") in setOf("MN-SESSION-1", "MN-SESSION-2")) {
+                "Phiên họp có định dạng không được hỗ trợ."
+            }
             val ids = manifest.optJSONArray("chunkIds") ?: error("Manifest thiếu danh sách audio.")
             val output = ByteArrayOutputStream(manifest.optInt("audioLength").coerceAtLeast(0))
+            val chunkParts = mutableMapOf<Int, ByteArray>()
             val seen = BooleanArray(ids.length())
             for (i in 0 until ids.length()) {
                 val id = ids.getString(i)
@@ -182,6 +192,7 @@ internal class VaultSessionSync(
             val audioUri = Uri.fromFile(outputFile)
             val workspace = workspaceFromJson(manifest.optJSONObject("workspace") ?: JSONObject())
             saveMeetingWorkspace(app, audioUri.toString(), workspace)
+            writeSyncMetadata(audioUri.toString(), SyncMetadata(sessionId, revision))
             val segments = buildList {
                 val array = manifest.optJSONArray("transcript") ?: JSONArray()
                 for (i in 0 until array.length()) {
@@ -198,7 +209,91 @@ internal class VaultSessionSync(
         }
     }
 
-    private val chunkParts = mutableMapOf<Int, ByteArray>()
+    private suspend fun findRemoteManifests(
+        provider: OneDriveGraphStorageProvider,
+        key: ByteArray
+    ): List<RemoteManifest> {
+        val found = mutableListOf<RemoteManifest>()
+        var pageToken: String? = null
+        do {
+            val page = provider.listObjects(pageToken)
+            for (remote in page.objects) {
+                val encrypted = runCatching { provider.downloadObject(remote.objectId) }.getOrNull() ?: continue
+                val plain = try {
+                    VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
+                } catch (_: Exception) {
+                    encrypted.fill(0)
+                    continue
+                }
+                encrypted.fill(0)
+                try {
+                    if (plain.size <= MANIFEST_MAGIC.size ||
+                        !plain.copyOfRange(0, MANIFEST_MAGIC.size).contentEquals(MANIFEST_MAGIC)
+                    ) continue
+                    val manifest = JSONObject(
+                        String(plain, MANIFEST_MAGIC.size, plain.size - MANIFEST_MAGIC.size, Charsets.UTF_8)
+                    )
+                    val format = manifest.optString("format")
+                    if (format != "MN-SESSION-1" && format != "MN-SESSION-2") continue
+                    val sessionId = manifest.optString("sessionId").takeIf { it.isNotBlank() }
+                        ?: remote.objectId
+                    val revision = manifest.optLong("revision", 1L).coerceAtLeast(1L)
+                    val updatedAt = maxOf(
+                        manifest.optLong("updatedAt", 0L),
+                        remote.modifiedAtEpochMillis ?: 0L
+                    )
+                    found += RemoteManifest(remote, manifest, sessionId, revision, updatedAt)
+                } catch (_: Exception) {
+                    // Ignore malformed or unrelated encrypted objects without exposing their contents.
+                } finally {
+                    plain.fill(0)
+                }
+            }
+            pageToken = page.continuationToken
+        } while (pageToken != null)
+        return found
+    }
+
+    private fun metadataFile(audioUri: String): File {
+        val hash = MessageDigest.getInstance("SHA-256")
+            .digest(audioUri.toByteArray(Charsets.UTF_8))
+            .take(12).joinToString("") { "%02x".format(it) }
+        return File(File(app.filesDir, "session_sync").apply { mkdirs() }, "sync_$hash.json")
+    }
+
+    private fun readSyncMetadata(audioUri: String): SyncMetadata? = runCatching {
+        val file = metadataFile(audioUri)
+        if (!file.isFile) return null
+        val json = JSONObject(file.readText(Charsets.UTF_8))
+        SyncMetadata(json.getString("sessionId"), json.getLong("revision"))
+    }.getOrNull()
+
+    private fun writeSyncMetadata(audioUri: String, metadata: SyncMetadata) {
+        val file = metadataFile(audioUri)
+        val temporary = File(file.parentFile, file.name + ".tmp")
+        try {
+            temporary.writeText(
+                JSONObject().put("sessionId", metadata.sessionId)
+                    .put("revision", metadata.revision).toString(),
+                Charsets.UTF_8
+            )
+            if (!temporary.renameTo(file)) {
+                file.writeText(temporary.readText(Charsets.UTF_8), Charsets.UTF_8)
+                temporary.delete()
+            }
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    private data class SyncMetadata(val sessionId: String, val revision: Long)
+    private data class RemoteManifest(
+        val remote: com.donglq.meetingnote.sync.provider.RemoteObject,
+        val manifest: JSONObject,
+        val sessionId: String,
+        val revision: Long,
+        val updatedAt: Long
+    )
 
     private fun saveTranscriptDraft(audioUri: String, audioName: String, segments: List<TranscriptSegment>) {
         val key = MessageDigest.getInstance("SHA-256").digest(audioUri.toByteArray(Charsets.UTF_8))
