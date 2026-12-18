@@ -11,7 +11,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.documentfile.provider.DocumentFile
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.background
@@ -250,6 +249,26 @@ private fun MeetingNoteHome(
     var personalNotePreview by remember { mutableStateOf<PersonalReviewNote?>(null) }
     var transcriptTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
 
+    val musicFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }.onSuccess {
+                publicStorageTree = uri
+                context.getSharedPreferences("meetingnote_storage", android.content.Context.MODE_PRIVATE)
+                    .edit().putString("music_tree_uri", uri.toString()).apply()
+                publicStorageStatus = "Đã cấp quyền thư mục lưu. MeetingNote sẽ tự tạo mnote bên trong."
+            }.onFailure { error ->
+                publicStorageStatus = "Không giữ được quyền thư mục: ${error.localizedMessage ?: "hãy chọn lại Music"}"
+            }
+        } else {
+            publicStorageStatus = "Chưa chọn thư mục Music. Bạn có thể chọn lại trong cài đặt lưu trữ."
+        }
+    }
+
+
     DisposableEffect(selectedAudio?.uri) {
         onDispose {
             runCatching { mediaPlayer?.stop() }
@@ -381,25 +400,6 @@ private fun MeetingNoteHome(
             runCatching {
                 withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, segments) }
             }
-        }
-    }
-
-    val musicFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
-            }.onSuccess {
-                publicStorageTree = uri
-                context.getSharedPreferences("meetingnote_storage", android.content.Context.MODE_PRIVATE)
-                    .edit().putString("music_tree_uri", uri.toString()).apply()
-                publicStorageStatus = "Đã cấp quyền thư mục lưu. MeetingNote sẽ tự tạo mnote bên trong."
-            }.onFailure { error ->
-                publicStorageStatus = "Không giữ được quyền thư mục: ${error.localizedMessage ?: "hãy chọn lại Music"}"
-            }
-        } else {
-            publicStorageStatus = "Chưa chọn thư mục Music. Bạn có thể chọn lại trong cài đặt lưu trữ."
         }
     }
 
