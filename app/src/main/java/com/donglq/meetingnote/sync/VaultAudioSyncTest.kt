@@ -49,6 +49,7 @@ internal class VaultAudioSyncTest(
             try {
                 provider.uploadObject(objectId, encrypted)
             } finally {
+                encrypted.fill(0)
                 provider.close()
             }
         } finally {
