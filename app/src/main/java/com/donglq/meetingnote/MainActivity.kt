@@ -35,6 +35,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.input.pointer.consume
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
@@ -777,7 +782,23 @@ private fun MeetingNoteHome(
                             visualTransformation = TranscriptNoteMarkerTransformation(personalReviewNotes),
                             modifier = Modifier.fillMaxSize()
                                 .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
-                                .padding(start = 8.dp, top = 6.dp, end = 6.dp, bottom = 6.dp),
+                                .padding(start = 8.dp, top = 6.dp, end = 6.dp, bottom = 6.dp)
+                                .pointerInput(personalReviewNotes, transcriptTextLayout) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        val up = waitForUpOrCancellation()
+                                        if (up != null && (up.position - down.position).getDistance() < viewConfiguration.touchSlop) {
+                                            val layout = transcriptTextLayout
+                                            if (layout != null) {
+                                                val displayOffset = layout.getOffsetForPosition(up.position)
+                                                findPersonalNoteAtDisplayOffset(transcriptText, personalReviewNotes, displayOffset)?.let { note ->
+                                                    up.consume()
+                                                    personalNotePreview = note
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                             cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                             onTextLayout = { transcriptTextLayout = it }
