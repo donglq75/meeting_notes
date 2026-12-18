@@ -317,7 +317,9 @@ internal class VaultSessionSync(
                 .put("highlighted", v.highlighted).put("hashtags", v.hashtags))
         } })
         .put("personalReviewNotes", JSONArray().apply { w.personalReviewNotes.forEach {
-            put(JSONObject().put("quote", it.quote).put("type", it.type).put("note", it.note))
+            put(JSONObject().put("quote", it.quote).put("type", it.type).put("note", it.note)
+                .put("anchorStart", it.anchorStart).put("anchorEnd", it.anchorEnd)
+                .put("anchorContext", it.anchorContext))
         } })
         .put("transcriptHighlights", JSONArray().apply { w.transcriptHighlights.forEach {
             put(JSONObject().put("start", it.start).put("end", it.end).put("colorHex", it.colorHex))
@@ -344,7 +346,8 @@ internal class VaultSessionSync(
         } }
         val reviews = buildList { val a = array("personalReviewNotes"); for (i in 0 until a.length()) {
             val x = a.optJSONObject(i) ?: continue
-            add(PersonalReviewNote(x.optString("quote"), x.optString("type"), x.optString("note")))
+            add(PersonalReviewNote(x.optString("quote"), x.optString("type"), x.optString("note"),
+                x.optInt("anchorStart", -1), x.optInt("anchorEnd", -1), x.optString("anchorContext")))
         } }
         val highlights = buildList { val a = array("transcriptHighlights"); for (i in 0 until a.length()) {
             val x = a.optJSONObject(i) ?: continue
