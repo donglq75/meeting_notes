@@ -58,11 +58,11 @@ jobs:
           done
           printf '%s\n' "${model_revision}" > "${model_dir}/MODEL_REVISION.txt"
 
-          # MeetingNote must never acquire the Android Internet permission.
-          if grep -R "android.permission.INTERNET" app/src/main/; then
-            echo "Internet permission is forbidden in MeetingNote."
-            exit 1
-          fi
+          # Network access is limited to MSAL sign-in and encrypted cloud transport.
+          # Keep cleartext traffic disabled in AndroidManifest.xml.
+          internet_permissions=$(grep -Rho 'android.permission.INTERNET' app/src/main/AndroidManifest.xml | wc -l)
+          test "$internet_permissions" -eq 1
+          grep -q 'android:usesCleartextTraffic="false"' app/src/main/AndroidManifest.xml
 
       - name: Run local unit tests
         run: gradle --no-daemon :app:testDebugUnitTest
