@@ -1045,7 +1045,44 @@ private fun VaultSetupDialog(onDismiss: () -> Unit) {
     var recoveryKey by remember { mutableStateOf<String?>(null) }
     var acknowledged by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val alreadyConfigured = remember { store.hasVault() }
+    var alreadyConfigured by remember { mutableStateOf(store.hasVault()) }
+    val exportEnvelope = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val bytes = store.readRecoveryEnvelope()
+                try {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        ?: error("Không mở được tệp đích.")
+                } finally {
+                    bytes.fill(0)
+                }
+            }.onSuccess { error = "Đã xuất tệp khôi phục đã mã hóa. Tệp này không chứa Recovery Key." }
+                .onFailure { error = it.localizedMessage ?: "Không xuất được tệp khôi phục." }
+        }
+    }
+    val importEnvelope = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val recovery = recoveryKey?.trim().orEmpty()
+                require(recovery.isNotBlank()) { "Nhập Recovery Key trước khi chọn tệp." }
+                val envelope = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("Không đọc được tệp khôi phục.")
+                try {
+                    store.restoreWithRecoveryKey(envelope, recovery)
+                } finally {
+                    envelope.fill(0)
+                }
+            }.onSuccess {
+                alreadyConfigured = true
+                recoveryKey = null
+                error = "Khôi phục vault trên thiết bị này thành công."
+            }.onFailure { error = it.localizedMessage ?: "Không khôi phục được vault." }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = { if (recoveryKey == null) onDismiss() },
@@ -1055,42 +1092,58 @@ private fun VaultSetupDialog(onDismiss: () -> Unit) {
                 Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Kho mã hóa sẽ bảo vệ khóa dữ liệu trên thiết bị. Recovery Key là cách khôi phục kho trên điện thoại hoặc máy tính bảng khác.")
+                Text("Kho mã hóa bảo vệ khóa dữ liệu trên thiết bị. Recovery Key dùng để khôi phục vault trên điện thoại hoặc máy tính bảng khác.")
                 if (alreadyConfigured) {
-                    Text("Thiết bị này đã có khóa vault cục bộ. Chức năng khôi phục trên thiết bị mới và đồng bộ cloud sẽ được bổ sung ở bước tiếp theo.")
-                } else if (recoveryKey == null) {
-                    Text("Hãy tạo Recovery Key khi bạn có thể lưu nó ở nơi riêng tư, an toàn và ngoài điện thoại này.")
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    Text("Thiết bị này đã có vault cục bộ.")
+                    OutlinedButton(onClick = { exportEnvelope.launch("MeetingNote-recovery-envelope.mne") }) {
+                        Text("Xuất tệp khôi phục đã mã hóa")
+                    }
+                    Text("Chỉ tệp envelope được xuất; tệp không chứa Recovery Key. Hãy giữ Recovery Key riêng.")
                 } else {
-                    Text("RECOVERY KEY — hãy ghi lại chính xác và cất ở nơi an toàn. MeetingNote không thể xem lại khóa này sau khi đóng cửa sổ.")
-                    SelectionContainer {
-                        Text(
-                            recoveryKey.orEmpty(),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
+                    Text("Khôi phục trên thiết bị mới: nhập Recovery Key, sau đó chọn tệp recovery envelope đã xuất từ thiết bị cũ.")
+                    OutlinedTextField(
+                        value = recoveryKey.orEmpty(),
+                        onValueChange = { recoveryKey = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Recovery Key") },
+                        singleLine = true
+                    )
+                    OutlinedButton(
+                        onClick = { importEnvelope.launch(arrayOf("application/octet-stream", "*/*")) },
+                        enabled = !recoveryKey.isNullOrBlank()
+                    ) { Text("Chọn tệp và khôi phục vault") }
+                    if (recoveryKey == null) {
+                        Text("Hoặc tạo vault mới trên thiết bị này.")
+                        Button(onClick = {
+                            runCatching { store.createVault() }
+                                .onSuccess { recoveryKey = it.recoveryKey; error = null }
+                                .onFailure { error = it.localizedMessage ?: "Không tạo được vault." }
+                        }) { Text("Tạo Recovery Key mới") }
+                    } else {
+                        Text("Nếu đây là vault mới tạo, hãy lưu Recovery Key trước khi đóng.")
+                        SelectionContainer {
+                            Text(recoveryKey.orEmpty(), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it })
+                            Text("Tôi đã lưu Recovery Key ở nơi an toàn.")
+                        }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it })
-                        Text("Tôi đã lưu Recovery Key ở nơi an toàn.")
-                    }
-                    Text("Không gửi Recovery Key qua email hoặc lưu cùng thư mục OneDrive đang đồng bộ.")
                 }
+                error?.let { Text(it, color = if (it.startsWith("Đã") || it.startsWith("Khôi phục")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
             when {
                 alreadyConfigured -> TextButton(onClick = onDismiss) { Text("Đóng") }
-                recoveryKey == null -> Button(onClick = {
-                    runCatching { store.createVault() }
-                        .onSuccess { recoveryKey = it.recoveryKey; error = null }
-                        .onFailure { error = it.localizedMessage ?: "Không tạo được vault." }
-                }) { Text("Tạo Recovery Key") }
+                recoveryKey == null -> TextButton(onClick = onDismiss) { Text("Để sau") }
                 else -> Button(onClick = onDismiss, enabled = acknowledged) { Text("Hoàn tất") }
             }
         },
         dismissButton = {
-            if (recoveryKey == null) TextButton(onClick = onDismiss) { Text("Để sau") }
+            if (recoveryKey != null && !alreadyConfigured) {
+                TextButton(onClick = { if (acknowledged) onDismiss() }) { Text("Đóng") }
+            }
         }
     )
 }
