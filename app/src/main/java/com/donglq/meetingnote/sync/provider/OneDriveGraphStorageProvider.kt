@@ -180,8 +180,8 @@ fun interface GraphHttpClient {
         method: String,
         url: String,
         bearerToken: String,
-        body: ByteArray? = null,
-        contentType: String = "application/octet-stream"
+        body: ByteArray?,
+        contentType: String
     ): GraphHttpResponse
 }
 
