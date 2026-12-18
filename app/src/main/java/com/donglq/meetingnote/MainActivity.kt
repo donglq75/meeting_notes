@@ -231,6 +231,8 @@ private fun MeetingNoteHome(
     var segmentAnnotations by remember { mutableStateOf<Map<String, SegmentAnnotation>>(emptyMap()) }
     var workspaceLoadedFor by remember { mutableStateOf<String?>(null) }
     var exportTextPending by remember { mutableStateOf<String?>(null) }
+    var pendingAudioExcerptRanges by remember { mutableStateOf<List<AudioExcerptRange>>(emptyList()) }
+    var audioExcerptStatus by remember { mutableStateOf<String?>(null) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
     var isPreparingAudio by remember { mutableStateOf(false) }
@@ -386,6 +388,23 @@ private fun MeetingNoteHome(
         }
     }
 
+    val audioExcerptExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/mp4")) { uri ->
+        val audio = selectedAudio
+        val ranges = pendingAudioExcerptRanges
+        if (uri != null && audio != null && ranges.isNotEmpty()) {
+            scope.launch {
+                audioExcerptStatus = "Đang ghép các đoạn âm thanh trên thiết bị…"
+                try {
+                    withContext(Dispatchers.IO) { createAudioExcerpt(context, audio.uri, uri, ranges) }
+                    audioExcerptStatus = "Đã tạo bản nghe rút gọn từ ${ranges.size} đoạn. File gốc không thay đổi."
+                } catch (error: Exception) {
+                    audioExcerptStatus = error.localizedMessage ?: "Không tạo được bản nghe rút gọn."
+                }
+            }
+        }
+        pendingAudioExcerptRanges = emptyList()
+    }
+
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             runCatching {
@@ -532,6 +551,27 @@ private fun MeetingNoteHome(
             }
             if (isRecognizing) LinearProgressIndicator(progress = { asrProgress }, modifier = Modifier.fillMaxWidth())
         }
+        if (selectedAudio != null && !isRecording && !isRecordingPaused && meetingNotes.isNotBlank()) {
+            OutlinedButton(
+                onClick = {
+                    val audio = selectedAudio ?: return@OutlinedButton
+                    val ranges = resolveAudioExcerptRanges(meetingNotes, transcriptText, transcriptHighlights, transcriptSegments)
+                    if (ranges.isEmpty()) {
+                        audioExcerptStatus = "Chưa xác định được timestamp cho nội dung chính. Hãy chạy ASR và highlight đoạn nguồn trước."
+                    } else {
+                        pendingAudioExcerptRanges = ranges
+                        audioExcerptStatus = null
+                        audioExcerptExporter.launch("MeetingNote_NoI_Dung_Chinh.m4a")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !isRecognizing
+            ) {
+                Icon(Icons.Default.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(8.dp))
+                Text("TẠO AUDIO NỘI DUNG CHÍNH")
+            }
+        }
         if (selectedAudio != null && !isRecording && !isRecordingPaused) {
             OutlinedButton(
                 onClick = {
@@ -579,6 +619,7 @@ private fun MeetingNoteHome(
         recordingError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
         transcriptError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
         playbackError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
+        audioExcerptStatus?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall) }
 
         if (!mainContentExpanded) Card(modifier = Modifier.fillMaxWidth().weight(if (transcriptExpanded) 1f else 2f), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -898,6 +939,45 @@ private fun MeetingNoteHome(
         )
     }
 
+}
+
+private fun resolveAudioExcerptRanges(
+    notes: String,
+    transcript: String,
+    highlights: List<TranscriptHighlight>,
+    segments: List<TranscriptSegment>
+): List<AudioExcerptRange> {
+    if (notes.isBlank() || transcript.isBlank() || highlights.isEmpty() || segments.isEmpty()) return emptyList()
+    data class TimedText(val start: Int, val end: Int, val startMs: Long, val endMs: Long)
+    var cursor = 0
+    val timedSegments = segments.mapNotNull { segment ->
+        val value = segment.text.trim()
+        if (value.isEmpty()) return@mapNotNull null
+        val start = cursor
+        val end = start + value.length
+        cursor = end + 1
+        TimedText(start, end, segment.startMs, segment.endMs)
+    }
+    val selected = notes.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.flatMap { note ->
+        highlights.asSequence().filter { range ->
+            range.start >= 0 && range.end <= transcript.length && transcript.substring(range.start, range.end).trim() == note
+        }
+    }.mapNotNull { highlight ->
+        val touched = timedSegments.filter { it.end > highlight.start && it.start < highlight.end }
+        if (touched.isEmpty()) null else AudioExcerptRange(
+            (touched.first().startMs - 300L).coerceAtLeast(0L),
+            touched.last().endMs + 300L
+        )
+    }.sortedBy { it.startMs }.toList()
+    if (selected.isEmpty()) return emptyList()
+    val merged = mutableListOf<AudioExcerptRange>()
+    selected.forEach { item ->
+        val last = merged.lastOrNull()
+        if (last != null && item.startMs <= last.endMs + 150L) {
+            merged[merged.lastIndex] = AudioExcerptRange(last.startMs, maxOf(last.endMs, item.endMs))
+        } else merged += item
+    }
+    return merged
 }
 
 private fun buildTranscriptAnnotatedString(text: String, highlights: List<TranscriptHighlight>, hiddenRanges: List<TranscriptHiddenRange> = emptyList()): AnnotatedString = buildAnnotatedString {
