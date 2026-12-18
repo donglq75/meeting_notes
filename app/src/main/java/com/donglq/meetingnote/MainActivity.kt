@@ -8,6 +8,11 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkOut
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -481,7 +486,7 @@ private fun MeetingNoteHome(
 
     Box(Modifier.fillMaxSize()) {
     Column(
-        modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp).padding(bottom = if (!isRecording && !isRecordingPaused) 104.dp else 0.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -801,6 +806,33 @@ private fun MeetingNoteHome(
                     textStyle = MaterialTheme.typography.bodySmall,
                     maxLines = 4
                 )
+            }
+        }
+    }
+
+    AnimatedVisibility(
+        visible = !isRecording && !isRecordingPaused,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
+        enter = fadeIn() + scaleIn(initialScale = 0.72f),
+        exit = shrinkOut() + fadeOut()
+    ) {
+        Surface(
+            modifier = Modifier.size(112.dp).clickable {
+                if (!isRecognizing) microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO)
+            },
+            shape = CircleShape,
+            color = Color(0xFFE53935),
+            contentColor = Color.White,
+            shadowElevation = 12.dp,
+            tonalElevation = 4.dp
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(Icons.Default.Mic, contentDescription = "Bắt đầu ghi âm", modifier = Modifier.size(38.dp))
+                Text("GHI ÂM", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             }
         }
     }
