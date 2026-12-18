@@ -39,6 +39,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
@@ -715,8 +716,9 @@ private fun MeetingNoteHome(
                         transcriptError = error.localizedMessage ?: "Nhận dạng thất bại."; transcriptStatus = null
                     } finally { isRecognizing = false }
                 }
-            }, enabled = selectedAudio != null && !isRecording && !isRecordingPaused && !isRecognizing) {
-                Text("ASR", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+            }, modifier = Modifier.widthIn(min = 64.dp), enabled = selectedAudio != null && !isRecording && !isRecordingPaused && !isRecognizing) {
+                Text("ASR", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1, softWrap = false)
             }
             IconButton(onClick = {
                 val audio = selectedAudio ?: return@IconButton
