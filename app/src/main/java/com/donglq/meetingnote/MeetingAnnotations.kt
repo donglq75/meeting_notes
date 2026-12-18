@@ -259,7 +259,7 @@ internal fun deleteSavedMeetingSession(context: Context, audioUri: String) {
     if (uri.scheme == "file") {
         val recordings = File(context.filesDir, "recordings").canonicalFile
         val candidate = File(uri.path ?: return).canonicalFile
-        if (candidate.toPath().startsWith(recordings.toPath()) && candidate.isFile) {
+        if (candidate.isFile && candidate.canonicalPath.startsWith(recordings.canonicalPath + File.separator)) {
             candidate.delete()
         }
     }
