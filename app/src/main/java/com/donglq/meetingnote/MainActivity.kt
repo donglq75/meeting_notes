@@ -1194,7 +1194,7 @@ private fun MeetingNoteHome(
                         val resolvedExisting = existing?.let { resolvePersonalNoteAnchors(transcriptText, listOf(it)).firstOrNull()?.second }
                         val selection = transcriptFieldValue.selection
                         val start = existing?.anchorStart?.takeIf { it >= 0 }
-                            ?: resolvedExisting?.minus(existing.quote.length)
+                            ?: resolvedExisting?.minus(existing?.quote?.length ?: 0)
                             ?: selection.min.coerceIn(0, transcriptText.length)
                         val end = existing?.anchorEnd?.takeIf { it > start }
                             ?: resolvedExisting?.coerceAtLeast(start)
