@@ -11,6 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.documentfile.provider.DocumentFile
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.background
@@ -245,6 +246,7 @@ private fun MeetingNoteHome(
     var playbackError by remember { mutableStateOf<String?>(null) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var publicStorageStatus by remember { mutableStateOf<String?>(null) }
+    var publicStorageTree by remember { mutableStateOf(context.getSharedPreferences("meetingnote_storage", android.content.Context.MODE_PRIVATE).getString("music_tree_uri", null)?.let(Uri::parse)) }
     var personalNotePreview by remember { mutableStateOf<PersonalReviewNote?>(null) }
     var transcriptTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
 
@@ -288,6 +290,10 @@ private fun MeetingNoteHome(
     }
 
     LaunchedEffect(Unit) {
+        if (publicStorageTree == null) {
+            publicStorageStatus = "Chọn thư mục Music để MeetingNote lưu audio và ghi chú."
+            musicFolderPicker.launch(null)
+        }
         val activeFile = RecordingService.currentRecordingFile()
         val recentFile = activeFile ?: File(context.filesDir, "recordings").listFiles()
             ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
@@ -351,7 +357,7 @@ private fun MeetingNoteHome(
         }
     }
 
-    LaunchedEffect(selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges, workspaceLoadedFor, transcriptSegments, isRecording, isRecordingPaused) {
+    LaunchedEffect(selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges, workspaceLoadedFor, transcriptSegments, isRecording, isRecordingPaused, publicStorageTree) {
         val audio = selectedAudio ?: return@LaunchedEffect
         if (workspaceLoadedFor != audio.uri.toString()) return@LaunchedEffect
         delay(500)
@@ -359,7 +365,7 @@ private fun MeetingNoteHome(
             val storageResult = withContext(Dispatchers.IO) {
                 val workspace = MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges)
                 saveMeetingWorkspace(context, audio.uri.toString(), workspace)
-                if (!isRecording && !isRecordingPaused) syncPublicSessionFiles(context, audio.uri, audio.name, workspace, transcriptSegments) else null
+                if (!isRecording && !isRecordingPaused) publicStorageTree?.let { syncPublicSessionFiles(context, it, audio.uri, audio.name, workspace, transcriptSegments) } else null
             }
             if (storageResult != null) publicStorageStatus = storageResult
         } catch (error: Exception) {
@@ -375,6 +381,25 @@ private fun MeetingNoteHome(
             runCatching {
                 withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, segments) }
             }
+        }
+    }
+
+    val musicFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }.onSuccess {
+                publicStorageTree = uri
+                context.getSharedPreferences("meetingnote_storage", android.content.Context.MODE_PRIVATE)
+                    .edit().putString("music_tree_uri", uri.toString()).apply()
+                publicStorageStatus = "Đã cấp quyền thư mục lưu. MeetingNote sẽ tự tạo mnote bên trong."
+            }.onFailure { error ->
+                publicStorageStatus = "Không giữ được quyền thư mục: ${error.localizedMessage ?: "hãy chọn lại Music"}"
+            }
+        } else {
+            publicStorageStatus = "Chưa chọn thư mục Music. Bạn có thể chọn lại trong cài đặt lưu trữ."
         }
     }
 
@@ -767,6 +792,20 @@ private fun MeetingNoteHome(
                     textStyle = MaterialTheme.typography.bodySmall,
                     maxLines = 4
                 )
+            }
+        }
+    }
+
+    publicStorageStatus?.let { status ->
+        Surface(
+            modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 12.dp, vertical = 6.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(status, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                TextButton(onClick = { musicFolderPicker.launch(publicStorageTree) }) { Text("Chọn lại") }
+                IconButton(onClick = { publicStorageStatus = null }) { Icon(Icons.Default.Delete, contentDescription = "Đóng") }
             }
         }
     }
