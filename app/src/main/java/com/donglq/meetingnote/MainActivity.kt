@@ -138,7 +138,7 @@ class MainActivity : ComponentActivity() {
                         onConnectOneDrive = {
                             oneDriveAuthManager.signIn(this) { status ->
                                 runOnUiThread { oneDriveStatus.value = status }
-                                if (status.startsWith("Đã đăng nhập Microsoft thành công")) {
+                                if (status.startsWith("Đã đăng nhập Microsoft thành công") || status.startsWith("Đã có tài khoản Microsoft đăng nhập")) {
                                     oneDriveAuthManager.acquireTokenSilently { tokenResult ->
                                         tokenResult.onSuccess { token ->
                                             CoroutineScope(Dispatchers.IO).launch {
