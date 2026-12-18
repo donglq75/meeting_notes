@@ -70,7 +70,7 @@ internal fun syncPublicSessionFiles(
         ?: error("Android không tạo được thư mục phiên $sessionFolderName.")
 
     val safeAudioName = audioName.substringAfterLast('/').substringAfterLast('\\')
-        .takeIf { it.isNotBlank() } ?: "MeetingNote_$stamp.m4a"
+        .takeIf { it.isNotBlank() } ?: "MeetingNote_$timePrefix.m4a"
     val audioMime = resolver.getType(audioUri)?.takeIf { it.startsWith("audio/") } ?: "audio/mp4"
     val audioFile = findOrCreateFile(sessionFolder, safeAudioName, audioMime)
     if ((audioFile.length() ?: 0L) <= 0L) {
