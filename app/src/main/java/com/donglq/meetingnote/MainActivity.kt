@@ -491,7 +491,7 @@ private fun MeetingNoteHome(
 
     Box(Modifier.fillMaxSize()) {
     Column(
-        modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp).padding(bottom = if (showRecordReminder && !isRecording && !isRecordingPaused) 104.dp else 0.dp),
+        modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
