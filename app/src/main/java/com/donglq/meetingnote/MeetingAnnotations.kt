@@ -244,3 +244,23 @@ internal fun saveMeetingWorkspace(context: Context, audioUri: String, workspace:
 }
 
 internal fun segmentAnnotationKey(startMs: Long, endMs: Long): String = "${startMs}_${endMs}"
+
+
+/** Removes one local meeting's editable data and app-owned recording only. */
+internal fun deleteSavedMeetingSession(context: Context, audioUri: String) {
+    val key = MessageDigest.getInstance("SHA-256")
+        .digest(audioUri.toByteArray(Charsets.UTF_8))
+        .take(12).joinToString("") { "%02x".format(it) }
+    File(File(context.filesDir, "workspaces"), "meeting_${key}.json").delete()
+    File(File(context.filesDir, "transcripts"), "draft_${key}.json").delete()
+    File(File(context.filesDir, "session_sync"), "sync_${key}.json").delete()
+
+    val uri = Uri.parse(audioUri)
+    if (uri.scheme == "file") {
+        val recordings = File(context.filesDir, "recordings").canonicalFile
+        val candidate = File(uri.path ?: return).canonicalFile
+        if (candidate.toPath().startsWith(recordings.toPath()) && candidate.isFile) {
+            candidate.delete()
+        }
+    }
+}
