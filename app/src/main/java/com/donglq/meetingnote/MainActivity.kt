@@ -205,6 +205,7 @@ private fun MeetingNoteHome(
     var selectedAudio by remember { mutableStateOf<AudioSelection?>(null) }
     var isRecording by remember { mutableStateOf(false) }
     var isRecordingPaused by remember { mutableStateOf(false) }
+    var showRecordReminder by remember { mutableStateOf(true) }
     var recordingError by remember { mutableStateOf<String?>(null) }
     var isRecognizing by remember { mutableStateOf(false) }
     var asrProgress by remember { mutableStateOf(0f) }
@@ -311,6 +312,10 @@ private fun MeetingNoteHome(
             selection = safeSelection
         )
         if (transcriptChanged) selectedTranscriptText = ""
+    }
+
+    LaunchedEffect(isRecording) {
+        if (isRecording) showRecordReminder = false
     }
 
     LaunchedEffect(Unit) {
@@ -486,7 +491,7 @@ private fun MeetingNoteHome(
 
     Box(Modifier.fillMaxSize()) {
     Column(
-        modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp).padding(bottom = if (!isRecording && !isRecordingPaused) 104.dp else 0.dp),
+        modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp).padding(bottom = if (showRecordReminder && !isRecording && !isRecordingPaused) 104.dp else 0.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -811,7 +816,7 @@ private fun MeetingNoteHome(
     }
 
     AnimatedVisibility(
-        visible = !isRecording && !isRecordingPaused,
+        visible = showRecordReminder && !isRecording && !isRecordingPaused,
         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
         enter = fadeIn() + scaleIn(initialScale = 0.72f),
         exit = shrinkOut() + fadeOut()
