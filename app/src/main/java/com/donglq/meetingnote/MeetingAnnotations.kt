@@ -16,7 +16,15 @@ internal data class SegmentAnnotation(
 
 internal data class TimedMeetingNote(val timestampMs: Long, val text: String)
 
-internal data class PersonalReviewNote(val quote: String, val type: String, val note: String)
+internal data class PersonalReviewNote(
+    val quote: String,
+    val type: String,
+    val note: String,
+    /** Stable anchor into the original ASR transcript; -1 means legacy/unresolved. */
+    val anchorStart: Int = -1,
+    val anchorEnd: Int = -1,
+    val anchorContext: String = ""
+)
 
 internal data class TranscriptHighlight(val start: Int, val end: Int, val colorHex: String)
 
@@ -176,7 +184,10 @@ internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWo
             val items = root.optJSONArray("personalReviewNotes") ?: JSONArray()
             for (index in 0 until items.length()) {
                 val item = items.optJSONObject(index) ?: continue
-                add(PersonalReviewNote(item.optString("quote"), item.optString("type"), item.optString("note")))
+                add(PersonalReviewNote(
+                    item.optString("quote"), item.optString("type"), item.optString("note"),
+                    item.optInt("anchorStart", -1), item.optInt("anchorEnd", -1), item.optString("anchorContext")
+                ))
             }
         }
         MeetingWorkspace(
@@ -215,7 +226,9 @@ internal fun saveMeetingWorkspace(context: Context, audioUri: String, workspace:
         })
         .put("personalReviewNotes", JSONArray().apply {
             workspace.personalReviewNotes.forEach { item ->
-                put(JSONObject().put("quote", item.quote).put("type", item.type).put("note", item.note))
+                put(JSONObject().put("quote", item.quote).put("type", item.type).put("note", item.note)
+                    .put("anchorStart", item.anchorStart).put("anchorEnd", item.anchorEnd)
+                    .put("anchorContext", item.anchorContext))
             }
         })
         .put("segmentAnnotations", JSONObject().apply {
