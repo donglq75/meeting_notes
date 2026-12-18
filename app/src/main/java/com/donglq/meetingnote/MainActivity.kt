@@ -281,23 +281,13 @@ class MainActivity : ComponentActivity() {
 
 private data class AudioSelection(val uri: Uri, val name: String, val sizeBytes: Long?)
 
-private val audioSelectionSaver = Saver<AudioSelection?, Bundle>(
-    save = { audio ->
-        Bundle().apply {
-            if (audio != null) {
-                putString("audio_uri", audio.uri.toString())
-                putString("audio_name", audio.name)
-                putLong("audio_size", audio.sizeBytes ?: -1L)
-            }
+private val audioSelectionSaver = Saver<AudioSelection?, String>(
+    save = { audio -> audio?.uri?.toString().orEmpty() },
+    restore = { savedUri ->
+        savedUri.takeIf { it.isNotBlank() }?.let { value ->
+            val uri = Uri.parse(value)
+            AudioSelection(uri, uri.lastPathSegment ?: "Tệp âm thanh", null)
         }
-    },
-    restore = { bundle ->
-        val uri = bundle.getString("audio_uri")
-        if (uri.isNullOrBlank()) null else AudioSelection(
-            Uri.parse(uri),
-            bundle.getString("audio_name").orEmpty(),
-            bundle.getLong("audio_size", -1L).takeIf { it >= 0L }
-        )
     }
 )
 
@@ -445,16 +435,14 @@ private fun MeetingNoteHome(
             publicStorageStatus = "Chọn thư mục Music để MeetingNote lưu audio và ghi chú."
             musicFolderPicker.launch(null)
         }
+        // Resume only an actively recording session. Do not auto-open the newest
+        // downloaded/completed meeting on cold start; the user chooses it explicitly.
         val activeFile = RecordingService.currentRecordingFile()
-        val recentFile = activeFile ?: File(context.filesDir, "recordings").listFiles()
-            ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
-            ?.maxByOrNull { it.lastModified() }
-        if (recentFile != null && selectedAudio == null) {
-            val restored = AudioSelection(Uri.fromFile(recentFile), recentFile.name, recentFile.length())
-            selectedAudio = restored
+        if (activeFile != null && selectedAudio == null) {
+            selectedAudio = AudioSelection(Uri.fromFile(activeFile), activeFile.name, activeFile.length())
             isRecording = RecordingService.isRecordingActive()
             isRecordingPaused = RecordingService.isRecordingPaused()
-            if (activeFile != null) recordingStartedAtElapsed = SystemClock.elapsedRealtime()
+            recordingStartedAtElapsed = SystemClock.elapsedRealtime()
         }
     }
 
