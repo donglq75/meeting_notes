@@ -1,0 +1,169 @@
+package com.donglq.meetingnote
+
+import android.content.Context
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
+import com.donglq.meetingnote.core.asr.TranscriptSegment
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Writes a complete session under the user-authorized Music folder using SAF.
+ * The user grants access to Music once; no broad storage permission is required.
+ */
+internal fun syncPublicSessionFiles(
+    context: Context,
+    musicTreeUri: Uri,
+    audioUri: Uri,
+    audioName: String,
+    workspace: MeetingWorkspace,
+    segments: List<TranscriptSegment>
+): String {
+    val resolver = context.contentResolver
+    val musicRoot = DocumentFile.fromTreeUri(context, musicTreeUri)
+        ?: error("Không mở được thư mục đã chọn. Hãy cấp quyền lại cho thư mục Music.")
+    if (!musicRoot.isDirectory) error("Vị trí đã chọn không phải thư mục.")
+    if (!musicRoot.name.equals("Music", ignoreCase = true)) {
+        error("Bạn hãy chọn đúng thư mục Music của bộ nhớ trong, không chọn thư mục con.")
+    }
+
+    // Reuse one stable folder name for each audio URI. The old fallback used Date()
+    // on every autosave, creating a new directory every time the workspace changed.
+    val sessionKey = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(audioUri.toString().toByteArray(Charsets.UTF_8))
+        .take(12).joinToString("") { "%02x".format(it) }
+    val preferences = context.getSharedPreferences("meetingnote_storage", Context.MODE_PRIVATE)
+    val stampPreferenceKey = "session_stamp_$sessionKey"
+    val stamp = preferences.getString(stampPreferenceKey, null) ?: run {
+        val fromName = Regex("(\\d{8}_\\d{6})").find(audioName)?.groupValues?.get(1)
+            ?.let {
+                runCatching {
+                    SimpleDateFormat("yyMMdd_HHmmss", Locale.US)
+                        .format(SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).parse(it)!!)
+                }.getOrNull()
+            }
+        val fromFile = if (audioUri.scheme == "file") {
+            runCatching {
+                val modified = File(audioUri.path ?: "").lastModified()
+                if (modified > 0L) SimpleDateFormat("yyMMdd_HHmmss", Locale.US).format(Date(modified)) else null
+            }.getOrNull()
+        } else null
+        (fromName ?: fromFile ?: SimpleDateFormat("yyMMdd_HHmmss", Locale.US).format(Date()))
+            .also { preferences.edit().putString(stampPreferenceKey, it).apply() }
+    }
+
+    val mnoteFolder = musicRoot.findFile("mnote")?.takeIf { it.isDirectory }
+        ?: musicRoot.createDirectory("mnote")
+        ?: error("Android không tạo được thư mục Music/mnote.")
+    val sessionFolder = mnoteFolder.findFile(stamp)?.takeIf { it.isDirectory }
+        ?: mnoteFolder.createDirectory(stamp)
+        ?: error("Android không tạo được thư mục phiên $stamp.")
+
+    val safeAudioName = audioName.substringAfterLast('/').substringAfterLast('\\')
+        .takeIf { it.isNotBlank() } ?: "MeetingNote_$stamp.m4a"
+    val audioMime = resolver.getType(audioUri)?.takeIf { it.startsWith("audio/") } ?: "audio/mp4"
+    val audioFile = findOrCreateFile(sessionFolder, safeAudioName, audioMime)
+    if ((audioFile.length() ?: 0L) <= 0L) {
+        writeDocument(context, audioFile) { output ->
+            val input = if (audioUri.scheme == "file") {
+                FileInputStream(File(audioUri.path ?: error("Không xác định được đường dẫn audio nguồn.")))
+            } else {
+                resolver.openInputStream(audioUri) ?: error("Android không mở được tệp audio nguồn.")
+            }
+            input.use { it.copyTo(output) }
+        }
+    }
+
+    val workspaceJson = JSONObject()
+        .put("title", workspace.title)
+        .put("notes", workspace.notes)
+        .put("keywords", workspace.keywords)
+        .put("timedNotes", JSONArray().apply {
+            workspace.timedNotes.forEach { put(JSONObject().put("timestampMs", it.timestampMs).put("text", it.text)) }
+        })
+        .put("personalReviewNotes", JSONArray().apply {
+            workspace.personalReviewNotes.forEach {
+                put(JSONObject().put("quote", it.quote).put("type", it.type).put("note", it.note))
+            }
+        })
+        .put("transcriptHighlights", JSONArray().apply {
+            workspace.transcriptHighlights.forEach {
+                put(JSONObject().put("start", it.start).put("end", it.end).put("colorHex", it.colorHex))
+            }
+        })
+        .put("hiddenTranscriptRanges", JSONArray().apply {
+            workspace.hiddenTranscriptRanges.forEach { put(JSONObject().put("start", it.start).put("end", it.end)) }
+        })
+        .put("segmentAnnotations", JSONObject().apply {
+            workspace.segmentAnnotations.forEach { (key, value) ->
+                put(key, JSONObject().put("note", value.note).put("category", value.category)
+                    .put("highlighted", value.highlighted).put("hashtags", value.hashtags))
+            }
+        })
+
+    writeText(context, sessionFolder, "MeetingNote.json", "application/json", workspaceJson.toString())
+    val readableNotes = buildString {
+        if (workspace.title.isNotBlank()) appendLine(workspace.title).appendLine()
+        appendLine("NỘI DUNG QUAN TRỌNG")
+        appendLine(workspace.notes.ifBlank { "(Chưa có nội dung chính)" }).appendLine()
+        appendLine("HASHTAGS")
+        appendLine(workspace.keywords.ifBlank { "(Chưa có hashtag)" })
+        if (workspace.timedNotes.isNotEmpty()) {
+            appendLine().appendLine("GHI CHÚ THEO THỜI ĐIỂM")
+            workspace.timedNotes.forEach { appendLine("[${it.timestampMs} ms] ${it.text}") }
+        }
+        if (workspace.personalReviewNotes.isNotEmpty()) {
+            appendLine().appendLine("GHI CHÚ CÁ NHÂN")
+            workspace.personalReviewNotes.forEach { appendLine("- ${it.quote}: ${it.note}") }
+        }
+    }
+    writeText(context, sessionFolder, "GhiChu.txt", "text/plain", readableNotes)
+
+    if (segments.isNotEmpty()) {
+        val transcriptJson = JSONObject()
+            .put("audioName", safeAudioName)
+            .put("segments", JSONArray().apply {
+                segments.forEach { segment ->
+                    put(JSONObject().put("startMs", segment.startMs).put("endMs", segment.endMs)
+                        .put("text", segment.text).put("speakerId", segment.speakerId))
+                }
+            })
+        writeText(context, sessionFolder, "Transcript.json", "application/json", transcriptJson.toString())
+        writeText(context, sessionFolder, "Transcript.txt", "text/plain",
+            segments.joinToString(" ") { it.text.trim() })
+    }
+    return "Đã lưu vào Music/mnote/$stamp/"
+}
+
+private fun findOrCreateFile(
+    folder: DocumentFile,
+    name: String,
+    mimeType: String
+): DocumentFile = folder.findFile(name)?.takeIf { it.isFile }
+    ?: folder.createFile(mimeType, name)
+    ?: error("Không tạo được tệp $name trong thư mục phiên.")
+
+private fun writeText(
+    context: Context,
+    folder: DocumentFile,
+    name: String,
+    mimeType: String,
+    value: String
+) {
+    val file = findOrCreateFile(folder, name, mimeType)
+    writeDocument(context, file) { output -> output.write(value.toByteArray(Charsets.UTF_8)) }
+}
+
+private inline fun writeDocument(
+    context: Context,
+    file: DocumentFile,
+    write: (java.io.OutputStream) -> Unit
+) {
+    context.contentResolver.openOutputStream(file.uri, "wt")?.use(write)
+        ?: error("Không mở được tệp để ghi: ${file.name}")
+}

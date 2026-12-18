@@ -1,0 +1,1295 @@
+package com.donglq.meetingnote
+
+import android.content.Intent
+import android.media.MediaRecorder
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Bundle
+import android.os.SystemClock
+import android.provider.OpenableColumns
+import androidx.activity.ComponentActivity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkOut
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Divider
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.withStyle
+import com.donglq.meetingnote.asr.GipformerAsrEngine
+import com.donglq.meetingnote.security.LocalVaultStore
+import com.donglq.meetingnote.core.asr.TranscriptSegment
+import java.io.File
+import java.io.FileInputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+class MainActivity : ComponentActivity() {
+    private var activeRecording: File? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    MeetingNoteHome(
+                        describeAudio = ::describeAudio,
+                        startRecording = ::startRecording,
+                        stopRecording = ::stopRecording,
+                        activeRecordingSelection = ::activeRecordingSelection,
+                        pauseRecording = ::pauseRecording,
+                        resumeRecording = ::resumeRecording
+                    )
+                }
+            }
+        }
+    }
+
+    private fun describeAudio(uri: Uri): AudioSelection {
+        val selection = contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null, null, null
+        )?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+            val name = if (nameIndex >= 0) cursor.getString(nameIndex) else null
+            val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex) else null
+            AudioSelection(uri, name ?: "Tệp âm thanh", size)
+        }
+        return selection ?: AudioSelection(uri, "Tệp âm thanh", null)
+    }
+
+    private fun startRecording(): String? {
+        return try {
+            val directory = File(filesDir, "recordings").apply { mkdirs() }
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val output = File(directory, "MeetingNote_" + stamp + ".m4a")
+            startForegroundService(Intent(this, RecordingService::class.java).setAction(RecordingService.ACTION_START))
+            RecordingService.startRecorder(output)
+            activeRecording = output
+            null
+        } catch (error: Exception) {
+            RecordingService.stopRecorder()
+            activeRecording = null
+            error.message ?: "Không thể bắt đầu ghi âm. Hãy kiểm tra quyền micro."
+        }
+    }
+
+    private fun pauseRecording(): Boolean = RecordingService.pauseRecorder()
+
+    private fun resumeRecording(): Boolean = RecordingService.resumeRecorder()
+
+    private fun activeRecordingSelection(): AudioSelection? {
+        val output = activeRecording ?: RecordingService.currentRecordingFile() ?: return null
+        activeRecording = output
+        return AudioSelection(Uri.fromFile(output), output.name, output.length())
+    }
+
+    private fun stopRecording(): AudioSelection? {
+        val output = activeRecording
+        val stopped = RecordingService.stopRecorder()
+        activeRecording = null
+        stopService(Intent(this, RecordingService::class.java))
+        val file = stopped ?: output
+        return file?.takeIf { it.exists() && it.length() > 0L }?.let {
+            AudioSelection(Uri.fromFile(it), it.name, it.length())
+        }
+    }
+
+    override fun onDestroy() {
+        // Recording belongs to the foreground service, not the Activity lifecycle.
+        super.onDestroy()
+    }
+}
+
+private data class AudioSelection(val uri: Uri, val name: String, val sizeBytes: Long?)
+
+@Composable
+private fun MeetingNoteHome(
+    describeAudio: (Uri) -> AudioSelection,
+    startRecording: () -> String?,
+    stopRecording: () -> AudioSelection?,
+    activeRecordingSelection: () -> AudioSelection?,
+    pauseRecording: () -> Boolean,
+    resumeRecording: () -> Boolean
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val asrEngine = remember(context) { GipformerAsrEngine(context.applicationContext) }
+
+    var selectedAudio by remember { mutableStateOf<AudioSelection?>(null) }
+    var isRecording by remember { mutableStateOf(false) }
+    var isRecordingPaused by remember { mutableStateOf(false) }
+    var showRecordReminder by remember { mutableStateOf(true) }
+    var recordingError by remember { mutableStateOf<String?>(null) }
+    var isRecognizing by remember { mutableStateOf(false) }
+    var asrProgress by remember { mutableStateOf(0f) }
+    var transcriptText by remember { mutableStateOf("") }
+    var transcriptFieldValue by remember { mutableStateOf(TextFieldValue("")) }
+    var selectedTranscriptText by remember { mutableStateOf("") }
+    var reviewNoteDraft by remember { mutableStateOf("") }
+    var reviewNoteType by remember { mutableStateOf("Ý kiến cá nhân") }
+    var personalReviewNotes by remember { mutableStateOf<List<PersonalReviewNote>>(emptyList()) }
+    var transcriptHighlights by remember { mutableStateOf<List<TranscriptHighlight>>(emptyList()) }
+    var hiddenTranscriptRanges by remember { mutableStateOf<List<TranscriptHiddenRange>>(emptyList()) }
+    var showHiddenTranscript by remember { mutableStateOf(false) }
+    var showReviewDialog by remember { mutableStateOf(false) }
+    var showSavedNotesDialog by remember { mutableStateOf(false) }
+    var showSavedMeetingsDialog by remember { mutableStateOf(false) }
+    var savedMeetingSessions by remember { mutableStateOf<List<SavedMeetingSession>>(emptyList()) }
+    var showSourcePreviewDialog by remember { mutableStateOf(false) }
+    var sourcePreviewText by remember { mutableStateOf("") }
+    var transcriptSegments by remember { mutableStateOf<List<TranscriptSegment>>(emptyList()) }
+    var transcriptStatus by remember { mutableStateOf<String?>(null) }
+    var transcriptError by remember { mutableStateOf<String?>(null) }
+    var meetingTitle by remember { mutableStateOf("") }
+    var meetingNotes by remember { mutableStateOf("") }
+    var mainContentFieldValue by remember { mutableStateOf(TextFieldValue("")) }
+    var selectedMainText by remember { mutableStateOf("") }
+    var mainContentExpanded by remember { mutableStateOf(false) }
+    var transcriptExpanded by remember { mutableStateOf(false) }
+    var editingReviewNoteIndex by remember { mutableStateOf<Int?>(null) }
+    var meetingKeywords by remember { mutableStateOf("") }
+    var timedNotes by remember { mutableStateOf<List<TimedMeetingNote>>(emptyList()) }
+    var quickNoteText by remember { mutableStateOf("") }
+    var recordingStartedAtElapsed by remember { mutableStateOf<Long?>(null) }
+    var segmentAnnotations by remember { mutableStateOf<Map<String, SegmentAnnotation>>(emptyMap()) }
+    var workspaceLoadedFor by remember { mutableStateOf<String?>(null) }
+    var exportTextPending by remember { mutableStateOf<String?>(null) }
+    var pendingAudioExcerptRanges by remember { mutableStateOf<List<AudioExcerptRange>>(emptyList()) }
+    var audioExcerptStatus by remember { mutableStateOf<String?>(null) }
+    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var isPreparingAudio by remember { mutableStateOf(false) }
+    var playbackPosition by remember { mutableStateOf(0) }
+    var playbackDuration by remember { mutableStateOf(0) }
+    var playbackError by remember { mutableStateOf<String?>(null) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
+    var showVaultDialog by remember { mutableStateOf(false) }
+    var publicStorageStatus by remember { mutableStateOf<String?>(null) }
+    var publicStorageTree by remember { mutableStateOf(context.getSharedPreferences("meetingnote_storage", android.content.Context.MODE_PRIVATE).getString("music_tree_uri", null)?.let(Uri::parse)) }
+    var personalNotePreview by remember { mutableStateOf<PersonalReviewNote?>(null) }
+    var transcriptTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+
+    val musicFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }.onSuccess {
+                publicStorageTree = uri
+                context.getSharedPreferences("meetingnote_storage", android.content.Context.MODE_PRIVATE)
+                    .edit().putString("music_tree_uri", uri.toString()).apply()
+                publicStorageStatus = "Đã cấp quyền thư mục lưu. MeetingNote sẽ tự tạo mnote bên trong."
+            }.onFailure { error ->
+                publicStorageStatus = "Không giữ được quyền thư mục: ${error.localizedMessage ?: "hãy chọn lại Music"}"
+            }
+        } else {
+            publicStorageStatus = "Chưa chọn thư mục Music. Bạn có thể chọn lại trong cài đặt lưu trữ."
+        }
+    }
+
+
+    DisposableEffect(selectedAudio?.uri) {
+        onDispose {
+            runCatching { mediaPlayer?.stop() }
+            runCatching { mediaPlayer?.release() }
+            mediaPlayer = null
+        }
+    }
+    LaunchedEffect(mediaPlayer, isPlaying) {
+        while (isPlaying && mediaPlayer != null) {
+            playbackPosition = runCatching { mediaPlayer?.currentPosition ?: 0 }.getOrDefault(0)
+            delay(250)
+        }
+    }
+
+    LaunchedEffect(meetingNotes) {
+        if (mainContentFieldValue.text != meetingNotes) {
+            mainContentFieldValue = TextFieldValue(meetingNotes, selection = TextRange(meetingNotes.length))
+            selectedMainText = ""
+        }
+    }
+
+    LaunchedEffect(transcriptText, transcriptHighlights, hiddenTranscriptRanges, showHiddenTranscript) {
+        val transcriptChanged = transcriptFieldValue.text != transcriptText
+        val oldSelection = transcriptFieldValue.selection
+        val safeSelection = if (transcriptChanged) {
+            TextRange(transcriptText.length)
+        } else {
+            TextRange(
+                oldSelection.start.coerceIn(0, transcriptText.length),
+                oldSelection.end.coerceIn(0, transcriptText.length)
+            )
+        }
+        transcriptFieldValue = TextFieldValue(
+            buildTranscriptAnnotatedString(transcriptText, transcriptHighlights, if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges),
+            selection = safeSelection
+        )
+        if (transcriptChanged) selectedTranscriptText = ""
+    }
+
+    LaunchedEffect(isRecording) {
+        if (isRecording) showRecordReminder = false
+    }
+
+    LaunchedEffect(Unit) {
+        if (publicStorageTree == null) {
+            publicStorageStatus = "Chọn thư mục Music để MeetingNote lưu audio và ghi chú."
+            musicFolderPicker.launch(null)
+        }
+        val activeFile = RecordingService.currentRecordingFile()
+        val recentFile = activeFile ?: File(context.filesDir, "recordings").listFiles()
+            ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
+            ?.maxByOrNull { it.lastModified() }
+        if (recentFile != null && selectedAudio == null) {
+            val restored = AudioSelection(Uri.fromFile(recentFile), recentFile.name, recentFile.length())
+            selectedAudio = restored
+            isRecording = RecordingService.isRecordingActive()
+            isRecordingPaused = RecordingService.isRecordingPaused()
+            if (activeFile != null) recordingStartedAtElapsed = SystemClock.elapsedRealtime()
+        }
+    }
+
+    LaunchedEffect(selectedAudio?.uri) {
+        val audio = selectedAudio ?: return@LaunchedEffect
+        val audioKey = audio.uri.toString()
+
+        // Clear the previous meeting immediately. Never leave its transcript or
+        // important content visible while a different session is being loaded.
+        workspaceLoadedFor = null
+        transcriptText = ""
+        transcriptFieldValue = TextFieldValue("")
+        transcriptSegments = emptyList()
+        transcriptHighlights = emptyList()
+        hiddenTranscriptRanges = emptyList()
+        showHiddenTranscript = false
+        transcriptStatus = "Đang mở phiên họp…"
+        transcriptError = null
+        meetingTitle = ""
+        meetingNotes = ""
+        meetingKeywords = ""
+        timedNotes = emptyList()
+        segmentAnnotations = emptyMap()
+        personalReviewNotes = emptyList()
+        selectedTranscriptText = ""
+        selectedMainText = ""
+
+        val loaded = withContext(Dispatchers.IO) {
+            loadMeetingWorkspace(context, audioKey) to loadTranscriptDraft(context, audio)
+        }
+        if (selectedAudio?.uri == audio.uri) {
+            val workspace = loaded.first
+            val draft = loaded.second
+            meetingTitle = workspace.title
+            meetingNotes = workspace.notes
+            meetingKeywords = workspace.keywords
+            timedNotes = workspace.timedNotes
+            segmentAnnotations = workspace.segmentAnnotations
+            personalReviewNotes = workspace.personalReviewNotes
+            transcriptHighlights = workspace.transcriptHighlights
+            hiddenTranscriptRanges = workspace.hiddenTranscriptRanges
+            transcriptSegments = draft.orEmpty()
+            transcriptText = formatTranscriptSegments(transcriptSegments)
+            transcriptStatus = when {
+                !draft.isNullOrEmpty() -> "Đã mở phụ đề đã lưu trên thiết bị."
+                audio.uri.scheme == "file" && audio.uri.path?.let { File(it).exists() } == true ->
+                    "Phiên này chưa có phụ đề. Nhấn nút ASR trên thanh công cụ để nhận dạng."
+                else -> "Chưa có phụ đề đã lưu cho phiên này."
+            }
+            workspaceLoadedFor = audioKey
+        }
+    }
+
+    LaunchedEffect(selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges, workspaceLoadedFor, transcriptSegments, isRecording, isRecordingPaused, publicStorageTree) {
+        val audio = selectedAudio ?: return@LaunchedEffect
+        if (workspaceLoadedFor != audio.uri.toString()) return@LaunchedEffect
+        delay(500)
+        try {
+            val storageResult = withContext(Dispatchers.IO) {
+                val workspace = MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges)
+                saveMeetingWorkspace(context, audio.uri.toString(), workspace)
+                if (!isRecording && !isRecordingPaused) publicStorageTree?.let { syncPublicSessionFiles(context, it, audio.uri, audio.name, workspace, transcriptSegments) } else null
+            }
+            if (storageResult != null) publicStorageStatus = storageResult
+        } catch (error: Exception) {
+            publicStorageStatus = "Không lưu được vào Music/mnote: ${error.localizedMessage ?: error.javaClass.simpleName}"
+        }
+    }
+
+    LaunchedEffect(selectedAudio?.uri, transcriptSegments) {
+        val audio = selectedAudio
+        val segments = transcriptSegments
+        if (audio != null && segments.isNotEmpty()) {
+            delay(700)
+            runCatching {
+                withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, segments) }
+            }
+        }
+    }
+
+    val transcriptExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val content = exportTextPending
+        exportTextPending = null
+        if (uri != null && content != null) {
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri, "w")?.use { output ->
+                            output.write(content.toByteArray(Charsets.UTF_8))
+                            output.flush()
+                        } ?: error("Android không mở được vị trí lưu tệp.")
+                    }
+                    transcriptStatus = "Đã xuất transcript TXT thành công. Bạn có thể tìm tệp trong Download hoặc thư mục vừa chọn."
+                    transcriptError = null
+                } catch (error: Exception) {
+                    transcriptError = error.localizedMessage ?: "Không xuất được transcript TXT. Hãy thử chọn thư mục khác."
+                }
+            }
+        }
+    }
+
+    val audioExcerptExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/mp4")) { uri ->
+        val audio = selectedAudio
+        val ranges = pendingAudioExcerptRanges
+        if (uri != null && audio != null && ranges.isNotEmpty()) {
+            scope.launch {
+                audioExcerptStatus = "Đang ghép các đoạn âm thanh trên thiết bị…"
+                try {
+                    withContext(Dispatchers.IO) { createAudioExcerpt(context, audio.uri, uri, ranges) }
+                    audioExcerptStatus = "Đã tạo bản nghe rút gọn từ ${ranges.size} đoạn. File gốc không thay đổi."
+                } catch (error: Exception) {
+                    audioExcerptStatus = error.localizedMessage ?: "Không tạo được bản nghe rút gọn."
+                }
+            }
+        }
+        pendingAudioExcerptRanges = emptyList()
+    }
+
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            runCatching { mediaPlayer?.release() }
+            mediaPlayer = null
+            isPlaying = false
+            isPreparingAudio = false
+            playbackPosition = 0
+            playbackDuration = 0
+            playbackError = null
+            val selection = describeAudio(uri)
+            selectedAudio = selection
+            recordingError = null
+            transcriptError = null
+            transcriptStatus = null
+            transcriptText = ""
+            transcriptSegments = emptyList()
+        }
+    }
+    val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            recordingError = startRecording()
+            isRecording = recordingError == null
+            isRecordingPaused = false
+            if (isRecording) {
+                selectedAudio = activeRecordingSelection()
+                recordingStartedAtElapsed = SystemClock.elapsedRealtime()
+                quickNoteText = ""
+            }
+        } else {
+            recordingError = "Bạn chưa cấp quyền micro. Có thể bật quyền này trong Cài đặt ứng dụng."
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            IconButton(onClick = {
+                scope.launch {
+                    val currentAudio = selectedAudio
+                    if (currentAudio != null && workspaceLoadedFor == currentAudio.uri.toString()) {
+                        withContext(Dispatchers.IO) {
+                            saveMeetingWorkspace(context, currentAudio.uri.toString(),
+                                MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges))
+                            if (transcriptSegments.isNotEmpty()) saveTranscriptDraft(context, currentAudio, transcriptSegments)
+                        }
+                    }
+                    savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
+                    showSavedMeetingsDialog = true
+                }
+            }) {
+                Icon(Icons.Default.GraphicEq, contentDescription = "Mở danh sách phiên họp", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(23.dp))
+            }
+            Text("MeetingNote", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+            if (isRecording) Text("● REC", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            IconButton(onClick = { showVaultDialog = true }) { Icon(Icons.Default.Lock, contentDescription = "Thiết lập kho mã hóa") }
+            IconButton(onClick = { showPrivacyDialog = true }) { Icon(Icons.Default.CloudOff, contentDescription = "Quyền riêng tư") }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            if (isRecording || isRecordingPaused) {
+                IconButton(onClick = {
+                    if (isRecording) {
+                        isRecordingPaused = pauseRecording()
+                        isRecording = !isRecordingPaused
+                        if (!isRecordingPaused) recordingError = "Không thể tạm dừng ghi âm."
+                    } else {
+                        isRecording = resumeRecording()
+                        if (isRecording) isRecordingPaused = false else recordingError = "Không thể tiếp tục cuộc họp."
+                    }
+                }, enabled = !isRecognizing) {
+                    Icon(if (isRecording) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (isRecording) "Tạm dừng ghi âm" else "Tiếp tục ghi âm")
+                }
+                IconButton(onClick = {
+                    selectedAudio = stopRecording()
+                    isRecording = false; isRecordingPaused = false; recordingStartedAtElapsed = null
+                    if (selectedAudio == null) recordingError = "Bản ghi không thể hoàn tất."
+                }, enabled = !isRecognizing) { Icon(Icons.Default.Stop, contentDescription = "Kết thúc phiên ghi âm") }
+            } else {
+                IconButton(onClick = { microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO) }, enabled = !isRecognizing) {
+                    Icon(Icons.Default.Mic, contentDescription = "Bắt đầu ghi âm")
+                }
+            }
+            IconButton(onClick = { audioPicker.launch(arrayOf("audio/*")) }, enabled = !isRecording && !isRecordingPaused && !isRecognizing) {
+                Icon(Icons.Default.AudioFile, contentDescription = "Chọn tệp âm thanh")
+            }
+            IconButton(onClick = {
+                val audio = selectedAudio ?: return@IconButton
+                playbackError = null
+                try {
+                    val current = mediaPlayer
+                    if (current?.isPlaying == true) { current.pause(); isPlaying = false }
+                    else if (current != null) { current.start(); isPlaying = true }
+                    else {
+                        isPreparingAudio = true
+                        val player = MediaPlayer()
+                        player.setDataSource(context, audio.uri)
+                        player.setOnPreparedListener { prepared ->
+                            playbackDuration = prepared.duration.coerceAtLeast(0); playbackPosition = 0
+                            isPreparingAudio = false; prepared.start(); isPlaying = true
+                        }
+                        player.setOnCompletionListener { completed ->
+                            isPlaying = false; playbackPosition = completed.duration.coerceAtLeast(0); completed.seekTo(0)
+                        }
+                        player.setOnErrorListener { _, _, _ -> isPreparingAudio = false; isPlaying = false; playbackError = "Không phát được audio."; true }
+                        mediaPlayer = player; player.prepareAsync()
+                    }
+                } catch (error: Exception) { isPreparingAudio = false; playbackError = error.localizedMessage ?: "Không mở được audio." }
+            }, enabled = selectedAudio != null && !isRecording && !isRecordingPaused && !isPreparingAudio) {
+                Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = "Nghe lại")
+            }
+            IconButton(onClick = {
+                val audio = selectedAudio ?: return@IconButton
+                scope.launch {
+                    isRecognizing = true; asrProgress = 0f; transcriptError = null
+                    transcriptStatus = "Đang nhận dạng offline…"; transcriptText = ""; transcriptSegments = emptyList(); transcriptHighlights = emptyList()
+                    try {
+                        val input = withContext(Dispatchers.IO) {
+                            if (audio.uri.scheme == "file") FileInputStream(File(audio.uri.path ?: error("Không đọc được bản ghi.")))
+                            else context.contentResolver.openInputStream(audio.uri) ?: error("Không mở được tệp audio.")
+                        }
+                        val result = asrEngine.transcribe(input, "audio/*") { value ->
+                            scope.launch(Dispatchers.Main) { asrProgress = value.coerceIn(0f, 1f) }
+                        }
+                        transcriptSegments = result.segments; transcriptText = formatTranscriptSegments(result.segments)
+                        withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
+                        transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng." else "Hoàn tất · ${result.segments.size} đoạn"
+                    } catch (error: Exception) {
+                        transcriptError = error.localizedMessage ?: "Nhận dạng thất bại."; transcriptStatus = null
+                    } finally { isRecognizing = false }
+                }
+            }, enabled = selectedAudio != null && !isRecording && !isRecordingPaused && !isRecognizing) {
+                Text("ASR", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+            }
+            IconButton(onClick = {
+                val audio = selectedAudio ?: return@IconButton
+                val ranges = resolveAudioExcerptRanges(meetingNotes, transcriptText, transcriptHighlights, transcriptSegments)
+                if (ranges.isEmpty()) audioExcerptStatus = "Chưa xác định được timestamp cho nội dung chính. Hãy chạy ASR và highlight đoạn nguồn trước."
+                else {
+                    pendingAudioExcerptRanges = ranges; audioExcerptStatus = null
+                    audioExcerptExporter.launch("MeetingNote_NoI_Dung_Chinh.m4a")
+                }
+            }, enabled = selectedAudio != null && !isRecording && !isRecordingPaused && meetingNotes.isNotBlank() && !isRecognizing) {
+                Icon(Icons.Default.Save, contentDescription = "Tạo bản âm thanh nội dung chính")
+            }
+        }
+        if (isRecognizing) LinearProgressIndicator(progress = { asrProgress }, modifier = Modifier.fillMaxWidth())
+        recordingError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
+        transcriptError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
+        playbackError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
+        audioExcerptStatus?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall) }
+        publicStorageStatus?.let { status ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(status, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                TextButton(onClick = { musicFolderPicker.launch(publicStorageTree) }) { Text("Chọn lại") }
+                IconButton(onClick = { publicStorageStatus = null }, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Delete, contentDescription = "Ẩn thông báo", modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+
+        if (!mainContentExpanded) Card(modifier = Modifier.fillMaxWidth().weight(if (transcriptExpanded) 1f else 2f), shape = RoundedCornerShape(10.dp)) {
+            Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("NỘI DUNG GỐC", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+                    if (hiddenTranscriptRanges.isNotEmpty()) {
+                        IconButton(onClick = { showHiddenTranscript = !showHiddenTranscript }, modifier = Modifier.size(36.dp)) {
+                            Icon(if (showHiddenTranscript) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (showHiddenTranscript) "Ẩn lại các đoạn đã ẩn" else "Hiện các đoạn đã ẩn", modifier = Modifier.size(22.dp))
+                        }
+                    }
+                    IconButton(onClick = { transcriptExpanded = !transcriptExpanded }) {
+                        Icon(if (transcriptExpanded) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                            contentDescription = if (transcriptExpanded) "Thu nhỏ nội dung gốc" else "Phóng lớn nội dung gốc")
+                    }
+                }
+                if (transcriptText.isBlank()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("Ghi âm hoặc chọn file, sau đó nhấn ASR", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
+                } else {
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        BasicTextField(
+                            value = transcriptFieldValue,
+                            onValueChange = { value ->
+                                transcriptFieldValue = value
+                                val selection = value.selection
+                                selectedTranscriptText = if (!selection.collapsed) value.text.substring(selection.min, selection.max) else ""
+                            },
+                            readOnly = true,
+                            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp)).padding(start = 28.dp, top = 6.dp, end = 6.dp, bottom = 6.dp),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                            onTextLayout = { transcriptTextLayout = it }
+                        )
+                        val layout = transcriptTextLayout
+                        if (layout != null) {
+                            personalReviewNotes.forEach { note ->
+                                val noteStart = transcriptText.indexOf(note.quote).takeIf { it >= 0 }
+                                if (noteStart != null) {
+                                    val line = layout.getLineForOffset(noteStart.coerceIn(0, transcriptText.length))
+                                    val markerTop = with(LocalDensity.current) { layout.getLineTop(line).toDp() } + 6.dp
+                                    IconButton(
+                                        onClick = { personalNotePreview = note },
+                                        modifier = Modifier.align(Alignment.TopStart).offset(y = markerTop).size(24.dp)
+                                    ) {
+                                        Icon(Icons.Default.WarningAmber, contentDescription = "Mở ghi chú: ${note.quote.take(35)}",
+                                            tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(19.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                }
+            }
+        }
+
+        if (!transcriptExpanded) Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
+            Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("NỘI DUNG QUAN TRỌNG", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { showSavedNotesDialog = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+                        Text("Note ${personalReviewNotes.size}", style = MaterialTheme.typography.labelSmall)
+                    }
+                    IconButton(onClick = { mainContentExpanded = !mainContentExpanded }) {
+                        Icon(if (mainContentExpanded) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                            contentDescription = if (mainContentExpanded) "Thu nhỏ nội dung" else "Phóng lớn nội dung")
+                    }
+                }
+                if (meetingNotes.isBlank()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("Chọn đoạn trong nội dung gốc rồi bấm màu để đưa xuống đây.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        meetingNotes.split("\n").filter { it.isNotBlank() }.forEachIndexed { index, item ->
+                            Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().clickable {
+                                val matchingHighlights = transcriptHighlights.filter { highlight ->
+                                    highlight.start >= 0 && highlight.end <= transcriptText.length &&
+                                        transcriptText.substring(highlight.start, highlight.end).trim() == item
+                                }
+                                val occurrence = meetingNotes.split("\n").filter { it.isNotBlank() }
+                                    .take(index + 1).count { it == item } - 1
+                                val sourceRange = matchingHighlights.getOrNull(occurrence.coerceAtLeast(0))
+                                if (sourceRange != null) {
+                                    sourcePreviewText = transcriptText.substring(sourceRange.start, sourceRange.end).trim()
+                                    transcriptFieldValue = TextFieldValue(
+                                        buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
+                                        selection = TextRange(sourceRange.start, sourceRange.end)
+                                    )
+                                } else {
+                                    sourcePreviewText = item
+                                }
+                                mainContentExpanded = false
+                                transcriptExpanded = false
+                                showSourcePreviewDialog = true
+                            }) {
+                                Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 3.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    var itemSelection by remember(index, item) { mutableStateOf(TextFieldValue(item)) }
+                                    BasicTextField(
+                                        value = itemSelection,
+                                        onValueChange = { value ->
+                                            itemSelection = value
+                                            val range = value.selection
+                                            selectedMainText = if (!range.collapsed) value.text.substring(range.min, range.max).trim() else ""
+                                        },
+                                        readOnly = true,
+                                        modifier = Modifier.weight(1f).padding(vertical = 5.dp),
+                                        textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
+                                        cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary)
+                                    )
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                                        IconButton(
+                                            onClick = {
+                                                val word = selectedMainText.trim()
+                                                val tag = "#" + word.replace(Regex("\\s+"), "_").replace(Regex("[^\\p{L}\\p{N}_]"), "")
+                                                val existing = meetingKeywords.split(Regex("\\s+")).filter { it.isNotBlank() }
+                                                if (tag.length > 1 && existing.none { it.equals(tag, ignoreCase = true) }) meetingKeywords = (existing + tag).joinToString(" ")
+                                                selectedMainText = ""
+                                                itemSelection = itemSelection.copy(selection = TextRange.Zero)
+                                            },
+                                            enabled = selectedMainText.isNotBlank(),
+                                            modifier = Modifier.size(40.dp)
+                                        ) { Icon(Icons.Default.Tag, contentDescription = "Thêm từ đang chọn vào hashtag", modifier = Modifier.size(22.dp)) }
+                                        IconButton(onClick = {
+                                            meetingNotes = meetingNotes.split("\n").filterIndexed { i, _ -> i != index }.joinToString("\n")
+                                            selectedMainText = ""
+                                        }, modifier = Modifier.size(40.dp)) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Xóa ý", modifier = Modifier.size(22.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!mainContentExpanded && !transcriptExpanded) Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
+            Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("KEYWORDS / HASHTAGS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                val importantItems = meetingNotes.split("\n").filter { it.isNotBlank() }
+                val hashtagItems = meetingKeywords.split(Regex("\\s+")).filter { it.isNotBlank() }
+                if (hashtagItems.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        hashtagItems.forEach { tag ->
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    val keyword = tag.removePrefix("#").replace("_", " ")
+                                    val sourceIndex = importantItems.indexOfFirst { item ->
+                                        val generated = "#" + item.trim().replace(Regex("\\s+"), "_")
+                                            .replace(Regex("[^\\p{L}\\p{N}_#]"), "")
+                                        generated.equals(tag, ignoreCase = true) || item.contains(keyword, ignoreCase = true)
+                                    }
+                                    if (sourceIndex >= 0) {
+                                        val item = importantItems[sourceIndex]
+                                        val matchingHighlights = transcriptHighlights.filter { highlight ->
+                                            highlight.start >= 0 && highlight.end <= transcriptText.length &&
+                                                transcriptText.substring(highlight.start, highlight.end).trim() == item
+                                        }
+                                        val occurrence = importantItems.take(sourceIndex + 1).count { it == item } - 1
+                                        val sourceRange = matchingHighlights.getOrNull(occurrence.coerceAtLeast(0))
+                                        if (sourceRange != null) {
+                                            sourcePreviewText = transcriptText.substring(sourceRange.start, sourceRange.end).trim()
+                                            transcriptFieldValue = TextFieldValue(
+                                                buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
+                                                selection = TextRange(sourceRange.start, sourceRange.end)
+                                            )
+                                        } else {
+                                            sourcePreviewText = item
+                                        }
+                                        mainContentExpanded = false
+                                        transcriptExpanded = false
+                                        showSourcePreviewDialog = true
+                                    }
+                                },
+                                label = { Text(tag, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = meetingKeywords, onValueChange = { meetingKeywords = it },
+                    modifier = Modifier.fillMaxWidth().weight(1f), placeholder = { Text("Chọn từ khóa từ nội dung chính, ví dụ #TienDo #ChiPhi…") },
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    maxLines = 4
+                )
+            }
+        }
+    }
+
+    AnimatedVisibility(
+        visible = showRecordReminder && !isRecording && !isRecordingPaused,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
+        enter = fadeIn() + scaleIn(initialScale = 0.72f),
+        exit = shrinkOut() + fadeOut()
+    ) {
+        Surface(
+            modifier = Modifier.size(112.dp).clickable {
+                if (!isRecognizing) microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO)
+            },
+            shape = CircleShape,
+            color = Color(0xFFE53935),
+            contentColor = Color.White,
+            shadowElevation = 12.dp,
+            tonalElevation = 4.dp
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(Icons.Default.Mic, contentDescription = "Bắt đầu ghi âm", modifier = Modifier.size(38.dp))
+                Text("GHI ÂM", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    if (selectedTranscriptText.isNotBlank()) {
+        Surface(
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 10.dp,
+            tonalElevation = 5.dp
+        ) {
+            Column(
+                Modifier.padding(horizontal = 4.dp, vertical = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
+                    val color = Color(android.graphics.Color.parseColor(hex))
+                    IconButton(onClick = {
+                        val range = transcriptFieldValue.selection
+                        if (!range.collapsed) {
+                            val quote = transcriptText.substring(range.min, range.max).trim()
+                            if (quote.isNotBlank()) {
+                                transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex)
+                                meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
+                                transcriptFieldValue = TextFieldValue(
+                                    buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
+                                        if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges),
+                                    selection = TextRange(range.start)
+                                )
+                            }
+                            selectedTranscriptText = ""
+                        }
+                    }, modifier = Modifier.size(40.dp)) {
+                        Box(Modifier.size(23.dp).background(color, CircleShape))
+                    }
+                }
+                IconButton(onClick = {
+                    val range = transcriptFieldValue.selection
+                    if (!range.collapsed) {
+                        val start = range.min.coerceIn(0, transcriptText.length)
+                        val end = range.max.coerceIn(start, transcriptText.length)
+                        if (end > start) hiddenTranscriptRanges = if (showHiddenTranscript)
+                            hiddenTranscriptRanges.filterNot { it.start < end && it.end > start }
+                        else (hiddenTranscriptRanges + TranscriptHiddenRange(start, end)).distinctBy { it.start to it.end }
+                        selectedTranscriptText = ""
+                        transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
+                            if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges), selection = TextRange(start))
+                    }
+                }, modifier = Modifier.size(40.dp)) {
+                    Icon(if (showHiddenTranscript) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                        contentDescription = if (showHiddenTranscript) "Bỏ ẩn đoạn đã chọn" else "Ẩn đoạn đã chọn",
+                        modifier = Modifier.size(22.dp))
+                }
+                IconButton(onClick = { editingReviewNoteIndex = null; reviewNoteDraft = ""; showReviewDialog = true },
+                    modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Default.Edit, contentDescription = "Ghi chú cho đoạn chọn", modifier = Modifier.size(22.dp))
+                }
+            }        }
+    }
+    }
+
+    if (showSourcePreviewDialog) {
+        AlertDialog(
+            onDismissRequest = { showSourcePreviewDialog = false },
+            title = { Text("Đoạn gốc đã highlight") },
+            text = { Text(sourcePreviewText, style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = {
+                TextButton(onClick = { showSourcePreviewDialog = false }) { Text("Đóng") }
+            }
+        )
+    }
+
+    personalNotePreview?.let { note ->
+        AlertDialog(onDismissRequest = { personalNotePreview = null },
+            title = { Text("Ghi chú tại nội dung gốc") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Đoạn được đánh dấu", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                Text(note.quote, style = MaterialTheme.typography.bodyMedium)
+                Text("Ghi chú", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                Text(note.note, style = MaterialTheme.typography.bodyMedium)
+            } },
+            confirmButton = { TextButton(onClick = { personalNotePreview = null }) { Text("Đóng") } })
+    }
+
+    if (showSavedMeetingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSavedMeetingsDialog = false },
+            title = { Text("Các phiên họp đã lưu (${savedMeetingSessions.size})") },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (savedMeetingSessions.isEmpty()) {
+                        Text("Chưa có phiên nào được lưu. Sau khi chọn hoặc ghi âm và xử lý nội dung, phiên sẽ xuất hiện tại đây.")
+                    }
+                    savedMeetingSessions.forEach { session ->
+                        Column(Modifier.fillMaxWidth().clickable {
+                            val audio = AudioSelection(Uri.parse(session.audioUri), session.audioName, null)
+                            selectedAudio = audio
+                            showSavedMeetingsDialog = false
+                        }.padding(vertical = 5.dp)) {
+                            Text(session.title.ifBlank { session.audioName }, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "${if (session.hasTranscript) "Có phụ đề" else "Chưa ASR"} · ${session.noteCount} ý chính · " +
+                                    SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(session.updatedAt)),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Divider()
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSavedMeetingsDialog = false }) { Text("Đóng") } }
+        )
+    }
+
+    if (showVaultDialog) {
+        VaultSetupDialog(onDismiss = { showVaultDialog = false })
+    }
+
+    if (showPrivacyDialog) {
+        AlertDialog(
+            onDismissRequest = { showPrivacyDialog = false },
+            title = { Text("Riêng tư là mặc định") },
+            text = { Text("Toàn bộ bản ghi âm, bản chép lời và ghi chú được lưu trên điện thoại. Nhận dạng và xử lý âm thanh diễn ra ngay trên thiết bị. MeetingNote không tải nội dung cuộc họp lên cloud và không gửi nội dung tới máy chủ bên ngoài.") },
+            confirmButton = { TextButton(onClick = { showPrivacyDialog = false }) { Text("Đã hiểu") } }
+        )
+    }
+
+    if (showReviewDialog) {
+        AlertDialog(
+            onDismissRequest = { showReviewDialog = false },
+            title = { Text("Ghi chú cá nhân") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Đoạn được ghi chú:", style = MaterialTheme.typography.labelSmall)
+                    Text("“${selectedTranscriptText.take(220)}”", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(value = reviewNoteDraft, onValueChange = { reviewNoteDraft = it }, label = { Text("Gõ ghi chú tự do…") }, minLines = 3)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (selectedTranscriptText.isNotBlank() && reviewNoteDraft.isNotBlank()) {
+                        val updated = PersonalReviewNote(selectedTranscriptText.trim(), "Ghi chú", reviewNoteDraft.trim())
+                        val editIndex = editingReviewNoteIndex
+                        personalReviewNotes = if (editIndex != null && editIndex in personalReviewNotes.indices) {
+                            personalReviewNotes.toMutableList().also { it[editIndex] = updated }
+                        } else personalReviewNotes + updated
+                        editingReviewNoteIndex = null
+                        reviewNoteDraft = ""; selectedTranscriptText = ""
+                    }
+                    showReviewDialog = false
+                }) { Text("Lưu") }
+            },
+            dismissButton = { TextButton(onClick = { showReviewDialog = false }) { Text("Hủy") } }
+        )
+    }
+    if (showSavedNotesDialog) {
+        AlertDialog(
+            onDismissRequest = { showSavedNotesDialog = false },
+            title = { Text("Ghi chú cá nhân (${personalReviewNotes.size})") },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    personalReviewNotes.forEachIndexed { index, item ->
+                        Column {
+                            Text(item.type, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                            Text("“${item.quote}”", style = MaterialTheme.typography.bodySmall)
+                            Text(item.note, style = MaterialTheme.typography.bodyMedium)
+                            Row {
+                                TextButton(onClick = {
+                                    selectedTranscriptText = item.quote
+                                    reviewNoteDraft = item.note
+                                    editingReviewNoteIndex = index
+                                    showSavedNotesDialog = false
+                                    showReviewDialog = true
+                                }) { Text("Sửa") }
+                                TextButton(onClick = { personalReviewNotes = personalReviewNotes.filterIndexed { i, _ -> i != index } }) { Text("Xóa") }
+                            }
+                        }
+                        Divider()
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSavedNotesDialog = false }) { Text("Đóng") } }
+        )
+    }
+
+}
+
+
+@Composable
+private fun VaultSetupDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val store = remember(context) { LocalVaultStore(context.applicationContext) }
+    var recoveryKey by remember { mutableStateOf<String?>(null) }
+    var acknowledged by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var createdHere by remember { mutableStateOf(false) }
+    var alreadyConfigured by remember { mutableStateOf(store.hasVault()) }
+    val exportEnvelope = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val bytes = store.readRecoveryEnvelope()
+                try {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        ?: error("Không mở được tệp đích.")
+                } finally {
+                    bytes.fill(0)
+                }
+            }.onSuccess { statusMessage = "Đã xuất tệp khôi phục đã mã hóa. Tệp này không chứa Recovery Key." }
+                .onFailure { statusMessage = it.localizedMessage ?: "Không xuất được tệp khôi phục." }
+        }
+    }
+    val importEnvelope = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val recovery = recoveryKey?.trim().orEmpty()
+                require(recovery.isNotBlank()) { "Nhập Recovery Key trước khi chọn tệp." }
+                val envelope = context.contentResolver.openInputStream(uri)?.use { input ->
+                    val buffer = ByteArray(70)
+                    var total = 0
+                    while (total < buffer.size) {
+                        val count = input.read(buffer, total, buffer.size - total)
+                        if (count < 0) break
+                        total += count
+                    }
+                    require(total == 69 && input.read() == -1) {
+                        "Tệp recovery envelope không đúng kích thước."
+                    }
+                    buffer.copyOf(total)
+                } ?: error("Không đọc được tệp khôi phục.")
+                try {
+                    store.restoreWithRecoveryKey(envelope, recovery)
+                } finally {
+                    envelope.fill(0)
+                }
+            }.onSuccess {
+                alreadyConfigured = true
+                recoveryKey = null
+                statusMessage = "Khôi phục vault trên thiết bị này thành công."
+            }.onFailure { statusMessage = it.localizedMessage ?: "Không khôi phục được vault." }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (recoveryKey == null) onDismiss() },
+        title = { Text("Kho mã hóa MeetingNote") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Kho mã hóa bảo vệ khóa dữ liệu trên thiết bị. Recovery Key dùng để khôi phục vault trên điện thoại hoặc máy tính bảng khác.")
+                if (alreadyConfigured) {
+                    Text("Thiết bị này đã có vault cục bộ.")
+                    OutlinedButton(onClick = { exportEnvelope.launch("MeetingNote-recovery-envelope.mne") }) {
+                        Text("Xuất tệp khôi phục đã mã hóa")
+                    }
+                    Text("Chỉ tệp envelope được xuất; tệp không chứa Recovery Key. Hãy giữ Recovery Key riêng.")
+                } else if (createdHere) {
+                    Text("RECOVERY KEY — hãy lưu chính xác ở nơi an toàn. MeetingNote không thể xem lại khóa này sau khi đóng.")
+                    SelectionContainer {
+                        Text(recoveryKey.orEmpty(), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(onClick = { exportEnvelope.launch("MeetingNote-recovery-envelope.mne") }) {
+                        Text("Xuất tệp khôi phục đã mã hóa")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it })
+                        Text("Tôi đã lưu Recovery Key ở nơi an toàn.")
+                    }
+                    Text("Không lưu Recovery Key cùng thư mục OneDrive đồng bộ.")
+                } else {
+                    Text("Khôi phục trên thiết bị mới: nhập Recovery Key, sau đó chọn tệp recovery envelope đã xuất từ thiết bị cũ.")
+                    OutlinedTextField(
+                        value = recoveryKey.orEmpty(),
+                        onValueChange = { recoveryKey = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Recovery Key") },
+                        singleLine = true
+                    )
+                    OutlinedButton(
+                        onClick = { importEnvelope.launch(arrayOf("application/octet-stream", "*/*")) },
+                        enabled = !recoveryKey.isNullOrBlank()
+                    ) { Text("Chọn tệp và khôi phục vault") }
+                    if (recoveryKey == null) {
+                        Text("Hoặc tạo vault mới trên thiết bị này.")
+                        Button(onClick = {
+                            runCatching { store.createVault() }
+                                .onSuccess { recoveryKey = it.recoveryKey; createdHere = true; statusMessage = null }
+                                .onFailure { statusMessage = it.localizedMessage ?: "Không tạo được vault." }
+                        }) { Text("Tạo Recovery Key mới") }
+                    }
+                }
+                statusMessage?.let { Text(it, color = if (it.startsWith("Đã") || it.startsWith("Khôi phục")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            when {
+                alreadyConfigured -> TextButton(onClick = onDismiss) { Text("Đóng") }
+                recoveryKey == null -> TextButton(onClick = onDismiss) { Text("Để sau") }
+                else -> Button(onClick = onDismiss, enabled = acknowledged) { Text("Hoàn tất") }
+            }
+        },
+        dismissButton = {
+            if (recoveryKey != null && !alreadyConfigured && !createdHere) {
+                TextButton(onClick = { if (acknowledged) onDismiss() }) { Text("Đóng") }
+            }
+        }
+    )
+}
+
+private fun resolveAudioExcerptRanges(
+    notes: String,
+    transcript: String,
+    highlights: List<TranscriptHighlight>,
+    segments: List<TranscriptSegment>
+): List<AudioExcerptRange> {
+    if (notes.isBlank() || transcript.isBlank() || highlights.isEmpty() || segments.isEmpty()) return emptyList()
+    data class TimedText(val start: Int, val end: Int, val startMs: Long, val endMs: Long)
+    var cursor = 0
+    val timedSegments = segments.mapNotNull { segment ->
+        val value = segment.text.trim()
+        if (value.isEmpty()) return@mapNotNull null
+        val start = cursor
+        val end = start + value.length
+        cursor = end + 1
+        TimedText(start, end, segment.startMs, segment.endMs)
+    }
+    val selected = notes.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.flatMap { note ->
+        highlights.asSequence().filter { range ->
+            range.start >= 0 && range.end <= transcript.length && transcript.substring(range.start, range.end).trim() == note
+        }
+    }.mapNotNull { highlight ->
+        val touched = timedSegments.filter { it.end > highlight.start && it.start < highlight.end }
+        if (touched.isEmpty()) null else AudioExcerptRange(
+            (touched.first().startMs - 300L).coerceAtLeast(0L),
+            touched.last().endMs + 300L
+        )
+    }.sortedBy { it.startMs }.toList()
+    if (selected.isEmpty()) return emptyList()
+    val merged = mutableListOf<AudioExcerptRange>()
+    selected.forEach { item ->
+        val last = merged.lastOrNull()
+        if (last != null && item.startMs <= last.endMs + 150L) {
+            merged[merged.lastIndex] = AudioExcerptRange(last.startMs, maxOf(last.endMs, item.endMs))
+        } else merged += item
+    }
+    return merged
+}
+
+private fun buildTranscriptAnnotatedString(text: String, highlights: List<TranscriptHighlight>, hiddenRanges: List<TranscriptHiddenRange> = emptyList()): AnnotatedString = buildAnnotatedString {
+    append(text)
+    highlights.forEach { item ->
+        val start = item.start.coerceIn(0, text.length)
+        val end = item.end.coerceIn(start, text.length)
+        if (end > start) {
+            runCatching { addStyle(SpanStyle(background = Color(android.graphics.Color.parseColor(item.colorHex))), start, end) }
+        }
+    }
+    hiddenRanges.forEach { item ->
+        val start = item.start.coerceIn(0, text.length)
+        val end = item.end.coerceIn(start, text.length)
+        if (end > start) addStyle(SpanStyle(color = Color.Transparent, background = Color.Transparent), start, end)
+    }
+}
+
+private fun formatTranscriptSegments(segments: List<TranscriptSegment>): String =
+    segments.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+
+private fun transcriptDraftFile(context: android.content.Context, audio: AudioSelection): File {
+    val key = MessageDigest.getInstance("SHA-256")
+        .digest(audio.uri.toString().toByteArray(Charsets.UTF_8))
+        .take(12)
+        .joinToString("") { "%02x".format(it) }
+    return File(File(context.filesDir, "transcripts").apply { mkdirs() }, "draft_" + key + ".json")
+}
+
+private fun saveTranscriptDraft(context: android.content.Context, audio: AudioSelection, segments: List<TranscriptSegment>) {
+    val root = JSONObject()
+        .put("audioUri", audio.uri.toString())
+        .put("audioName", audio.name)
+        .put("segments", JSONArray().apply {
+            segments.forEach { segment ->
+                put(JSONObject()
+                    .put("startMs", segment.startMs)
+                    .put("endMs", segment.endMs)
+                    .put("text", segment.text)
+                    .put("speakerId", segment.speakerId))
+            }
+        })
+    transcriptDraftFile(context, audio).writeText(root.toString(), Charsets.UTF_8)
+}
+
+private fun loadTranscriptDraft(context: android.content.Context, audio: AudioSelection): List<TranscriptSegment>? {
+    val file = transcriptDraftFile(context, audio)
+    if (!file.isFile) return null
+    return try {
+        val root = JSONObject(file.readText(Charsets.UTF_8))
+        if (root.optString("audioUri") != audio.uri.toString()) return null
+        val items = root.optJSONArray("segments") ?: return null
+        buildList {
+            for (index in 0 until items.length()) {
+                val item = items.optJSONObject(index) ?: continue
+                add(TranscriptSegment(
+                    startMs = item.optLong("startMs"),
+                    endMs = item.optLong("endMs"),
+                    text = item.optString("text"),
+                    speakerId = item.optString("speakerId").takeIf { it.isNotBlank() }
+                ))
+            }
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun formatFileSize(bytes: Long): String {
+    val mb = bytes / (1024.0 * 1024.0)
+    return if (mb >= 1) "%.1f MB".format(mb) else "%.0f KB".format(bytes / 1024.0)
+}
+
+private fun formatTimestamp(milliseconds: Long): String {
+    val totalSeconds = milliseconds.coerceAtLeast(0L) / 1000L
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        "%02d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%02d:%02d".format(minutes, seconds)
+    }
+}
+
+private fun formatDuration(milliseconds: Long): String {
+    return if (milliseconds >= 60_000L) {
+        "%.1f phút".format(milliseconds / 60_000.0)
+    } else {
+        "%.1f giây".format(milliseconds / 1000.0)
+    }
+}
