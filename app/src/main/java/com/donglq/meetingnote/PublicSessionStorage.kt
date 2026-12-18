@@ -88,7 +88,9 @@ internal fun syncPublicSessionFiles(
         })
         .put("personalReviewNotes", JSONArray().apply {
             workspace.personalReviewNotes.forEach {
-                put(JSONObject().put("quote", it.quote).put("type", it.type).put("note", it.note))
+                put(JSONObject().put("quote", it.quote).put("type", it.type).put("note", it.note)
+                    .put("anchorStart", it.anchorStart).put("anchorEnd", it.anchorEnd)
+                    .put("anchorContext", it.anchorContext))
             }
         })
         .put("transcriptHighlights", JSONArray().apply {
