@@ -26,18 +26,22 @@ internal fun syncPublicSessionFiles(
     workspace: MeetingWorkspace,
     segments: List<TranscriptSegment>
 ) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || audioUri.scheme != "file") return
-    val source = audioUri.path?.let(::File)?.takeIf { it.isFile && it.length() > 0L } ?: return
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+    val sourceFile = if (audioUri.scheme == "file") audioUri.path?.let(::File)?.takeIf { it.isFile && it.length() > 0L } else null
+    if (audioUri.scheme == "file" && sourceFile == null) return
+    val sourceModified = sourceFile?.lastModified() ?: System.currentTimeMillis()
     val stamp = Regex("(\\d{8}_\\d{6})").find(audioName)?.groupValues?.get(1)
         ?.let { runCatching { SimpleDateFormat("yyMMdd_HHmmss", Locale.US).format(SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).parse(it)!!) }.getOrNull() }
-        ?: SimpleDateFormat("yyMMdd_HHmmss", Locale.US).format(Date(source.lastModified()))
+        ?: SimpleDateFormat("yyMMdd_HHmmss", Locale.US).format(Date(sourceModified))
     val relativePath = "Music/mnote/$stamp/"
 
     // Audio is copied once; later autosaves only refresh the small JSON companions.
     val audioTarget = findOrCreate(context, audioName, relativePath, "audio/mp4")
     if (audioTarget.second || runCatching { context.contentResolver.openFileDescriptor(audioTarget.first, "r")?.use { it.statSize } ?: 0L }.getOrDefault(0L) <= 0L) {
         writeMedia(context, audioTarget.first, audioTarget.second) { output ->
-            FileInputStream(source).use { it.copyTo(output) }
+            val input = sourceFile?.let(::FileInputStream) ?: context.contentResolver.openInputStream(audioUri)
+                ?: error("Không đọc được audio nguồn để sao lưu vào Music/mnote.")
+            input.use { it.copyTo(output) }
         }
     }
 
