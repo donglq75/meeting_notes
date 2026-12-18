@@ -344,14 +344,17 @@ private fun MeetingNoteHome(
         }
     }
 
-    LaunchedEffect(selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges, workspaceLoadedFor) {
+    LaunchedEffect(selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges, workspaceLoadedFor, transcriptSegments, isRecording, isRecordingPaused) {
         val audio = selectedAudio ?: return@LaunchedEffect
         if (workspaceLoadedFor != audio.uri.toString()) return@LaunchedEffect
         delay(500)
         runCatching {
             withContext(Dispatchers.IO) {
-                saveMeetingWorkspace(context, audio.uri.toString(),
-                    MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges))
+                val workspace = MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges)
+                saveMeetingWorkspace(context, audio.uri.toString(), workspace)
+                if (!isRecording && !isRecordingPaused) {
+                    syncPublicSessionFiles(context, audio.uri, audio.name, workspace, transcriptSegments)
+                }
             }
         }
     }
