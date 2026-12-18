@@ -96,6 +96,9 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.unit.dp
@@ -631,11 +634,12 @@ private fun MeetingNoteHome(
                 }
             }
             if (isRecording) Text("● REC", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-            IconButton(onClick = { showOneDriveDialog = true }) { Icon(Icons.Default.CloudUpload, contentDescription = "Kết nối OneDrive") }
-            IconButton(onClick = { showVaultDialog = true }) { Icon(Icons.Default.Lock, contentDescription = "Thiết lập kho mã hóa") }
-            IconButton(onClick = { showPrivacyDialog = true }) { Icon(Icons.Default.CloudOff, contentDescription = "Quyền riêng tư") }
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             if (isRecording || isRecordingPaused) {
                 IconButton(onClick = {
                     if (isRecording) {
@@ -721,6 +725,9 @@ private fun MeetingNoteHome(
             }, enabled = selectedAudio != null && !isRecording && !isRecordingPaused && meetingNotes.isNotBlank() && !isRecognizing) {
                 Icon(Icons.Default.Save, contentDescription = "Tạo bản âm thanh nội dung chính")
             }
+            IconButton(onClick = { showOneDriveDialog = true }) { Icon(Icons.Default.CloudUpload, contentDescription = "Kết nối OneDrive") }
+            IconButton(onClick = { showVaultDialog = true }) { Icon(Icons.Default.Lock, contentDescription = "Thiết lập kho mã hóa") }
+            IconButton(onClick = { showPrivacyDialog = true }) { Icon(Icons.Default.CloudOff, contentDescription = "Quyền riêng tư") }
         }
         if (isRecognizing) LinearProgressIndicator(progress = { asrProgress }, modifier = Modifier.fillMaxWidth())
         recordingError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
@@ -767,29 +774,14 @@ private fun MeetingNoteHome(
                                 selectedTranscriptText = if (!selection.collapsed) value.text.substring(selection.min, selection.max) else ""
                             },
                             readOnly = true,
-                            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp)).padding(start = 28.dp, top = 6.dp, end = 6.dp, bottom = 6.dp),
+                            visualTransformation = TranscriptNoteMarkerTransformation(personalReviewNotes),
+                            modifier = Modifier.fillMaxSize()
+                                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
+                                .padding(start = 8.dp, top = 6.dp, end = 6.dp, bottom = 6.dp),
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                             cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                             onTextLayout = { transcriptTextLayout = it }
                         )
-                        val layout = transcriptTextLayout
-                        if (layout != null) {
-                            personalReviewNotes.forEach { note ->
-                                val noteStart = transcriptText.indexOf(note.quote).takeIf { it >= 0 }
-                                if (noteStart != null) {
-                                    val bounds = layout.getBoundingBox(noteStart.coerceIn(0, transcriptText.length))
-                                    val markerLeft = with(LocalDensity.current) { (bounds.left.toDp() + 4.dp).coerceAtMost((maxWidth - 24.dp).coerceAtLeast(0.dp)) }
-                                    val markerTop = with(LocalDensity.current) { bounds.top.toDp() + 2.dp }
-                                    IconButton(
-                                        onClick = { personalNotePreview = note },
-                                        modifier = Modifier.offset(x = markerLeft, y = markerTop).size(24.dp)
-                                    ) {
-                                        Icon(Icons.Default.WarningAmber, contentDescription = "Mở ghi chú: ${note.quote.take(35)}",
-                                            tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(19.dp))
-                                    }
-                                }
-                            }
-                        }
                     }
 
                 }
@@ -1177,8 +1169,20 @@ private fun MeetingNoteHome(
             confirmButton = {
                 TextButton(onClick = {
                     if (selectedTranscriptText.isNotBlank() && reviewNoteDraft.isNotBlank()) {
-                        val updated = PersonalReviewNote(selectedTranscriptText.trim(), "Ghi chú", reviewNoteDraft.trim())
                         val editIndex = editingReviewNoteIndex
+                        val existing = editIndex?.takeIf { it in personalReviewNotes.indices }?.let { personalReviewNotes[it] }
+                        val selection = transcriptFieldValue.selection
+                        val start = existing?.anchorStart?.takeIf { it >= 0 }
+                            ?: selection.min.coerceIn(0, transcriptText.length)
+                        val end = existing?.anchorEnd?.takeIf { it > start }
+                            ?: selection.max.coerceIn(start, transcriptText.length)
+                        val contextStart = (start - 48).coerceAtLeast(0)
+                        val contextEnd = (end + 48).coerceAtMost(transcriptText.length)
+                        val anchorContext = transcriptText.substring(contextStart, contextEnd)
+                        val updated = PersonalReviewNote(
+                            selectedTranscriptText.trim(), "Ghi chú", reviewNoteDraft.trim(),
+                            start, end, anchorContext
+                        )
                         personalReviewNotes = if (editIndex != null && editIndex in personalReviewNotes.indices) {
                             personalReviewNotes.toMutableList().also { it[editIndex] = updated }
                         } else personalReviewNotes + updated
@@ -1408,6 +1412,61 @@ private fun buildTranscriptAnnotatedString(text: String, highlights: List<Transc
 private fun formatTranscriptSegments(segments: List<TranscriptSegment>): String =
     segments.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
 
+/**
+ * Adds note markers only to the rendered transcript. The underlying TextFieldValue,
+ * saved ASR segments, search text and exports remain free of marker glyphs.
+ */
+private class TranscriptNoteMarkerTransformation(
+    private val notes: List<PersonalReviewNote>
+) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val positions = resolvePersonalNoteAnchors(text.text, notes).map { it.second }.distinct().sorted()
+        if (positions.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
+        val marker = " ▲"
+        val transformed = buildAnnotatedString {
+            var cursor = 0
+            positions.forEach { position ->
+                val safe = position.coerceIn(cursor, text.length)
+                append(text.subSequence(cursor, safe))
+                withStyle(SpanStyle(color = Color(0xFFE0A52B), fontWeight = FontWeight.Bold)) { append(marker) }
+                cursor = safe
+            }
+            append(text.subSequence(cursor, text.length))
+        }
+        val mapping = object : OffsetMapping {
+            override fun originalToTransformed(offset: Int): Int {
+                val safe = offset.coerceIn(0, text.length)
+                return safe + positions.count { it <= safe } * marker.length
+            }
+            override fun transformedToOriginal(offset: Int): Int {
+                val safe = offset.coerceIn(0, transformed.length)
+                var removed = 0
+                for (position in positions) {
+                    val markerStart = position + removed
+                    if (safe < markerStart) break
+                    if (safe <= markerStart + marker.length) return position
+                    removed += marker.length
+                }
+                return (safe - removed).coerceIn(0, text.length)
+            }
+        }
+        return TransformedText(transformed, mapping)
+    }
+}
+
+private fun resolvePersonalNoteAnchors(
+    transcript: String,
+    notes: List<PersonalReviewNote>
+): List<Pair<PersonalReviewNote, Int>> = notes.mapNotNull { note ->
+    val start = if (note.anchorStart >= 0 && note.anchorEnd > note.anchorStart &&
+        note.anchorEnd <= transcript.length &&
+        transcript.substring(note.anchorStart, note.anchorEnd).trim() == note.quote.trim()
+    ) note.anchorStart else transcript.indexOf(note.quote).takeIf { it >= 0 }
+    val end = if (start == note.anchorStart && note.anchorEnd > start) note.anchorEnd
+        else start?.plus(note.quote.length)
+    end?.takeIf { it in 1..transcript.length }?.let { note to it }
+}
+
 private fun transcriptDraftFile(context: android.content.Context, audio: AudioSelection): File {
     val key = MessageDigest.getInstance("SHA-256")
         .digest(audio.uri.toString().toByteArray(Charsets.UTF_8))
@@ -1420,6 +1479,7 @@ private fun saveTranscriptDraft(context: android.content.Context, audio: AudioSe
     val root = JSONObject()
         .put("audioUri", audio.uri.toString())
         .put("audioName", audio.name)
+        .put("originalText", formatTranscriptSegments(segments))
         .put("segments", JSONArray().apply {
             segments.forEach { segment ->
                 put(JSONObject()
