@@ -142,15 +142,17 @@ class MainActivity : ComponentActivity() {
                                     oneDriveAuthManager.acquireTokenSilently { tokenResult ->
                                         tokenResult.onSuccess { token ->
                                             CoroutineScope(Dispatchers.IO).launch {
-                                                val connectionResult = runCatching {
+                                                val connectionResult: Result<com.donglq.meetingnote.sync.provider.ObjectPage> = try {
                                                     // This probe only lists/creates the generic Vault folder.
                                                     // No meeting data, filenames, keys or ciphertext are uploaded here.
                                                     val provider = OneDriveGraphStorageProvider(accessToken = { token })
                                                     try {
-                                                        provider.listObjects()
+                                                        Result.success(provider.listObjects(null))
                                                     } finally {
                                                         provider.close()
                                                     }
+                                                } catch (error: Throwable) {
+                                                    Result.failure(error)
                                                 }
                                                 runOnUiThread {
                                                     oneDriveStatus.value = connectionResult.fold(
