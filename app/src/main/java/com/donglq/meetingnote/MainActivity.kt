@@ -1131,17 +1131,8 @@ private fun VaultSetupDialog(onDismiss: () -> Unit) {
                         Button(onClick = {
                             runCatching { store.createVault() }
                                 .onSuccess { recoveryKey = it.recoveryKey; createdHere = true; statusMessage = null }
-                                .onFailure { error = it.localizedMessage ?: "Không tạo được vault." }
+                                .onFailure { statusMessage = it.localizedMessage ?: "Không tạo được vault." }
                         }) { Text("Tạo Recovery Key mới") }
-                    } else {
-                        Text("Nếu đây là vault mới tạo, hãy lưu Recovery Key trước khi đóng.")
-                        SelectionContainer {
-                            Text(recoveryKey.orEmpty(), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it })
-                            Text("Tôi đã lưu Recovery Key ở nơi an toàn.")
-                        }
                     }
                 }
                 statusMessage?.let { Text(it, color = if (it.startsWith("Đã") || it.startsWith("Khôi phục")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
