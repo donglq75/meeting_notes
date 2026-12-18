@@ -43,21 +43,23 @@ internal fun createAudioExcerpt(
             }
         }
         require(audioTrack >= 0 && audioFormat != null) { "Không tìm thấy track âm thanh." }
-        val mime = audioFormat.getString(MediaFormat.KEY_MIME).orEmpty()
+        val selectedFormat = audioFormat ?: error("Không đọc được định dạng track âm thanh.")
+        val mime = selectedFormat.getString(MediaFormat.KEY_MIME).orEmpty()
         require(mime == "audio/mp4a-latm") {
             "Bản rút gọn hiện hỗ trợ track AAC/M4A. Hãy dùng bản ghi M4A của MeetingNote."
         }
 
         extractor.selectTrack(audioTrack)
-        val maxInput = runCatching { audioFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) }
+        val maxInput = runCatching { selectedFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) }
             .getOrDefault(256 * 1024).coerceIn(64 * 1024, 4 * 1024 * 1024)
         val buffer = java.nio.ByteBuffer.allocateDirect(maxInput)
-        val sampleRate = runCatching { audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE) }.getOrDefault(44100)
+        val sampleRate = runCatching { selectedFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE) }.getOrDefault(44100)
         val frameDurationUs = (1024L * 1_000_000L / sampleRate.coerceAtLeast(1)).coerceAtLeast(1L)
 
-        muxer = MediaMuxer(temporary.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        val outputTrack = muxer.addTrack(audioFormat)
-        muxer.start()
+        val activeMuxer = MediaMuxer(temporary.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        muxer = activeMuxer
+        val outputTrack = activeMuxer.addTrack(selectedFormat)
+        activeMuxer.start()
         muxerStarted = true
         var outputCursorUs = 0L
         var totalSamplesWritten = 0
@@ -81,7 +83,7 @@ internal fun createAudioExcerpt(
                     presentationTimeUs = outputCursorUs + (sourcePts - firstSourcePts).coerceAtLeast(0L)
                     flags = extractor.sampleFlags
                 }
-                muxer.writeSampleData(outputTrack, buffer, info)
+                activeMuxer.writeSampleData(outputTrack, buffer, info)
                 totalSamplesWritten++
                 lastOutputPts = info.presentationTimeUs
                 extractor.advance()
@@ -89,9 +91,9 @@ internal fun createAudioExcerpt(
             if (firstSourcePts >= 0L) outputCursorUs = lastOutputPts + frameDurationUs
         }
         require(totalSamplesWritten > 0) { "Không tìm thấy dữ liệu âm thanh trong các khoảng thời gian đã chọn." }
-        muxer.stop()
+        activeMuxer.stop()
         muxerStarted = false
-        muxer.release()
+        activeMuxer.release()
         muxer = null
 
         context.contentResolver.openOutputStream(output, "w")?.use { destination ->
