@@ -2,48 +2,70 @@
 
 ## Phase 0 — Foundation
 
-- [x] Tạo repository riêng và đặt nguyên tắc offline-only.
+- [x] Tạo repository riêng và đặt nguyên tắc local-first.
 - [x] Phác thảo ranh giới module và hướng tích hợp VG.
 - [x] Chọn thiết bị thử nghiệm đầu tiên: OnePlus 11.
-- [ ] Xác minh phiên bản Android thực tế trên thiết bị thử nghiệm.
-- [ ] Kiểm tra giấy phép, kích thước, ABI và yêu cầu runtime của các model.
 - [x] Định nghĩa schema transcript và metadata ASR ban đầu.
+- [x] Chốt lựa chọn sync: OneDrive for Business, mã hóa client-side, đồng bộ toàn bộ audio và dữ liệu.
+- [x] Chốt mô hình khôi phục bằng Recovery Key.
+- [ ] Xác minh tenant policy và Microsoft Entra app registration.
+- [ ] Xác minh phiên bản Android thực tế trên thiết bị thử nghiệm.
 
-## Phase 1 — MVP ghi âm và transcript
+## Phase 1 — Vault security foundation
 
-- [x] Tạo skeleton Android Kotlin + Jetpack Compose.
+- [ ] Sinh Vault DEK và Recovery Key bằng SecureRandom.
+- [ ] AES-256-GCM envelope, nonce/AAD/version và checksum.
+- [ ] Bọc khóa local bằng Android Keystore.
+- [ ] UI tạo/xác nhận/lưu Recovery Key an toàn.
+- [ ] UI khôi phục vault trên thiết bị mới.
+- [ ] Unit tests cho crypto, tamper detection và recovery.
+- [ ] Không thay đổi hành vi ghi âm/ASR hiện tại.
+
+## Phase 2 — OneDrive for Business connector
+
+- [ ] Tạo/cấu hình Entra ID Android public client (không client secret).
+- [ ] MSAL Authorization Code + PKCE và tenant sign-in.
+- [ ] Chốt delegated Graph permission tối thiểu với tenant admin.
+- [ ] Chọn app folder hoặc thư mục do người dùng cấp quyền.
+- [ ] Upload/download ciphertext và xử lý token expiry.
+- [ ] Resumable upload session cho audio lớn.
+- [ ] Delta query hoặc cơ chế liệt kê thay đổi phù hợp với drive/tenant.
+
+## Phase 3 — Encrypted session sync
+
+- [ ] Object IDs opaque và encrypted manifests.
+- [ ] Chunked encryption/upload cho audio gốc.
+- [ ] Sync queue độc lập với recording/ASR.
+- [ ] Two-device bootstrap bằng Recovery Key.
+- [ ] Delta discovery và tải object ciphertext.
+- [ ] Retry, pause/resume và kiểm tra integrity.
+
+## Phase 4 — Merge, history and safety
+
+- [ ] Operation log có device ID, sequence và base version.
+- [ ] Merge additive cho notes/tags/highlights/annotations.
+- [ ] Tombstone cho xóa và retention policy.
+- [ ] Giữ cả hai phiên bản khi chỉnh sửa đồng thời cùng trường.
+- [ ] UI xử lý xung đột và lịch sử phiên bản.
+- [ ] Key rotation và thu hồi thiết bị.
+
+## Phase 5 — Background sync and release
+
+- [ ] WorkManager với điều kiện mạng/sạc theo lựa chọn người dùng.
+- [ ] Sync Now, pause/resume, trạng thái và dung lượng.
+- [ ] Cảnh báo khi Recovery Key chưa được sao lưu.
+- [ ] Kiểm thử bảo mật và phục hồi trên thiết bị thật.
+- [ ] Phát hành beta trước khi bật auto-sync mặc định.
+
+## Các luồng hiện hữu (tiếp tục song song)
+
 - [ ] Ghi âm local, tạm dừng/tiếp tục và khôi phục phiên ghi.
-- [x] Import audio bằng Android Storage Access Framework.
-- [ ] Tích hợp một ASR local baseline.
-- [ ] Hiển thị transcript có timestamp.
-- [ ] Phát lại audio theo đoạn và chỉnh sửa transcript.
-- [ ] Xuất TXT/SRT/VTT theo thao tác chủ động.
-- [ ] Kiểm tra offline và quyền riêng tư trên thiết bị thật.
-
-## Phase 2 — ASR Lab
-
-- [ ] Adapter để chạy nhiều model local.
-- [ ] Chạy cùng audio fixture qua nhiều model.
-- [ ] Transcript tham chiếu và công cụ hiệu đính.
-- [ ] Đo CER/WER, độ trễ, RAM, thời gian xử lý và kích thước model.
-- [ ] Báo cáo so sánh tái lập được.
-
-## Phase 3 — Meeting intelligence local
-
-- [ ] VAD và phân đoạn lượt nói.
-- [ ] Speaker diarization khi model local đủ tin cậy.
-- [ ] Gán tên người nói thủ công.
-- [ ] Biên bản theo mẫu/quy tắc chạy local.
-- [ ] Đầu việc, người phụ trách và hạn cần người dùng xác nhận.
-- [ ] Đánh giá model tóm tắt local trước khi tích hợp.
-
-## Phase 4 — Reuse engine for VG
-
-- [ ] Xác định API Audio/ASR dùng chung.
-- [ ] Benchmark riêng trên audio video.
-- [ ] Kiểm tra tương thích runtime/dependency với COROS DJI Studio.
-- [ ] Tích hợp có kiểm soát, không làm hỏng pipeline VG hiện tại.
+- [ ] Tích hợp ASR local baseline và cải thiện VietASR.
+- [ ] Transcript có timestamp, playback và chỉnh sửa.
+- [ ] ASR Lab: adapter nhiều model, CER/WER, latency, RAM.
+- [ ] Meeting intelligence local: VAD, diarization, notes và action items.
+- [ ] Reuse engine cho VG sau khi API ổn định.
 
 ## Nguyên tắc phát hành
 
-Không đánh đổi offline-only để lấy tính năng. Không đưa model/audio cuộc họp thật lên Git. Mọi thay đổi liên quan quyền mạng, lưu trữ, export hoặc telemetry cần được rà soát bảo mật.
+Không đánh đổi local processing để lấy tính năng sync. Không upload dữ liệu rõ. Không đưa audio cuộc họp thật lên Git/CI. Mọi thay đổi quyền mạng, storage, export hoặc telemetry cần rà soát bảo mật.
