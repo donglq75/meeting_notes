@@ -1044,7 +1044,8 @@ private fun VaultSetupDialog(onDismiss: () -> Unit) {
     val store = remember(context) { LocalVaultStore(context.applicationContext) }
     var recoveryKey by remember { mutableStateOf<String?>(null) }
     var acknowledged by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var createdHere by remember { mutableStateOf(false) }
     var alreadyConfigured by remember { mutableStateOf(store.hasVault()) }
     val exportEnvelope = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -1058,8 +1059,8 @@ private fun VaultSetupDialog(onDismiss: () -> Unit) {
                 } finally {
                     bytes.fill(0)
                 }
-            }.onSuccess { error = "Đã xuất tệp khôi phục đã mã hóa. Tệp này không chứa Recovery Key." }
-                .onFailure { error = it.localizedMessage ?: "Không xuất được tệp khôi phục." }
+            }.onSuccess { statusMessage = "Đã xuất tệp khôi phục đã mã hóa. Tệp này không chứa Recovery Key." }
+                .onFailure { statusMessage = it.localizedMessage ?: "Không xuất được tệp khôi phục." }
         }
     }
     val importEnvelope = rememberLauncherForActivityResult(
@@ -1079,8 +1080,8 @@ private fun VaultSetupDialog(onDismiss: () -> Unit) {
             }.onSuccess {
                 alreadyConfigured = true
                 recoveryKey = null
-                error = "Khôi phục vault trên thiết bị này thành công."
-            }.onFailure { error = it.localizedMessage ?: "Không khôi phục được vault." }
+                statusMessage = "Khôi phục vault trên thiết bị này thành công."
+            }.onFailure { statusMessage = it.localizedMessage ?: "Không khôi phục được vault." }
         }
     }
 
@@ -1099,6 +1100,19 @@ private fun VaultSetupDialog(onDismiss: () -> Unit) {
                         Text("Xuất tệp khôi phục đã mã hóa")
                     }
                     Text("Chỉ tệp envelope được xuất; tệp không chứa Recovery Key. Hãy giữ Recovery Key riêng.")
+                } else if (createdHere) {
+                    Text("RECOVERY KEY — hãy lưu chính xác ở nơi an toàn. MeetingNote không thể xem lại khóa này sau khi đóng.")
+                    SelectionContainer {
+                        Text(recoveryKey.orEmpty(), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(onClick = { exportEnvelope.launch("MeetingNote-recovery-envelope.mne") }) {
+                        Text("Xuất tệp khôi phục đã mã hóa")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it })
+                        Text("Tôi đã lưu Recovery Key ở nơi an toàn.")
+                    }
+                    Text("Không lưu Recovery Key cùng thư mục OneDrive đồng bộ.")
                 } else {
                     Text("Khôi phục trên thiết bị mới: nhập Recovery Key, sau đó chọn tệp recovery envelope đã xuất từ thiết bị cũ.")
                     OutlinedTextField(
@@ -1116,7 +1130,7 @@ private fun VaultSetupDialog(onDismiss: () -> Unit) {
                         Text("Hoặc tạo vault mới trên thiết bị này.")
                         Button(onClick = {
                             runCatching { store.createVault() }
-                                .onSuccess { recoveryKey = it.recoveryKey; error = null }
+                                .onSuccess { recoveryKey = it.recoveryKey; createdHere = true; statusMessage = null }
                                 .onFailure { error = it.localizedMessage ?: "Không tạo được vault." }
                         }) { Text("Tạo Recovery Key mới") }
                     } else {
@@ -1130,7 +1144,7 @@ private fun VaultSetupDialog(onDismiss: () -> Unit) {
                         }
                     }
                 }
-                error?.let { Text(it, color = if (it.startsWith("Đã") || it.startsWith("Khôi phục")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
+                statusMessage?.let { Text(it, color = if (it.startsWith("Đã") || it.startsWith("Khôi phục")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
@@ -1141,7 +1155,7 @@ private fun VaultSetupDialog(onDismiss: () -> Unit) {
             }
         },
         dismissButton = {
-            if (recoveryKey != null && !alreadyConfigured) {
+            if (recoveryKey != null && !alreadyConfigured && !createdHere) {
                 TextButton(onClick = { if (acknowledged) onDismiss() }) { Text("Đóng") }
             }
         }
