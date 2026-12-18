@@ -4,8 +4,11 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        // MSAL's Android common dependency resolves Microsoft-maintained artifacts here.
-        maven { url = uri("https://pkgs.dev.azure.com/identitydivision/identity-maven/_packaging/identity/maven/v1") }
+        // MSAL's optional Surface Duo display-mask artifact is hosted in the public Duo SDK feed.
+        maven {
+            url = uri("https://pkgs.dev.azure.com/MicrosoftDeviceSDK/DuoSDK-Public/_packaging/Duo-SDK-Feed/maven/v1")
+            content { includeGroup("com.microsoft.device.display") }
+        }
     }
 }
 rootProject.name = "MeetingNote"
