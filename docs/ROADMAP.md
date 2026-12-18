@@ -1,44 +1,48 @@
 # Lộ trình phát triển
 
-## Phase 0 — Foundation
+## Phase 0 — Decisions and boundaries
 
-- [x] Tạo repository riêng và đặt nguyên tắc local-first.
-- [x] Phác thảo ranh giới module và hướng tích hợp VG.
-- [x] Chọn thiết bị thử nghiệm đầu tiên: OnePlus 11.
-- [x] Định nghĩa schema transcript và metadata ASR ban đầu.
-- [x] Chốt lựa chọn sync: OneDrive for Business, mã hóa client-side, đồng bộ toàn bộ audio và dữ liệu.
-- [x] Chốt mô hình khôi phục bằng Recovery Key.
+- [x] Local-first: ghi âm, ASR, biên tập và xử lý nội dung chạy trên thiết bị.
+- [x] Chọn OneDrive for Business / Education làm cloud ưu tiên.
+- [x] Google Drive cá nhân là provider thay thế, không phải hai vault độc lập.
+- [x] Mã hóa phía client; đồng bộ toàn bộ dữ liệu, bao gồm audio gốc.
+- [x] Dùng Recovery Key ngẫu nhiên để khôi phục vault.
+- [x] Tách hợp đồng cloud provider khỏi Vault/Crypto.
 - [ ] Xác minh tenant policy và Microsoft Entra app registration.
-- [ ] Xác minh phiên bản Android thực tế trên thiết bị thử nghiệm.
+- [ ] Xác minh cấu hình Android/thiết bị thực tế.
 
 ## Phase 1 — Vault security foundation
 
-- [ ] Sinh Vault DEK và Recovery Key bằng SecureRandom.
-- [ ] AES-256-GCM envelope, nonce/AAD/version và checksum.
-- [ ] Bọc khóa local bằng Android Keystore.
-- [ ] UI tạo/xác nhận/lưu Recovery Key an toàn.
+- [x] AES-256-GCM envelope có version, nonce và AAD.
+- [x] Sinh Recovery Key entropy cao và kiểm tra checksum.
+- [x] Bọc/mở DEK bằng Recovery Key.
+- [x] Bảo vệ DEK local bằng Android Keystore.
+- [x] Unit tests cho round-trip, nonce, tamper detection và sai Recovery Key.
+- [ ] Repository lưu vault header và encrypted objects.
+- [ ] UI tạo vault, hiển thị/xác nhận Recovery Key.
 - [ ] UI khôi phục vault trên thiết bị mới.
-- [ ] Unit tests cho crypto, tamper detection và recovery.
-- [ ] Không thay đổi hành vi ghi âm/ASR hiện tại.
+- [ ] Rà soát zeroization và vòng đời khóa.
 
-## Phase 2 — OneDrive for Business connector
+## Phase 2 — Provider abstraction and OneDrive Education
 
-- [ ] Tạo/cấu hình Entra ID Android public client (không client secret).
-- [ ] MSAL Authorization Code + PKCE và tenant sign-in.
-- [ ] Chốt delegated Graph permission tối thiểu với tenant admin.
-- [ ] Chọn app folder hoặc thư mục do người dùng cấp quyền.
+- [x] Định nghĩa hợp đồng CloudStorageProvider chỉ nhận object ID opaque và ciphertext.
+- [x] Tách encrypted upload coordinator khỏi lớp mã hóa.
+- [ ] Tích hợp MSAL Android public client (không client secret).
+- [ ] Xác định tenant/account authority và đăng nhập Education.
+- [ ] Xác nhận delegated Graph permission tối thiểu tenant cho phép.
+- [ ] Tạo/chọn thư mục MeetingNote trong drive người dùng.
 - [ ] Upload/download ciphertext và xử lý token expiry.
-- [ ] Resumable upload session cho audio lớn.
-- [ ] Delta query hoặc cơ chế liệt kê thay đổi phù hợp với drive/tenant.
+- [ ] Upload session có thể tiếp tục cho audio lớn.
+- [ ] Delta query hoặc cơ chế liệt kê thay đổi phù hợp tenant.
 
 ## Phase 3 — Encrypted session sync
 
-- [ ] Object IDs opaque và encrypted manifests.
-- [ ] Chunked encryption/upload cho audio gốc.
+- [ ] Mã hóa manifest, transcript, notes, highlights, hashtags và metadata.
+- [ ] Chunked encryption cho audio gốc; nonce duy nhất từng chunk.
 - [ ] Sync queue độc lập với recording/ASR.
-- [ ] Two-device bootstrap bằng Recovery Key.
-- [ ] Delta discovery và tải object ciphertext.
-- [ ] Retry, pause/resume và kiểm tra integrity.
+- [ ] Bootstrap thiết bị thứ hai bằng Recovery Key.
+- [ ] Retry, pause/resume và xác minh integrity.
+- [ ] Không tải plaintext vào vùng cache cloud hoặc log.
 
 ## Phase 4 — Merge, history and safety
 
@@ -49,23 +53,26 @@
 - [ ] UI xử lý xung đột và lịch sử phiên bản.
 - [ ] Key rotation và thu hồi thiết bị.
 
-## Phase 5 — Background sync and release
+## Phase 5 — Google Drive provider fallback
+
+- [ ] Google OAuth Android public client.
+- [ ] Chọn scope tối thiểu và thư mục do người dùng quản lý.
+- [ ] Dùng chung vault format, object IDs và sync engine.
+- [ ] Kiểm thử chuyển provider không cần giải mã/re-encrypt toàn bộ vault.
+
+## Phase 6 — Background sync and release
 
 - [ ] WorkManager với điều kiện mạng/sạc theo lựa chọn người dùng.
 - [ ] Sync Now, pause/resume, trạng thái và dung lượng.
 - [ ] Cảnh báo khi Recovery Key chưa được sao lưu.
-- [ ] Kiểm thử bảo mật và phục hồi trên thiết bị thật.
+- [ ] Kiểm thử bảo mật và khôi phục trên thiết bị thật.
 - [ ] Phát hành beta trước khi bật auto-sync mặc định.
 
-## Các luồng hiện hữu (tiếp tục song song)
+## Non-negotiable security rules
 
-- [ ] Ghi âm local, tạm dừng/tiếp tục và khôi phục phiên ghi.
-- [ ] Tích hợp ASR local baseline và cải thiện VietASR.
-- [ ] Transcript có timestamp, playback và chỉnh sửa.
-- [ ] ASR Lab: adapter nhiều model, CER/WER, latency, RAM.
-- [ ] Meeting intelligence local: VAD, diarization, notes và action items.
-- [ ] Reuse engine cho VG sau khi API ổn định.
-
-## Nguyên tắc phát hành
-
-Không đánh đổi local processing để lấy tính năng sync. Không upload dữ liệu rõ. Không đưa audio cuộc họp thật lên Git/CI. Mọi thay đổi quyền mạng, storage, export hoặc telemetry cần rà soát bảo mật.
+- Cloud providers chỉ nhận ciphertext và opaque IDs.
+- Không gửi Recovery Key, DEK, audio/transcript rõ hoặc tên cuộc họp lên cloud.
+- Không dùng cloud ASR/AI.
+- Mất mạng không ảnh hưởng ghi âm/ASR.
+- Không bật sync trước khi người dùng chủ động thiết lập và xác nhận đã lưu Recovery Key.
+- Không dùng dữ liệu cuộc họp thật trong Git, CI, issue hoặc log.
