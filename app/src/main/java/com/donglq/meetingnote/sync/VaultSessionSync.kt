@@ -170,7 +170,7 @@ internal class VaultSessionSync(
             }
             require(seen.all { it }) { "Phiên họp còn thiếu một phần audio." }
             val audio = ByteArrayOutputStream(manifest.optInt("audioLength")).also { out ->
-                chunkParts.forEach { part -> out.write(part); part.fill(0) }
+                chunkParts.toSortedMap().values.forEach { part -> out.write(part); part.fill(0) }
             }.toByteArray()
             require(audio.size == manifest.optInt("audioLength")) { "Kích thước audio khôi phục không khớp." }
 
