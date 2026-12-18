@@ -792,7 +792,7 @@ private fun MeetingNoteHome(
                             val quote = transcriptText.substring(range.min, range.max).trim()
                             if (quote.isNotBlank()) {
                                 transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex)
-                                meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\\n" + quote
+                                meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
                                 transcriptFieldValue = TextFieldValue(
                                     buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
                                         if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges),
