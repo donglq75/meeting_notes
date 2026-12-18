@@ -39,6 +39,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
@@ -97,6 +98,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.withStyle
 import com.donglq.meetingnote.asr.GipformerAsrEngine
 import com.donglq.meetingnote.security.LocalVaultStore
+import com.donglq.meetingnote.sync.auth.OneDriveAuthManager
 import com.donglq.meetingnote.core.asr.TranscriptSegment
 import java.io.File
 import java.io.FileInputStream
@@ -113,9 +115,13 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private var activeRecording: File? = null
+    private lateinit var oneDriveAuthManager: OneDriveAuthManager
+    private val oneDriveStatus = androidx.compose.runtime.mutableStateOf("Đang khởi tạo đăng nhập Microsoft…")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        oneDriveAuthManager = OneDriveAuthManager(applicationContext)
+        oneDriveAuthManager.initialize { status -> runOnUiThread { oneDriveStatus.value = status } }
         setContent {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -125,7 +131,11 @@ class MainActivity : ComponentActivity() {
                         stopRecording = ::stopRecording,
                         activeRecordingSelection = ::activeRecordingSelection,
                         pauseRecording = ::pauseRecording,
-                        resumeRecording = ::resumeRecording
+                        resumeRecording = ::resumeRecording,
+                        oneDriveStatus = oneDriveStatus.value,
+                        onConnectOneDrive = {
+                            oneDriveAuthManager.signIn(this) { status -> runOnUiThread { oneDriveStatus.value = status } }
+                        }
                     )
                 }
             }
@@ -200,7 +210,9 @@ private fun MeetingNoteHome(
     stopRecording: () -> AudioSelection?,
     activeRecordingSelection: () -> AudioSelection?,
     pauseRecording: () -> Boolean,
-    resumeRecording: () -> Boolean
+    resumeRecording: () -> Boolean,
+    oneDriveStatus: String,
+    onConnectOneDrive: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -255,6 +267,7 @@ private fun MeetingNoteHome(
     var playbackError by remember { mutableStateOf<String?>(null) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var showVaultDialog by remember { mutableStateOf(false) }
+    var showOneDriveDialog by remember { mutableStateOf(false) }
     var publicStorageStatus by remember { mutableStateOf<String?>(null) }
     var publicStorageTree by remember { mutableStateOf(context.getSharedPreferences("meetingnote_storage", android.content.Context.MODE_PRIVATE).getString("music_tree_uri", null)?.let(Uri::parse)) }
     var personalNotePreview by remember { mutableStateOf<PersonalReviewNote?>(null) }
@@ -518,6 +531,7 @@ private fun MeetingNoteHome(
             }
             Text("MeetingNote", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
             if (isRecording) Text("● REC", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            IconButton(onClick = { showOneDriveDialog = true }) { Icon(Icons.Default.CloudUpload, contentDescription = "Kết nối OneDrive") }
             IconButton(onClick = { showVaultDialog = true }) { Icon(Icons.Default.Lock, contentDescription = "Thiết lập kho mã hóa") }
             IconButton(onClick = { showPrivacyDialog = true }) { Icon(Icons.Default.CloudOff, contentDescription = "Quyền riêng tư") }
         }
@@ -966,6 +980,23 @@ private fun MeetingNoteHome(
 
     if (showVaultDialog) {
         VaultSetupDialog(onDismiss = { showVaultDialog = false })
+    }
+
+    if (showOneDriveDialog) {
+        AlertDialog(
+            onDismissRequest = { showOneDriveDialog = false },
+            title = { Text("Kết nối OneDrive") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(oneDriveStatus)
+                    Text("Đăng nhập chỉ cấp quyền cho MeetingNote truy cập tệp OneDrive theo quyền Files.ReadWrite. Ứng dụng không gửi bản ghi, bản chép lời hay ghi chú ở dạng rõ; phần truyền dữ liệu mã hóa sẽ được bật sau khi kiểm thử.", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                Button(onClick = onConnectOneDrive) { Text("Đăng nhập Microsoft") }
+            },
+            dismissButton = { TextButton(onClick = { showOneDriveDialog = false }) { Text("Đóng") } }
+        )
     }
 
     if (showPrivacyDialog) {
