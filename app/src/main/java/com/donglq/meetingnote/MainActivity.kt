@@ -99,6 +99,7 @@ import androidx.compose.ui.text.withStyle
 import com.donglq.meetingnote.asr.GipformerAsrEngine
 import com.donglq.meetingnote.security.LocalVaultStore
 import com.donglq.meetingnote.sync.auth.OneDriveAuthManager
+import com.donglq.meetingnote.sync.provider.OneDriveGraphStorageProvider
 import com.donglq.meetingnote.core.asr.TranscriptSegment
 import java.io.File
 import java.io.FileInputStream
@@ -108,6 +109,7 @@ import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -134,7 +136,38 @@ class MainActivity : ComponentActivity() {
                         resumeRecording = ::resumeRecording,
                         oneDriveStatus = oneDriveStatus.value,
                         onConnectOneDrive = {
-                            oneDriveAuthManager.signIn(this) { status -> runOnUiThread { oneDriveStatus.value = status } }
+                            oneDriveAuthManager.signIn(this) { status ->
+                                runOnUiThread { oneDriveStatus.value = status }
+                                if (status.startsWith("Đã đăng nhập Microsoft thành công")) {
+                                    oneDriveAuthManager.acquireTokenSilently { tokenResult ->
+                                        tokenResult.onSuccess { token ->
+                                            CoroutineScope(Dispatchers.IO).launch {
+                                                val connectionResult = runCatching {
+                                                    // This probe only lists/creates the generic Vault folder.
+                                                    // No meeting data, filenames, keys or ciphertext are uploaded here.
+                                                    OneDriveGraphStorageProvider(accessToken = { token }).use { provider ->
+                                                        provider.listObjects()
+                                                    }
+                                                }
+                                                runOnUiThread {
+                                                    oneDriveStatus.value = connectionResult.fold(
+                                                        onSuccess = { page ->
+                                                            "Kết nối OneDrive thành công. Thư mục Vault đã sẵn sàng; hiện có ${page.objects.size} object mã hóa."
+                                                        },
+                                                        onFailure = { error ->
+                                                            "Đăng nhập thành công nhưng kiểm tra OneDrive chưa xong: ${error.message ?: "Lỗi kết nối Graph."}"
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }.onFailure { error ->
+                                            runOnUiThread {
+                                                oneDriveStatus.value = "Đăng nhập thành công nhưng chưa lấy được token OneDrive: ${error.localizedMessage ?: "Bạn thử kết nối lại nhé."}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     )
                 }
