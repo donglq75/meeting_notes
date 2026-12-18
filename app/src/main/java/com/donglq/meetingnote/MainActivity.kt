@@ -1482,10 +1482,30 @@ private fun resolvePersonalNoteAnchors(
     val start = if (note.anchorStart >= 0 && note.anchorEnd > note.anchorStart &&
         note.anchorEnd <= transcript.length &&
         transcript.substring(note.anchorStart, note.anchorEnd).trim() == note.quote.trim()
-    ) note.anchorStart else transcript.indexOf(note.quote).takeIf { it >= 0 }
+    ) note.anchorStart else {
+        val contextAt = note.anchorContext.takeIf { it.isNotBlank() }?.let(transcript::indexOf) ?: -1
+        val quoteInContext = note.anchorContext.indexOf(note.quote)
+        if (contextAt >= 0 && quoteInContext >= 0) contextAt + quoteInContext
+        else transcript.indexOf(note.quote).takeIf { it >= 0 }
+    }
     val end = if (start == note.anchorStart && note.anchorEnd > start) note.anchorEnd
         else start?.plus(note.quote.length)
     end?.takeIf { it in 1..transcript.length }?.let { note to it }
+}
+
+private fun findPersonalNoteAtDisplayOffset(
+    transcript: String,
+    notes: List<PersonalReviewNote>,
+    displayOffset: Int
+): PersonalReviewNote? {
+    val anchors = resolvePersonalNoteAnchors(transcript, notes).sortedBy { it.second }
+    var insertedCharacters = 0
+    for ((note, anchorEnd) in anchors) {
+        val markerStart = anchorEnd + insertedCharacters
+        if (displayOffset in markerStart..(markerStart + 1)) return note
+        insertedCharacters += 2
+    }
+    return null
 }
 
 private fun transcriptDraftFile(context: android.content.Context, audio: AudioSelection): File {
