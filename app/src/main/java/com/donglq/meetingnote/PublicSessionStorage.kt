@@ -174,3 +174,25 @@ private inline fun writeDocument(
     context.contentResolver.openOutputStream(file.uri, "wt")?.use(write)
         ?: error("Không mở được tệp để ghi: ${file.name}")
 }
+
+
+/** Deletes only the exported folder for one meeting; leaves other meetings and date folders intact. */
+internal fun deletePublicSessionFiles(context: Context, musicTreeUri: Uri?, audioUri: String) {
+    val treeUri = musicTreeUri ?: return
+    val key = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(audioUri.toByteArray(Charsets.UTF_8))
+        .take(12).joinToString("") { "%02x".format(it) }
+    val preferences = context.getSharedPreferences("meetingnote_storage", Context.MODE_PRIVATE)
+    val dateName = preferences.getString("session_date_$key", null)
+    val folderName = preferences.getString("session_folder_$key", null)
+    if (dateName != null && folderName != null) {
+        runCatching {
+            val root = DocumentFile.fromTreeUri(context, treeUri) ?: return@runCatching
+            val mnote = root.findFile("mnote")?.takeIf { it.isDirectory } ?: return@runCatching
+            val dateFolder = mnote.findFile(dateName)?.takeIf { it.isDirectory } ?: return@runCatching
+            dateFolder.findFile(folderName)?.delete()
+            if (dateFolder.listFiles().isEmpty()) dateFolder.delete()
+        }
+    }
+    preferences.edit().remove("session_date_$key").remove("session_folder_$key").apply()
+}
