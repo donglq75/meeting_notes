@@ -54,12 +54,14 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Divider
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -90,9 +92,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.withStyle
 import com.donglq.meetingnote.asr.GipformerAsrEngine
+import com.donglq.meetingnote.security.LocalVaultStore
 import com.donglq.meetingnote.core.asr.TranscriptSegment
 import java.io.File
 import java.io.FileInputStream
@@ -250,6 +254,7 @@ private fun MeetingNoteHome(
     var playbackDuration by remember { mutableStateOf(0) }
     var playbackError by remember { mutableStateOf<String?>(null) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
+    var showVaultDialog by remember { mutableStateOf(false) }
     var publicStorageStatus by remember { mutableStateOf<String?>(null) }
     var publicStorageTree by remember { mutableStateOf(context.getSharedPreferences("meetingnote_storage", android.content.Context.MODE_PRIVATE).getString("music_tree_uri", null)?.let(Uri::parse)) }
     var personalNotePreview by remember { mutableStateOf<PersonalReviewNote?>(null) }
@@ -513,6 +518,7 @@ private fun MeetingNoteHome(
             }
             Text("MeetingNote", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
             if (isRecording) Text("● REC", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            IconButton(onClick = { showVaultDialog = true }) { Icon(Icons.Default.Lock, contentDescription = "Thiết lập kho mã hóa") }
             IconButton(onClick = { showPrivacyDialog = true }) { Icon(Icons.Default.CloudOff, contentDescription = "Quyền riêng tư") }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
@@ -958,6 +964,10 @@ private fun MeetingNoteHome(
         )
     }
 
+    if (showVaultDialog) {
+        VaultSetupDialog(onDismiss = { showVaultDialog = false })
+    }
+
     if (showPrivacyDialog) {
         AlertDialog(
             onDismissRequest = { showPrivacyDialog = false },
@@ -1025,6 +1035,64 @@ private fun MeetingNoteHome(
         )
     }
 
+}
+
+
+@Composable
+private fun VaultSetupDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val store = remember(context) { LocalVaultStore(context.applicationContext) }
+    var recoveryKey by remember { mutableStateOf<String?>(null) }
+    var acknowledged by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val alreadyConfigured = remember { store.hasVault() }
+
+    AlertDialog(
+        onDismissRequest = { if (recoveryKey == null) onDismiss() },
+        title = { Text("Kho mã hóa MeetingNote") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Kho mã hóa sẽ bảo vệ khóa dữ liệu trên thiết bị. Recovery Key là cách khôi phục kho trên điện thoại hoặc máy tính bảng khác.")
+                if (alreadyConfigured) {
+                    Text("Thiết bị này đã có khóa vault cục bộ. Chức năng khôi phục trên thiết bị mới và đồng bộ cloud sẽ được bổ sung ở bước tiếp theo.")
+                } else if (recoveryKey == null) {
+                    Text("Hãy tạo Recovery Key khi bạn có thể lưu nó ở nơi riêng tư, an toàn và ngoài điện thoại này.")
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                } else {
+                    Text("RECOVERY KEY — hãy ghi lại chính xác và cất ở nơi an toàn. MeetingNote không thể xem lại khóa này sau khi đóng cửa sổ.")
+                    SelectionContainer {
+                        Text(
+                            recoveryKey.orEmpty(),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it })
+                        Text("Tôi đã lưu Recovery Key ở nơi an toàn.")
+                    }
+                    Text("Không gửi Recovery Key qua email hoặc lưu cùng thư mục OneDrive đang đồng bộ.")
+                }
+            }
+        },
+        confirmButton = {
+            when {
+                alreadyConfigured -> TextButton(onClick = onDismiss) { Text("Đóng") }
+                recoveryKey == null -> Button(onClick = {
+                    runCatching { store.createVault() }
+                        .onSuccess { recoveryKey = it.recoveryKey; error = null }
+                        .onFailure { error = it.localizedMessage ?: "Không tạo được vault." }
+                }) { Text("Tạo Recovery Key") }
+                else -> Button(onClick = onDismiss, enabled = acknowledged) { Text("Hoàn tất") }
+            }
+        },
+        dismissButton = {
+            if (recoveryKey == null) TextButton(onClick = onDismiss) { Text("Để sau") }
+        }
+    )
 }
 
 private fun resolveAudioExcerptRanges(
