@@ -18,6 +18,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -769,7 +770,7 @@ private fun MeetingNoteHome(
                         Text("Ghi âm hoặc chọn file, sau đó nhấn ASR", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
                 } else {
-                    Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
+                    BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
                         BasicTextField(
                             value = transcriptFieldValue,
                             onValueChange = { value ->
@@ -789,7 +790,7 @@ private fun MeetingNoteHome(
                                 val noteStart = transcriptText.indexOf(note.quote).takeIf { it >= 0 }
                                 if (noteStart != null) {
                                     val bounds = layout.getBoundingBox(noteStart.coerceIn(0, transcriptText.length))
-                                    val markerLeft = with(LocalDensity.current) { bounds.left.toDp() + 4.dp }
+                                    val markerLeft = with(LocalDensity.current) { (bounds.left.toDp() + 4.dp).coerceAtMost((maxWidth - 24.dp).coerceAtLeast(0.dp)) }
                                     val markerTop = with(LocalDensity.current) { bounds.top.toDp() + 2.dp }
                                     IconButton(
                                         onClick = { personalNotePreview = note },
