@@ -32,13 +32,30 @@ internal fun syncPublicSessionFiles(
         error("Bạn hãy chọn đúng thư mục Music của bộ nhớ trong, không chọn thư mục con.")
     }
 
-    val stamp = Regex("(\\d{8}_\\d{6})").find(audioName)?.groupValues?.get(1)
-        ?.let {
+    // Reuse one stable folder name for each audio URI. The old fallback used Date()
+    // on every autosave, creating a new directory every time the workspace changed.
+    val sessionKey = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(audioUri.toString().toByteArray(Charsets.UTF_8))
+        .take(12).joinToString("") { "%02x".format(it) }
+    val preferences = context.getSharedPreferences("meetingnote_storage", Context.MODE_PRIVATE)
+    val stampPreferenceKey = "session_stamp_$sessionKey"
+    val stamp = preferences.getString(stampPreferenceKey, null) ?: run {
+        val fromName = Regex("(\\d{8}_\\d{6})").find(audioName)?.groupValues?.get(1)
+            ?.let {
+                runCatching {
+                    SimpleDateFormat("yyMMdd_HHmmss", Locale.US)
+                        .format(SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).parse(it)!!)
+                }.getOrNull()
+            }
+        val fromFile = if (audioUri.scheme == "file") {
             runCatching {
-                SimpleDateFormat("yyMMdd_HHmmss", Locale.US)
-                    .format(SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).parse(it)!!)
+                val modified = File(audioUri.path ?: "").lastModified()
+                if (modified > 0L) SimpleDateFormat("yyMMdd_HHmmss", Locale.US).format(Date(modified)) else null
             }.getOrNull()
-        } ?: SimpleDateFormat("yyMMdd_HHmmss", Locale.US).format(Date())
+        } else null
+        (fromName ?: fromFile ?: SimpleDateFormat("yyMMdd_HHmmss", Locale.US).format(Date()))
+            .also { preferences.edit().putString(stampPreferenceKey, it).apply() }
+    }
 
     val mnoteFolder = musicRoot.findFile("mnote")?.takeIf { it.isDirectory }
         ?: musicRoot.createDirectory("mnote")
