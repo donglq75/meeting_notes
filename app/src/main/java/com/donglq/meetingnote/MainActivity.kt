@@ -1134,7 +1134,10 @@ private fun MeetingNoteHome(
             text = { Text("Xóa dữ liệu mnote cục bộ của “${session.title.ifBlank { session.audioName }}”? Bản ghi gốc do bạn chọn từ ứng dụng khác sẽ không bị xóa.") },
             confirmButton = {
                 TextButton(onClick = {
-                    runCatching { deleteSavedMeetingSession(context, session.audioUri) }
+                    runCatching {
+                        deleteSavedMeetingSession(context, session.audioUri)
+                        deletePublicSessionFiles(context, publicStorageTree, session.audioUri)
+                    }
                         .onSuccess {
                             savedMeetingSessions = savedMeetingSessions.filterNot { it.audioUri == session.audioUri }
                             if (selectedAudio?.uri?.toString() == session.audioUri) selectedAudio = null
