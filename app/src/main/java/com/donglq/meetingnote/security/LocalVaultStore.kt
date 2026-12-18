@@ -24,6 +24,8 @@ internal class LocalVaultStore(context: Context) {
     private val localKeyFile = File(directory, "local_dek.bin")
     private val recoveryEnvelopeFile = File(directory, "recovery_envelope.bin")
 
+    fun hasVault(): Boolean = localKeyFile.isFile && recoveryEnvelopeFile.isFile
+
     @Synchronized
     fun createVault(): CreatedVault {
         check(!localKeyFile.exists() && !recoveryEnvelopeFile.exists()) {
