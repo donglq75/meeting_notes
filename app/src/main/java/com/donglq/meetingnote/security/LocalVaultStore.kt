@@ -19,7 +19,7 @@ internal class LocalVaultStore(context: Context) {
     private val directory = File(context.noBackupFilesDir, "meetingnote_vault").apply {
         if (!exists() && !mkdirs()) error("Không tạo được vùng lưu vault.")
     }
-    private val protector = AndroidkeystoreKeyProtector()
+    private val protector = AndroidKeystoreKeyProtector()
     private val alias = "meetingnote.vault.dek.v1"
     private val localKeyFile = File(directory, "local_dek.bin")
     private val recoveryEnvelopeFile = File(directory, "recovery_envelope.bin")
