@@ -60,6 +60,7 @@ internal class LocalVaultStore(context: Context) {
         check(!localKeyFile.exists()) {
             "Thiết bị đã có vault cục bộ. Không ghi đè khóa hiện tại."
         }
+        require(recoveryEnvelope.size == 69) { "Tệp recovery envelope không đúng định dạng hoặc đã bị thay đổi." }
         val dataKey = VaultCrypto.unwrapDataKey(recoveryEnvelope, recoveryKey)
         try {
             val localWrapped = protector.protect(alias, dataKey)
