@@ -193,6 +193,7 @@ class MainActivity : ComponentActivity() {
                         onUploadSyncTest = ::uploadSyncTestRecording,
                         onRestoreSyncTest = ::restoreSyncTestRecording,
                         onImportRemoteSessions = ::importRemoteSessions,
+                        onInspectVaultLinks = ::inspectVaultLinks,
                         onAutoSyncCheck = ::checkAndRestoreRemoteUpdate
                     )
                 }
@@ -211,6 +212,19 @@ class MainActivity : ComponentActivity() {
                         VaultSessionSync(applicationContext) { token }.upload(
                             uri, audio.name, workspace, transcript
                         )
+                    }
+                    runOnUiThread { onComplete(result) }
+                }
+            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
+        }
+    }
+
+    private fun inspectVaultLinks(onComplete: (Result<List<com.donglq.meetingnote.sync.VaultLinkGroup>>) -> Unit) {
+        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
+            tokenResult.onSuccess { token ->
+                CoroutineScope(Dispatchers.IO).launch {
+                    val result = runCatching {
+                        VaultSessionSync(applicationContext) { token }.inspectVaultLinks()
                     }
                     runOnUiThread { onComplete(result) }
                 }
@@ -348,6 +362,7 @@ private fun MeetingNoteHome(
     onUploadSyncTest: (Uri, (Result<String>) -> Unit) -> Unit,
     onRestoreSyncTest: (Uri?, (Result<AudioSelection>) -> Unit) -> Unit,
     onImportRemoteSessions: ((Result<com.donglq.meetingnote.sync.VaultImportSummary>) -> Unit) -> Unit,
+    onInspectVaultLinks: ((Result<List<com.donglq.meetingnote.sync.VaultLinkGroup>>) -> Unit) -> Unit,
     onAutoSyncCheck: (Uri, (Result<AudioSelection?>) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
@@ -410,6 +425,8 @@ private fun MeetingNoteHome(
     var showOneDriveDialog by remember { mutableStateOf(false) }
     var syncTestStatus by remember { mutableStateOf<String?>(null) }
     var vaultInventorySummary by remember { mutableStateOf<com.donglq.meetingnote.sync.VaultImportSummary?>(null) }
+    var vaultLinkDiagnostics by remember { mutableStateOf<List<com.donglq.meetingnote.sync.VaultLinkGroup>?>(null) }
+    var vaultLinkDiagnosticStatus by remember { mutableStateOf<String?>(null) }
     var syncAutoEnabled by remember {
         mutableStateOf(context.getSharedPreferences("meetingnote_sync", android.content.Context.MODE_PRIVATE)
             .getBoolean("auto_sync_enabled", false))
