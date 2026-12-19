@@ -174,10 +174,7 @@ internal class VaultSessionSync(
                 val newestSession = matching.filter { it.sessionId == newestSessionIds.single() }
                 val highestRevision = newestSession.maxOf { it.revision }
                 val heads = newestSession.filter { it.revision == highestRevision }
-                check(heads.size == 1) {
-                    "Có nhiều nhánh cùng phiên bản của phiên họp mới nhất; dữ liệu được giữ nguyên."
-                }
-                heads.single()
+                resolveEquivalentHead(heads, key, provider)
             }
             restoreSelected(selected, preferredAudioUri, key, provider)
         } finally {
