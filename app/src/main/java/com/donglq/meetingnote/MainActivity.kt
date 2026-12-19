@@ -409,6 +409,7 @@ private fun MeetingNoteHome(
     var showVaultDialog by remember { mutableStateOf(false) }
     var showOneDriveDialog by remember { mutableStateOf(false) }
     var syncTestStatus by remember { mutableStateOf<String?>(null) }
+    var vaultInventorySummary by remember { mutableStateOf<com.donglq.meetingnote.sync.VaultImportSummary?>(null) }
     var syncAutoEnabled by remember {
         mutableStateOf(context.getSharedPreferences("meetingnote_sync", android.content.Context.MODE_PRIVATE)
             .getBoolean("auto_sync_enabled", false))
@@ -1330,19 +1331,38 @@ private fun MeetingNoteHome(
                             }
                         }
                     }) { Text("Nhập phiên họp mới nhất từ OneDrive") }
-                    OutlinedButton(onClick = {
-                        syncTestStatus = "Đang quét Vault và nhập các phiên mới…"
-                        onImportRemoteSessions { result ->
-                            result.onSuccess { summary ->
-                                scope.launch {
-                                    savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
+                    OutlinedButton(
+                        onClick = {
+                            vaultInventorySummary = null
+                            syncTestStatus = "Đang quét Vault và nhập các phiên mới…"
+                            onImportRemoteSessions { result ->
+                                result.onSuccess { summary ->
+                                    vaultInventorySummary = summary
+                                    scope.launch {
+                                        savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
+                                    }
+                                    syncTestStatus = "Đã quét Vault: nhập ${summary.imported} phiên mới; ${summary.alreadyPresent} phiên đã có; ${summary.conflicts} xung đột; ${summary.failed} lỗi."
+                                }.onFailure { error ->
+                                    syncTestStatus = "Chưa nhập được danh mục Vault: ${error.localizedMessage ?: "Lỗi đồng bộ."}"
                                 }
-                                syncTestStatus = "Đã quét Vault: nhập ${summary.imported} phiên mới; ${summary.alreadyPresent} phiên đã có; ${summary.conflicts} xung đột; ${summary.failed} lỗi."
-                            }.onFailure { error ->
-                                syncTestStatus = "Chưa nhập được danh mục Vault: ${error.localizedMessage ?: "Lỗi đồng bộ."}"
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Nhập tất cả phiên mới từ OneDrive", textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                    vaultInventorySummary?.let { summary ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Kiểm kê Vault", fontWeight = FontWeight.SemiBold)
+                                Text("Tổng phiên trên OneDrive: ${summary.remoteSessions}")
+                                Text("Đã có trên thiết bị: ${summary.localLinked}")
+                                Text("Phiên mới cần nhập: ${summary.remoteOnly}")
+                                Text("Đã nhập lần này: ${summary.imported} · Xung đột: ${summary.conflicts} · Lỗi: ${summary.failed}")
+                                Text("Lưu ý: số “đã có” dựa trên mã phiên đã liên kết với Vault; phiên chỉ lưu cục bộ chưa tải lên không nằm trong thống kê này.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                    }) { Text("Nhập tất cả phiên mới từ OneDrive") }
+                    }
                 }
             },
             confirmButton = {
