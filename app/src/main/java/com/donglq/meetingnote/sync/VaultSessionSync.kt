@@ -316,6 +316,48 @@ internal class VaultSessionSync(
         }
     }
 
+    /**
+     * Read-only local-to-Vault link diagnostics. Meeting titles and filenames stay on device.
+     */
+    suspend fun inspectVaultLinks(): List<VaultLinkGroup> = withContext(Dispatchers.IO) {
+        check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
+        val key = vault.unlockOnThisDevice()
+        val provider = OneDriveGraphStorageProvider(accessToken)
+        try {
+            val remote = findRemoteManifests(provider, key).groupBy { it.sessionId }
+            val localSessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
+            val linked = localSessions.mapNotNull { session ->
+                val metadata = readSyncMetadata(session.audioUri) ?: return@mapNotNull null
+                if (metadata.sessionId !in remote) return@mapNotNull null
+                val versions = remote.getValue(metadata.sessionId)
+                val latestRevision = versions.maxOfOrNull { it.revision } ?: metadata.revision
+                VaultLocalRecord(
+                    title = session.title.ifBlank { "(Chưa đặt tiêu đề)" },
+                    audioName = session.audioName,
+                    noteCount = session.noteCount,
+                    hasTranscript = session.hasTranscript,
+                    localRevision = metadata.revision,
+                    remoteRevision = latestRevision,
+                    updatedAt = session.updatedAt
+                ).let { metadata.sessionId to it }
+            }
+            linked.groupBy({ it.first }, { it.second })
+                .map { (sessionId, records) ->
+                    val latestRevision = remote[sessionId]?.maxOfOrNull { it.revision } ?: 0L
+                    VaultLinkGroup(
+                        sessionIdHint = sessionId.takeLast(8),
+                        remoteRevision = latestRevision,
+                        localRecords = records.sortedByDescending { it.updatedAt }
+                    )
+                }
+                .sortedWith(compareByDescending<VaultLinkGroup> { it.localRecords.size }
+                    .thenBy { it.sessionIdHint })
+        } finally {
+            key.fill(0)
+            provider.close()
+        }
+    }
+
     private suspend fun findRemoteManifests(
         provider: OneDriveGraphStorageProvider,
         key: ByteArray
