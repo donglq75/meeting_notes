@@ -1218,6 +1218,7 @@ private fun MeetingNoteHome(
                         if (!range.collapsed) {
                             val quote = transcriptText.substring(range.min, range.max).trim()
                             if (quote.isNotBlank()) {
+                                markSessionEdited()
                                 transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex)
                                 meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
                                 transcriptFieldValue = TextFieldValue(
