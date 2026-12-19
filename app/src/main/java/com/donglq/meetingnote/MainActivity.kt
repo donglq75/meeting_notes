@@ -492,12 +492,16 @@ private fun MeetingNoteHome(
         mutableStateOf(context.getSharedPreferences("meetingnote_sync", android.content.Context.MODE_PRIVATE)
             .getBoolean("auto_sync_enabled", false))
     }
+    // A remote restore is not a user edit. Do not immediately publish editor state
+    // back to OneDrive until the user makes a deliberate change after the restore.
+    var suppressAutoUploadUntilUserEdit by remember { mutableStateOf(false) }
     var publicStorageStatus by remember { mutableStateOf<String?>(null) }
     var publicStorageTree by remember { mutableStateOf(context.getSharedPreferences("meetingnote_storage", android.content.Context.MODE_PRIVATE).getString("music_tree_uri", null)?.let(Uri::parse)) }
     var personalNotePreview by remember { mutableStateOf<PersonalReviewNote?>(null) }
     var notePendingDeletion by remember { mutableStateOf<PersonalReviewNote?>(null) }
     var transcriptTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val density = androidx.compose.ui.platform.LocalDensity.current.density
+    fun markSessionEdited() { suppressAutoUploadUntilUserEdit = false }
 
     val musicFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -677,8 +681,8 @@ private fun MeetingNoteHome(
         timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges,
         transcriptSegments, workspaceLoadedFor, isRecording, isRecordingPaused) {
         val audio = selectedAudio
-        if (!syncAutoEnabled || audio == null || workspaceLoadedFor != audio.uri.toString() ||
-            isRecording || isRecordingPaused) return@LaunchedEffect
+        if (!syncAutoEnabled || suppressAutoUploadUntilUserEdit || audio == null ||
+            workspaceLoadedFor != audio.uri.toString() || isRecording || isRecordingPaused) return@LaunchedEffect
         delay(2500)
         onUploadSyncTest(audio.uri) { result ->
             syncTestStatus = result.fold(
@@ -696,6 +700,7 @@ private fun MeetingNoteHome(
             onAutoSyncCheck(audio.uri) { result ->
                 result.onSuccess { restored ->
                     if (restored != null && syncAutoEnabled && selectedAudio?.uri == audio.uri) {
+                        suppressAutoUploadUntilUserEdit = true
                         // The restored audio keeps the same local URI; bump a refresh key
                         // so the open editor reloads workspace/transcript from disk.
                         workspaceLoadedFor = null
@@ -819,7 +824,19 @@ private fun MeetingNoteHome(
             }) {
                 Icon(Icons.Default.GraphicEq, contentDescription = "Mở danh sách phiên họp", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(23.dp))
             }
-            Text("MeetingNote", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+            Text("Mnote", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+            if (selectedAudio != null) {
+                Text(
+                    meetingTitle.ifBlank { "Chưa đặt tên" },
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
             if (selectedAudio != null && !isRecording && !isRecordingPaused) {
                 IconButton(onClick = {
                     renameMeetingDraft = meetingTitle
@@ -899,7 +916,7 @@ private fun MeetingNoteHome(
                         val result = asrEngine.transcribe(input, "audio/*") { value ->
                             scope.launch(Dispatchers.Main) { asrProgress = value.coerceIn(0f, 1f) }
                         }
-                        transcriptSegments = result.segments; transcriptText = formatTranscriptSegments(result.segments)
+                        markSessionEdited(); transcriptSegments = result.segments; transcriptText = formatTranscriptSegments(result.segments)
                         withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
                         transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng." else "Hoàn tất · ${result.segments.size} đoạn"
                     } catch (error: Exception) {
@@ -1074,7 +1091,7 @@ private fun MeetingNoteHome(
                                                 val word = selectedMainText.trim()
                                                 val tag = "#" + word.replace(Regex("\\s+"), "_").replace(Regex("[^\\p{L}\\p{N}_]"), "")
                                                 val existing = meetingKeywords.split(Regex("\\s+")).filter { it.isNotBlank() }
-                                                if (tag.length > 1 && existing.none { it.equals(tag, ignoreCase = true) }) meetingKeywords = (existing + tag).joinToString(" ")
+                                                if (tag.length > 1 && existing.none { it.equals(tag, ignoreCase = true) }) { markSessionEdited(); meetingKeywords = (existing + tag).joinToString(" ") }
                                                 selectedMainText = ""
                                                 itemSelection = itemSelection.copy(selection = TextRange.Zero)
                                             },
@@ -1145,7 +1162,7 @@ private fun MeetingNoteHome(
                     }
                 }
                 OutlinedTextField(
-                    value = meetingKeywords, onValueChange = { meetingKeywords = it },
+                    value = meetingKeywords, onValueChange = { markSessionEdited(); meetingKeywords = it },
                     modifier = Modifier.fillMaxWidth().weight(1f), placeholder = { Text("Chọn từ khóa từ nội dung chính, ví dụ #TienDo #ChiPhi…") },
                     textStyle = MaterialTheme.typography.bodySmall,
                     maxLines = 4
@@ -1220,9 +1237,12 @@ private fun MeetingNoteHome(
                     if (!range.collapsed) {
                         val start = range.min.coerceIn(0, transcriptText.length)
                         val end = range.max.coerceIn(start, transcriptText.length)
-                        if (end > start) hiddenTranscriptRanges = if (showHiddenTranscript)
+                        if (end > start) {
+                            markSessionEdited()
+                            hiddenTranscriptRanges = if (showHiddenTranscript)
                             hiddenTranscriptRanges.filterNot { it.start < end && it.end > start }
                         else (hiddenTranscriptRanges + TranscriptHiddenRange(start, end)).distinctBy { it.start to it.end }
+                        }
                         selectedTranscriptText = ""
                         transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
                             if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges), selection = TextRange(start))
@@ -1272,7 +1292,7 @@ private fun MeetingNoteHome(
             confirmButton = {
                 TextButton(onClick = {
                     val index = personalReviewNotes.indexOfFirst { it == note }
-                    if (index >= 0) personalReviewNotes = personalReviewNotes.toMutableList().also { it.removeAt(index) }
+                    if (index >= 0) { markSessionEdited(); personalReviewNotes = personalReviewNotes.toMutableList().also { it.removeAt(index) } }
                     if (personalNotePreview == note) personalNotePreview = null
                     notePendingDeletion = null
                 }) { Text("Xóa") }
@@ -1296,6 +1316,7 @@ private fun MeetingNoteHome(
             },
             confirmButton = {
                 TextButton(onClick = {
+                    markSessionEdited()
                     meetingTitle = renameMeetingDraft.trim()
                     showRenameMeetingDialog = false
                 }, enabled = renameMeetingDraft.trim().isNotEmpty()) {
@@ -1664,6 +1685,7 @@ private fun MeetingNoteHome(
                             selectedTranscriptText.trim(), "Ghi chú", reviewNoteDraft.trim(),
                             start, end, anchorContext
                         )
+                        markSessionEdited()
                         personalReviewNotes = if (editIndex != null && editIndex in personalReviewNotes.indices) {
                             personalReviewNotes.toMutableList().also { it[editIndex] = updated }
                         } else personalReviewNotes + updated
