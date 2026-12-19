@@ -1367,7 +1367,9 @@ private fun MeetingNoteHome(
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text("Kiểm kê Vault", fontWeight = FontWeight.SemiBold)
                                 Text("Tổng phiên đang có trên thiết bị: ${summary.localTotal}")
-                                Text("Trong đó đã liên kết Vault: ${summary.localLinked}")
+                                Text("Bản ghi cục bộ có liên kết Vault: ${summary.localLinkedRecords}")
+                                Text("Số phiên Vault duy nhất đã liên kết: ${summary.localLinked}")
+                                Text("Bản ghi liên kết trùng: ${summary.localDuplicateLinks}")
                                 Text("Chỉ lưu cục bộ, chưa liên kết: ${summary.localUnlinked}")
                                 Text("Đã liên kết nhưng không thấy trên Vault: ${summary.localMissingRemote}")
                                 Text("Tổng phiên trên OneDrive: ${summary.remoteSessions}")
