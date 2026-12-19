@@ -260,7 +260,7 @@ internal class VaultSessionSync(
         saveTranscriptDraft(audioUri.toString(), outputFile.name, segments)
         writeSyncMetadata(audioUri.toString(), SyncMetadata(sessionId, revision, restoredFingerprint))
         audio.fill(0)
-        RestoredSession(outputFile, workspace, segments)
+        return RestoredSession(outputFile, workspace, segments)
     }
 
     /**
