@@ -197,6 +197,7 @@ class MainActivity : ComponentActivity() {
                         onRestoreSyncTest = ::restoreSyncTestRecording,
                         onImportRemoteSessions = ::importRemoteSessions,
                         onInspectVaultLinks = ::inspectVaultLinks,
+                        onInspectVaultConflicts = ::inspectVaultConflicts,
                         onAutoSyncCheck = ::checkAndRestoreRemoteUpdate
                     )
                 }
@@ -228,6 +229,19 @@ class MainActivity : ComponentActivity() {
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
                         VaultSessionSync(applicationContext) { token }.inspectVaultLinks()
+                    }
+                    runOnUiThread { onComplete(result) }
+                }
+            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
+        }
+    }
+
+    private fun inspectVaultConflicts(onComplete: (Result<List<com.donglq.meetingnote.sync.VaultConflictReport>>) -> Unit) {
+        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
+            tokenResult.onSuccess { token ->
+                CoroutineScope(Dispatchers.IO).launch {
+                    val result = runCatching {
+                        VaultSessionSync(applicationContext) { token }.inspectVaultConflicts()
                     }
                     runOnUiThread { onComplete(result) }
                 }
@@ -366,6 +380,7 @@ private fun MeetingNoteHome(
     onRestoreSyncTest: (Uri?, (Result<AudioSelection>) -> Unit) -> Unit,
     onImportRemoteSessions: ((Result<com.donglq.meetingnote.sync.VaultImportSummary>) -> Unit) -> Unit,
     onInspectVaultLinks: ((Result<List<com.donglq.meetingnote.sync.VaultLinkGroup>>) -> Unit) -> Unit,
+    onInspectVaultConflicts: ((Result<List<com.donglq.meetingnote.sync.VaultConflictReport>>) -> Unit) -> Unit,
     onAutoSyncCheck: (Uri, (Result<AudioSelection?>) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
@@ -430,6 +445,8 @@ private fun MeetingNoteHome(
     var vaultInventorySummary by remember { mutableStateOf<com.donglq.meetingnote.sync.VaultImportSummary?>(null) }
     var vaultLinkDiagnostics by remember { mutableStateOf<List<com.donglq.meetingnote.sync.VaultLinkGroup>?>(null) }
     var vaultLinkDiagnosticStatus by remember { mutableStateOf<String?>(null) }
+    var vaultConflictDiagnostics by remember { mutableStateOf<List<com.donglq.meetingnote.sync.VaultConflictReport>?>(null) }
+    var vaultConflictDiagnosticStatus by remember { mutableStateOf<String?>(null) }
     var syncAutoEnabled by remember {
         mutableStateOf(context.getSharedPreferences("meetingnote_sync", android.content.Context.MODE_PRIVATE)
             .getBoolean("auto_sync_enabled", false))
@@ -1426,6 +1443,60 @@ private fun MeetingNoteHome(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Chi tiết liên kết Vault") }
+                    OutlinedButton(
+                        onClick = {
+                            vaultConflictDiagnostics = null
+                            vaultConflictDiagnosticStatus = "Đang đọc và kiểm tra các bản trùng revision cao nhất trên Vault…"
+                            onInspectVaultConflicts { result ->
+                                result.onSuccess { reports ->
+                                    vaultConflictDiagnostics = reports
+                                    vaultConflictDiagnosticStatus = if (reports.isEmpty()) {
+                                        "Không tìm thấy phiên có nhiều manifest cùng revision cao nhất."
+                                    } else {
+                                        "Đã kiểm tra ${reports.size} nhóm xung đột. Chỉ đọc; không sửa hoặc xóa dữ liệu."
+                                    }
+                                }.onFailure { error ->
+                                    vaultConflictDiagnosticStatus = "Không kiểm tra được: ${error.localizedMessage ?: "Lỗi OneDrive."}"
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Đọc chi tiết xung đột Vault") }
+                    vaultConflictDiagnosticStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    vaultConflictDiagnostics?.let { reports ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Báo cáo xung đột (chỉ đọc)", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Dấu vân tay được tính trên audio đã giải mã cùng workspace và transcript; nội dung cuộc họp không hiển thị hoặc gửi đi.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                reports.forEach { report ->
+                                    Divider()
+                                    Text("Mã Vault …${report.sessionIdHint} · revision ${report.revision}",
+                                        fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        if (report.identicalPayload) "Kết quả: các bản có payload giống nhau."
+                                        else "Kết quả: payload khác nhau hoặc có bản chưa xác minh được.",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    report.manifests.forEachIndexed { index, manifest ->
+                                        Text(
+                                            "${index + 1}. Object …${manifest.objectHint} · cập nhật ${manifest.updatedAt} · ${manifest.chunkCount} chunk · ${manifest.audioLength} byte",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                        Text(
+                                            if (manifest.verified) "Đã đọc đủ audio · SHA-256 ${manifest.fingerprint}"
+                                            else "Chưa xác minh được nội dung audio",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     vaultLinkDiagnosticStatus?.let { status ->
                         Text(status, style = MaterialTheme.typography.bodySmall)
                     }
