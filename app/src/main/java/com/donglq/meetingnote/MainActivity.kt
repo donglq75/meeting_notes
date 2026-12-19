@@ -1099,6 +1099,7 @@ private fun MeetingNoteHome(
                                             modifier = Modifier.size(40.dp)
                                         ) { Icon(Icons.Default.Tag, contentDescription = "Thêm từ đang chọn vào hashtag", modifier = Modifier.size(22.dp)) }
                                         IconButton(onClick = {
+                                             markSessionEdited()
                                             meetingNotes = meetingNotes.split("\n").filterIndexed { i, _ -> i != index }.joinToString("\n")
                                             selectedMainText = ""
                                         }, modifier = Modifier.size(40.dp)) {
