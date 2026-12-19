@@ -1,0 +1,47 @@
+# Thiết kế đồng bộ nhiều thiết bị
+
+## Mục tiêu
+
+MeetingNote đồng bộ toàn bộ phiên họp giữa các thiết bị đã mở cùng Vault. OneDrive là nơi vận chuyển/lưu trữ ciphertext, không phải nơi xử lý nội dung.
+
+## Ranh giới bảo mật
+
+- Audio, transcript, workspace, ghi chú, highlight, hashtag, tên phiên họp và metadata đồng bộ đều được mã hóa trên thiết bị trước khi gửi.
+- Tên object trên OneDrive là mã ngẫu nhiên; metadata Graph chỉ gồm thông tin vận chuyển như kích thước, eTag và thời điểm sửa.
+- Recovery Key và DEK không bao giờ được gửi lên Graph.
+- Sync OFF không lên lịch upload/download tự động. Ghi âm, ASR và lưu nội bộ vẫn hoạt động bình thường.
+- Không xóa object cloud chỉ vì một thiết bị không còn thấy file cục bộ.
+
+## Mô hình phiên bản và xung đột
+
+Mỗi phiên họp có session ID ổn định và mỗi lần thay đổi tạo revision ID mới. Manifest mã hóa mang:
+- revision ID và parent revision ID;
+- device ID ngẫu nhiên riêng cho cài đặt;
+- sequence tăng đơn điệu trên thiết bị tạo revision;
+- tombstone tường minh khi người dùng xóa phiên họp;
+- danh sách object audio chunk và dữ liệu workspace/transcript.
+
+Không dùng đồng hồ hệ thống để quyết định bản nào thắng. Nếu một revision là con trực tiếp của revision còn lại, có thể áp dụng theo thứ tự nhân quả. Nếu hai thiết bị cùng sửa từ một revision cha, giữ cả hai nhánh và báo xung đột; không tự ghi đè. Xóa-vs-sửa cũng là xung đột cần xác nhận.
+
+## Chu trình đồng bộ dự kiến
+
+1. Khi người dùng bật Sync ON, xác nhận tài khoản OneDrive và Vault đã sẵn sàng; chạy một lượt reconcile ban đầu.
+2. Tạo encrypted inventory/index để phát hiện phiên họp mới, thay đổi và tombstone mà không lộ tên hay ID có nghĩa trên cloud.
+3. Tạo hàng đợi local-first; thay đổi khi offline được giữ lại để retry.
+4. Worker chạy khi có mạng, dùng MSAL lấy token im lặng. Không chạy khi Sync OFF.
+5. Upload audio theo chunk mã hóa, xác minh integrity, sau đó upload manifest commit cuối cùng.
+6. Download vào file tạm, xác minh GCM tag/hash/đủ chunk rồi mới atomically đưa vào kho local.
+7. Áp dụng tombstone chỉ khi causality xác nhận; giữ tombstone đủ lâu để thiết bị offline quay lại nhận được.
+8. Khi lỗi hoặc xung đột, giữ dữ liệu local và remote; hiển thị trạng thái dễ hiểu để người dùng xử lý.
+
+## Các pha triển khai
+
+- Pha A: mô hình revision nhân quả và unit tests cho quyết định an toàn (đã bắt đầu).
+- Pha B: encrypted inventory, device identity, revision chain và tombstone.
+- Pha C: local session scanner, hàng đợi thay đổi và full reconciliation.
+- Pha D: công tắc ON/OFF, Sync Now, WorkManager, retry/backoff và trạng thái UI.
+- Pha E: kiểm thử hai thiết bị thật gồm tạo mới, sửa tuần tự, sửa đồng thời, xóa, offline/online, cài mới/khôi phục.
+
+## Trạng thái triển khai hiện tại
+
+Các thao tác upload/restore hiện có mới là đồng bộ thủ công cho một phiên họp được chọn. Chúng chưa phải cơ chế tự động đồng bộ toàn bộ Vault. Mô hình nhân quả trong `VaultSyncReconciler` là nền tảng kiểm thử; chưa được nối vào luồng upload/restore hoặc UI. Không bật Sync ON cho đến khi encrypted inventory, tombstone và conflict handling hoàn tất.
