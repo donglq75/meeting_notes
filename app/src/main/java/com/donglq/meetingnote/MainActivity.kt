@@ -803,7 +803,7 @@ private fun MeetingNoteHome(
                                 },
                                 readOnly = true,
                                 visualTransformation = TranscriptNoteMarkerTransformation(personalReviewNotes, markerTransparent = true),
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier.fillMaxWidth().wrapContentHeight()
                                     .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
                                     .padding(start = 8.dp, top = 6.dp, end = 6.dp, bottom = 6.dp),
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
