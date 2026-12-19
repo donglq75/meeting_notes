@@ -1355,11 +1355,14 @@ private fun MeetingNoteHome(
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text("Kiểm kê Vault", fontWeight = FontWeight.SemiBold)
+                                Text("Tổng phiên đang có trên thiết bị: ${summary.localTotal}")
+                                Text("Trong đó đã liên kết Vault: ${summary.localLinked}")
+                                Text("Chỉ lưu cục bộ, chưa liên kết: ${summary.localUnlinked}")
+                                Text("Đã liên kết nhưng không thấy trên Vault: ${summary.localMissingRemote}")
                                 Text("Tổng phiên trên OneDrive: ${summary.remoteSessions}")
-                                Text("Đã có trên thiết bị: ${summary.localLinked}")
-                                Text("Phiên mới cần nhập: ${summary.remoteOnly}")
+                                Text("Phiên trên Vault chưa có ở thiết bị: ${summary.remoteOnly}")
                                 Text("Đã nhập lần này: ${summary.imported} · Xung đột: ${summary.conflicts} · Lỗi: ${summary.failed}")
-                                Text("Lưu ý: số “đã có” dựa trên mã phiên đã liên kết với Vault; phiên chỉ lưu cục bộ chưa tải lên không nằm trong thống kê này.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Kiểm kê chỉ đọc; không xóa hoặc ghi đè phiên nào. Phiên cục bộ chưa liên kết chưa thể đối chiếu với thiết bị kia.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
