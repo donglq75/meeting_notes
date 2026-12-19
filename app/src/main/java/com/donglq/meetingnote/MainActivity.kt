@@ -192,6 +192,7 @@ class MainActivity : ComponentActivity() {
                     ,
                         onUploadSyncTest = ::uploadSyncTestRecording,
                         onRestoreSyncTest = ::restoreSyncTestRecording,
+                        onImportRemoteSessions = ::importRemoteSessions,
                         onAutoSyncCheck = ::checkAndRestoreRemoteUpdate
                     )
                 }
@@ -242,6 +243,19 @@ class MainActivity : ComponentActivity() {
                     val result = runCatching {
                         val restored = VaultSessionSync(applicationContext) { token }.restore(preferredAudioUri?.toString())
                         AudioSelection(Uri.fromFile(restored.audioFile), restored.audioFile.name, restored.audioFile.length())
+                    }
+                    runOnUiThread { onComplete(result) }
+                }
+            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
+        }
+    }
+
+    private fun importRemoteSessions(onComplete: (Result<com.donglq.meetingnote.sync.VaultImportSummary>) -> Unit) {
+        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
+            tokenResult.onSuccess { token ->
+                CoroutineScope(Dispatchers.IO).launch {
+                    val result = runCatching {
+                        VaultSessionSync(applicationContext) { token }.importMissingRemoteSessions()
                     }
                     runOnUiThread { onComplete(result) }
                 }
@@ -333,6 +347,7 @@ private fun MeetingNoteHome(
     onConnectOneDrive: () -> Unit,
     onUploadSyncTest: (Uri, (Result<String>) -> Unit) -> Unit,
     onRestoreSyncTest: (Uri?, (Result<AudioSelection>) -> Unit) -> Unit,
+    onImportRemoteSessions: ((Result<com.donglq.meetingnote.sync.VaultImportSummary>) -> Unit) -> Unit,
     onAutoSyncCheck: (Uri, (Result<AudioSelection?>) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
@@ -1315,6 +1330,19 @@ private fun MeetingNoteHome(
                             }
                         }
                     }) { Text("Nhập phiên họp mới nhất từ OneDrive") }
+                    OutlinedButton(onClick = {
+                        syncTestStatus = "Đang quét Vault và nhập các phiên mới…"
+                        onImportRemoteSessions { result ->
+                            result.onSuccess { summary ->
+                                scope.launch {
+                                    savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
+                                }
+                                syncTestStatus = "Đã quét Vault: nhập ${summary.imported} phiên mới; ${summary.alreadyPresent} phiên đã có; ${summary.conflicts} xung đột; ${summary.failed} lỗi."
+                            }.onFailure { error ->
+                                syncTestStatus = "Chưa nhập được danh mục Vault: ${error.localizedMessage ?: "Lỗi đồng bộ."}"
+                            }
+                        }
+                    }) { Text("Nhập tất cả phiên mới từ OneDrive") }
                 }
             },
             confirmButton = {
