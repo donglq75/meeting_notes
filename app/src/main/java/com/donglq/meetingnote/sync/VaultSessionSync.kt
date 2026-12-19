@@ -576,6 +576,22 @@ internal data class VaultImportSummary(
     val localDuplicateLinks: Int = 0
 )
 
+internal data class VaultLocalRecord(
+    val title: String,
+    val audioName: String,
+    val noteCount: Int,
+    val hasTranscript: Boolean,
+    val localRevision: Long,
+    val remoteRevision: Long,
+    val updatedAt: Long
+)
+
+internal data class VaultLinkGroup(
+    val sessionIdHint: String,
+    val remoteRevision: Long,
+    val localRecords: List<VaultLocalRecord>
+)
+
 internal data class RestoredSession(
     val audioFile: File,
     val workspace: MeetingWorkspace,
