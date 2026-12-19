@@ -282,11 +282,17 @@ internal class VaultSessionSync(
             var alreadyPresent = 0
             var conflicts = 0
             var failed = 0
-            for ((sessionId, versions) in remote.groupBy { it.sessionId }) {
+            val groupedRemote = remote.groupBy { it.sessionId }
+            val remoteSessions = groupedRemote.size
+            var localLinked = 0
+            var remoteOnly = 0
+            for ((sessionId, versions) in groupedRemote) {
                 if (sessionId in localIds) {
                     alreadyPresent++
+                    localLinked++
                     continue
                 }
+                remoteOnly++
                 val highest = versions.maxOfOrNull { it.revision } ?: continue
                 val heads = versions.filter { it.revision == highest }
                 if (heads.size != 1) {
@@ -297,7 +303,7 @@ internal class VaultSessionSync(
                     .onSuccess { imported++ }
                     .onFailure { failed++ }
             }
-            VaultImportSummary(imported, alreadyPresent, conflicts, failed)
+            VaultImportSummary(imported, alreadyPresent, conflicts, failed, remoteSessions, localLinked, remoteOnly)
         } finally {
             key.fill(0)
             provider.close()
@@ -507,7 +513,15 @@ internal class VaultSessionSync(
     }
 }
 
-internal data class VaultImportSummary(val imported: Int, val alreadyPresent: Int, val conflicts: Int, val failed: Int)
+internal data class VaultImportSummary(
+    val imported: Int,
+    val alreadyPresent: Int,
+    val conflicts: Int,
+    val failed: Int,
+    val remoteSessions: Int = 0,
+    val localLinked: Int = 0,
+    val remoteOnly: Int = 0
+)
 
 internal data class RestoredSession(
     val audioFile: File,
