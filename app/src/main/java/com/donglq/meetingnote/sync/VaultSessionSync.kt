@@ -286,7 +286,9 @@ internal class VaultSessionSync(
             var failed = 0
             val groupedRemote = remote.groupBy { it.sessionId }
             val remoteSessions = groupedRemote.size
-            val localLinked = localMetadata.values.count { it in groupedRemote }
+            val localLinkedRecords = localMetadata.values.count { it in groupedRemote }
+            val localLinked = localMetadata.values.filter { it in groupedRemote }.toSet().size
+            val localDuplicateLinks = localLinkedRecords - localLinked
             val localUnlinked = localSessions.count { it.audioUri !in localMetadata }
             val localMissingRemote = localMetadata.values.count { it !in groupedRemote }
             var remoteOnly = 0
@@ -307,7 +309,7 @@ internal class VaultSessionSync(
                     .onFailure { failed++ }
             }
             VaultImportSummary(imported, alreadyPresent, conflicts, failed, remoteSessions, localLinked, remoteOnly,
-                localSessions.size, localUnlinked, localMissingRemote)
+                localSessions.size, localUnlinked, localMissingRemote, localLinkedRecords, localDuplicateLinks)
         } finally {
             key.fill(0)
             provider.close()
@@ -527,7 +529,9 @@ internal data class VaultImportSummary(
     val remoteOnly: Int = 0,
     val localTotal: Int = 0,
     val localUnlinked: Int = 0,
-    val localMissingRemote: Int = 0
+    val localMissingRemote: Int = 0,
+    val localLinkedRecords: Int = 0,
+    val localDuplicateLinks: Int = 0
 )
 
 internal data class RestoredSession(
