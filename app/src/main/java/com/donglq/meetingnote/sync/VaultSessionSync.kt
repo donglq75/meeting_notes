@@ -137,15 +137,18 @@ internal class VaultSessionSync(
         }
     }
 
-    suspend fun restore(): RestoredSession = withContext(Dispatchers.IO) {
+    suspend fun restore(preferredAudioUri: String? = null): RestoredSession = withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
+        val localMetadata = preferredAudioUri?.let { readSyncMetadata(it)
+            ?: error("Thiết bị chưa có định danh đồng bộ cho phiên họp này.") }
         val key = vault.unlockOnThisDevice()
         val provider = OneDriveGraphStorageProvider(accessToken)
         try {
             val candidates = findRemoteManifests(provider, key)
-            val selected = candidates.maxWithOrNull(
-                compareBy<RemoteManifest> { it.updatedAt }.thenBy { it.revision }
-            ) ?: error("Chưa tìm thấy phiên họp đầy đủ trên OneDrive.")
+            val matching = localMetadata?.let { meta -> candidates.filter { it.sessionId == meta.sessionId } } ?: candidates
+            val selected = matching.maxWithOrNull(
+                compareBy<RemoteManifest> { it.revision }.thenBy { it.updatedAt }
+            ) ?: error("Chưa tìm thấy phiên họp tương ứng trên OneDrive.")
             val manifest = selected.manifest
             val sessionId = selected.sessionId
             val revision = selected.revision
@@ -188,12 +191,16 @@ internal class VaultSessionSync(
 
             val directory = File(app.filesDir, "recordings").apply { mkdirs() }
             val name = safeName(manifest.optString("audioName"))
-            val outputFile = File(directory, "Restored_${System.currentTimeMillis()}_$name")
-            outputFile.writeBytes(audio)
-            audio.fill(0)
+            val preferredFile = preferredAudioUri?.let { Uri.parse(it) }?.takeIf { it.scheme == "file" }
+                ?.path?.let(::File)?.takeIf { it.isFile }
+            val existingFile = preferredFile ?: directory.listFiles()
+                ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
+                ?.firstOrNull { file ->
+                    readSyncMetadata(Uri.fromFile(file).toString())?.sessionId == sessionId
+                }
+            val outputFile = existingFile ?: File(directory, "Restored_${System.currentTimeMillis()}_$name")
             val audioUri = Uri.fromFile(outputFile)
             val workspace = workspaceFromJson(manifest.optJSONObject("workspace") ?: JSONObject())
-            saveMeetingWorkspace(app, audioUri.toString(), workspace)
             val segments = buildList {
                 val array = manifest.optJSONArray("transcript") ?: JSONArray()
                 for (i in 0 until array.length()) {
@@ -202,8 +209,12 @@ internal class VaultSessionSync(
                         item.optString("text"), item.optString("speakerId").takeIf { it.isNotBlank() && it != "null" }))
                 }
             }
+            val restoredFingerprint = sessionFingerprint(audio, workspace, segments)
+            outputFile.writeBytes(audio)
+            saveMeetingWorkspace(app, audioUri.toString(), workspace)
             saveTranscriptDraft(audioUri.toString(), outputFile.name, segments)
-            writeSyncMetadata(audioUri.toString(), SyncMetadata(sessionId, revision, sessionFingerprint(audio, workspace, segments)))
+            writeSyncMetadata(audioUri.toString(), SyncMetadata(sessionId, revision, restoredFingerprint))
+            audio.fill(0)
             RestoredSession(outputFile, workspace, segments)
         } finally {
             key.fill(0)
