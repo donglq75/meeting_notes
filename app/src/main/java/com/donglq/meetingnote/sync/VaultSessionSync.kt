@@ -188,7 +188,7 @@ internal class VaultSessionSync(
         }
     }
 
-    private fun restoreSelected(
+    private suspend fun restoreSelected(
         selected: RemoteManifest,
         preferredAudioUri: String?,
         key: ByteArray,
