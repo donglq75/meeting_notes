@@ -425,7 +425,7 @@ internal class VaultSessionSync(
                         updatedAt = item.updatedAt,
                         chunkCount = item.manifest.optJSONArray("chunkIds")?.length() ?: 0,
                         audioLength = item.manifest.optLong("audioLength", -1L),
-                        fingerprint = checked.getOrNull()?.take(16) ?: "",
+                        fingerprint = checked.getOrNull() ?: "",
                         verified = checked.isSuccess
                     )
                 }.let { manifests ->
