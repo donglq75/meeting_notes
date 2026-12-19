@@ -273,23 +273,26 @@ internal class VaultSessionSync(
         val provider = OneDriveGraphStorageProvider(accessToken)
         try {
             val remote = findRemoteManifests(provider, key)
-            val localIds = File(app.filesDir, "session_sync").listFiles()
-                ?.filter { it.isFile && it.name.startsWith("sync_") && it.extension == "json" }
-                ?.mapNotNull { file ->
-                    runCatching { JSONObject(file.readText(Charsets.UTF_8)).optString("sessionId").takeIf(String::isNotBlank) }.getOrNull()
-                }?.toSet().orEmpty()
+            // Compare the actual local meeting list with Vault-linked session IDs.
+            // A local-only session has no sync metadata and is never uploaded or deleted by this scan.
+            val localSessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
+            val localMetadata = localSessions.mapNotNull { session ->
+                readSyncMetadata(session.audioUri)?.let { session.audioUri to it.sessionId }
+            }.toMap()
+            val localIds = localMetadata.values.toSet()
             var imported = 0
             var alreadyPresent = 0
             var conflicts = 0
             var failed = 0
             val groupedRemote = remote.groupBy { it.sessionId }
             val remoteSessions = groupedRemote.size
-            var localLinked = 0
+            val localLinked = localMetadata.values.count { it in groupedRemote }
+            val localUnlinked = localSessions.count { it.audioUri !in localMetadata }
+            val localMissingRemote = localMetadata.values.count { it !in groupedRemote }
             var remoteOnly = 0
             for ((sessionId, versions) in groupedRemote) {
                 if (sessionId in localIds) {
                     alreadyPresent++
-                    localLinked++
                     continue
                 }
                 remoteOnly++
@@ -303,7 +306,8 @@ internal class VaultSessionSync(
                     .onSuccess { imported++ }
                     .onFailure { failed++ }
             }
-            VaultImportSummary(imported, alreadyPresent, conflicts, failed, remoteSessions, localLinked, remoteOnly)
+            VaultImportSummary(imported, alreadyPresent, conflicts, failed, remoteSessions, localLinked, remoteOnly,
+                localSessions.size, localUnlinked, localMissingRemote)
         } finally {
             key.fill(0)
             provider.close()
@@ -520,7 +524,10 @@ internal data class VaultImportSummary(
     val failed: Int,
     val remoteSessions: Int = 0,
     val localLinked: Int = 0,
-    val remoteOnly: Int = 0
+    val remoteOnly: Int = 0,
+    val localTotal: Int = 0,
+    val localUnlinked: Int = 0,
+    val localMissingRemote: Int = 0
 )
 
 internal data class RestoredSession(
