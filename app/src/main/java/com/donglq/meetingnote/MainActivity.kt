@@ -127,6 +127,9 @@ import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.net.InetAddress
+import java.net.URL
+import java.net.HttpURLConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -198,6 +201,7 @@ class MainActivity : ComponentActivity() {
                         onImportRemoteSessions = ::importRemoteSessions,
                         onInspectVaultLinks = ::inspectVaultLinks,
                         onInspectVaultConflicts = ::inspectVaultConflicts,
+                        onNetworkDiagnostic = ::runNetworkDiagnostic,
                         onAutoSyncCheck = ::checkAndRestoreRemoteUpdate
                     )
                 }
@@ -246,6 +250,42 @@ class MainActivity : ComponentActivity() {
                     runOnUiThread { onComplete(result) }
                 }
             }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
+        }
+    }
+
+    /** Read-only connectivity probe: system DNS + unauthenticated HTTPS to Microsoft Graph. No meeting data or tokens. */
+    private fun runNetworkDiagnostic(onComplete: (Result<String>) -> Unit) {
+        CoroutineScope(Dispatchers.IO).launch {
+            val report = runCatching {
+                val addresses = try {
+                    InetAddress.getAllByName("graph.microsoft.com")
+                } catch (error: Throwable) {
+                    throw IllegalStateException("DNS hệ thống: THẤT BẠI (" + error.javaClass.simpleName + ": " + (error.message ?: "không rõ lỗi") + ").", error)
+                }
+                if (addresses.isEmpty()) throw IllegalStateException("DNS hệ thống: không trả về địa chỉ IP.")
+                val dnsLine = "DNS hệ thống: OK (tìm thấy " + addresses.size + " địa chỉ)."
+                val connection = (URL("https://graph.microsoft.com/v1.0/").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 12000
+                    readTimeout = 12000
+                    instanceFollowRedirects = false
+                    setRequestProperty("Accept", "application/json")
+                }
+                try {
+                    val status = connection.responseCode
+                    val httpsLine = if (status == 401 || status == 403) {
+                        "HTTPS/TLS: OK (Graph phản hồi HTTP " + status + "; chưa gửi thông tin đăng nhập)."
+                    } else {
+                        "HTTPS/TLS: đã kết nối được (Graph phản hồi HTTP " + status + ")."
+                    }
+                    dnsLine + "\n" + httpsLine + "\nPhép thử chỉ đọc; không truy cập Vault và không gửi dữ liệu cuộc họp."
+                } catch (error: Throwable) {
+                    throw IllegalStateException(dnsLine + "\nHTTPS/TLS: THẤT BẠI (" + error.javaClass.simpleName + ": " + (error.message ?: "không rõ lỗi") + ").", error)
+                } finally {
+                    connection.disconnect()
+                }
+            }
+            runOnUiThread { onComplete(report) }
         }
     }
 
@@ -381,6 +421,7 @@ private fun MeetingNoteHome(
     onImportRemoteSessions: ((Result<com.donglq.meetingnote.sync.VaultImportSummary>) -> Unit) -> Unit,
     onInspectVaultLinks: ((Result<List<com.donglq.meetingnote.sync.VaultLinkGroup>>) -> Unit) -> Unit,
     onInspectVaultConflicts: ((Result<List<com.donglq.meetingnote.sync.VaultConflictReport>>) -> Unit) -> Unit,
+    onNetworkDiagnostic: ((Result<String>) -> Unit) -> Unit,
     onAutoSyncCheck: (Uri, (Result<AudioSelection?>) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
@@ -1361,6 +1402,18 @@ private fun MeetingNoteHome(
                         }
                     }
                     syncTestStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("Đã") || it.startsWith("Tự đồng bộ lên") || it.startsWith("Thành công")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
+                    OutlinedButton(
+                        onClick = {
+                            syncTestStatus = "Đang kiểm tra DNS hệ thống và HTTPS tới Microsoft Graph…"
+                            onNetworkDiagnostic { result ->
+                                syncTestStatus = result.fold(
+                                    onSuccess = { it },
+                                    onFailure = { "Kiểm tra mạng thất bại: " + (it.localizedMessage ?: "Lỗi không xác định.") }
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Chẩn đoán kết nối Microsoft Graph (chỉ đọc)") }
                     OutlinedButton(
                         onClick = {
                             val audio = selectedAudio
