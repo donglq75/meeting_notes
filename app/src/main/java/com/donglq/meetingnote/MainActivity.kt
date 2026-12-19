@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
@@ -778,6 +779,7 @@ private fun MeetingNoteHome(
                     BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
                         // Preserve BasicTextField selection while giving every note marker
                         // its own real Compose click target.
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         val markerTargets = remember(transcriptText, personalReviewNotes, transcriptTextLayout) {
                             val layout = transcriptTextLayout
                             if (layout == null) emptyList() else {
@@ -791,7 +793,7 @@ private fun MeetingNoteHome(
                                 }
                             }
                         }
-                        Box(Modifier.fillMaxSize()) {
+                        Box(Modifier.fillMaxWidth().wrapContentHeight()) {
                             BasicTextField(
                                 value = transcriptFieldValue,
                                 onValueChange = { value ->
@@ -819,6 +821,7 @@ private fun MeetingNoteHome(
                                     Text("▲", color = Color(0xFFE0A52B), fontWeight = FontWeight.Bold)
                                 }
                             }
+                        }
                         }
                     }
 
