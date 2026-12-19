@@ -376,6 +376,7 @@ private fun MeetingNoteHome(
     var publicStorageTree by remember { mutableStateOf(context.getSharedPreferences("meetingnote_storage", android.content.Context.MODE_PRIVATE).getString("music_tree_uri", null)?.let(Uri::parse)) }
     var personalNotePreview by remember { mutableStateOf<PersonalReviewNote?>(null) }
     var transcriptTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val density = androidx.compose.ui.platform.LocalDensity.current.density
 
     val musicFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -797,8 +798,14 @@ private fun MeetingNoteHome(
                                         )
                                         val layout = transcriptTextLayout
                                         val noteAtDown = layout?.let { textLayout ->
-                                            val offset = textLayout.getOffsetForPosition(down.position)
-                                            findPersonalNoteAtDisplayOffset(transcriptText, personalReviewNotes, offset)
+                                            findPersonalNoteAtPosition(
+                                                transcriptText,
+                                                personalReviewNotes,
+                                                textLayout,
+                                                down.position.x,
+                                                down.position.y,
+                                                20.dp.value * density
+                                            )
                                         }
                                         if (noteAtDown != null) {
                                             down.consume()
@@ -1532,18 +1539,29 @@ private fun resolvePersonalNoteAnchors(
     end?.takeIf { it in 1..transcript.length }?.let { note to it }
 }
 
-private fun findPersonalNoteAtDisplayOffset(
+private fun findPersonalNoteAtPosition(
     transcript: String,
     notes: List<PersonalReviewNote>,
-    displayOffset: Int
+    layout: TextLayoutResult,
+    touchX: Float,
+    touchY: Float,
+    touchRadiusPx: Float
 ): PersonalReviewNote? {
     val anchors = resolvePersonalNoteAnchors(transcript, notes).sortedBy { it.second }
     var insertedCharacters = 0
     for ((note, anchorEnd) in anchors) {
-        val markerStart = anchorEnd + insertedCharacters
-        // getOffsetForPosition may return the trailing caret offset just after
-        // the triangle glyph, so include the end boundary as part of its hit area.
-        if (displayOffset in markerStart..(markerStart + 2)) return note
+        // The transformation inserts " ▲" after each anchor. Hit-test the
+        // actual triangle glyph's layout box, not the caret offset returned
+        // by getOffsetForPosition (which is ambiguous at line and viewport edges).
+        val triangleOffset = anchorEnd + insertedCharacters + 1
+        if (triangleOffset in 0 until layout.layoutInput.text.length) {
+            val glyph = layout.getBoundingBox(triangleOffset)
+            if (touchX >= glyph.left - touchRadiusPx &&
+                touchX <= glyph.right + touchRadiusPx &&
+                touchY >= glyph.top - touchRadiusPx &&
+                touchY <= glyph.bottom + touchRadiusPx
+            ) return note
+        }
         insertedCharacters += 2
     }
     return null
