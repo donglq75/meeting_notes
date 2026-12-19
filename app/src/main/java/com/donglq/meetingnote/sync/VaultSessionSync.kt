@@ -15,6 +15,8 @@ import com.donglq.meetingnote.security.VaultCrypto
 import com.donglq.meetingnote.sync.provider.OneDriveGraphStorageProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -42,7 +44,8 @@ internal class VaultSessionSync(
         audioName: String,
         workspace: MeetingWorkspace,
         transcript: List<TranscriptSegment>
-    ): String = withContext(Dispatchers.IO) {
+    ): String = UPLOAD_MUTEX.withLock {
+        withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập kho mã hóa." }
         val audio = app.contentResolver.openInputStream(audioUri)?.use { it.readBytes() }
             ?: error("Không đọc được bản ghi.")
@@ -135,6 +138,7 @@ internal class VaultSessionSync(
             key.fill(0)
             provider.close()
         }
+        }
     }
 
     suspend fun restore(preferredAudioUri: String? = null): RestoredSession = withContext(Dispatchers.IO) {
@@ -146,9 +150,33 @@ internal class VaultSessionSync(
         try {
             val candidates = findRemoteManifests(provider, key)
             val matching = localMetadata?.let { meta -> candidates.filter { it.sessionId == meta.sessionId } } ?: candidates
-            val selected = matching.maxWithOrNull(
-                compareBy<RemoteManifest> { it.revision }.thenBy { it.updatedAt }
-            ) ?: error("Chưa tìm thấy phiên họp tương ứng trên OneDrive.")
+            val selected = if (localMetadata != null) {
+                val highestRevision = matching.maxOfOrNull { it.revision }
+                    ?: error("Chưa tìm thấy phiên họp tương ứng trên OneDrive.")
+                val heads = matching.filter { it.revision == highestRevision }
+                check(heads.size == 1) {
+                    "Có nhiều nhánh cùng phiên bản trên OneDrive; dữ liệu được giữ nguyên để tránh ghi đè."
+                }
+                heads.single()
+            } else {
+                // A new meeting normally starts at revision 1. Choosing the largest
+                // revision globally can therefore restore an older, heavily edited meeting.
+                // Select the most recently updated session first, then its highest revision.
+                val newestUpdate = matching.maxOfOrNull { it.updatedAt }
+                    ?: error("Chưa tìm thấy phiên họp nào trên OneDrive.")
+                val newestSessionIds = matching.filter { it.updatedAt == newestUpdate }
+                    .map { it.sessionId }.distinct()
+                check(newestSessionIds.size == 1) {
+                    "Có nhiều phiên họp mới nhất cùng thời điểm; không tự chọn để tránh nhầm dữ liệu."
+                }
+                val newestSession = matching.filter { it.sessionId == newestSessionIds.single() }
+                val highestRevision = newestSession.maxOf { it.revision }
+                val heads = newestSession.filter { it.revision == highestRevision }
+                check(heads.size == 1) {
+                    "Có nhiều nhánh cùng phiên bản của phiên họp mới nhất; dữ liệu được giữ nguyên."
+                }
+                heads.single()
+            }
             val manifest = selected.manifest
             val sessionId = selected.sessionId
             val revision = selected.revision
@@ -413,6 +441,10 @@ internal class VaultSessionSync(
     }
 
     companion object {
+        // Debounced autosave and the manual upload button can request an upload
+        // at nearly the same time. Serialize uploads process-wide so they cannot
+        // both publish the same next revision for one local session.
+        private val UPLOAD_MUTEX = Mutex()
         private const val CHUNK_BYTES = 2 * 1024 * 1024
         private val CHUNK_MAGIC = "MNCHUNK1".toByteArray(Charsets.US_ASCII)
         private val MANIFEST_MAGIC = "MNMANIFEST1".toByteArray(Charsets.US_ASCII)
