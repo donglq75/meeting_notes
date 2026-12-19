@@ -1370,6 +1370,7 @@ private fun MeetingNoteHome(
                                 Text("Bản ghi cục bộ có liên kết Vault: ${summary.localLinkedRecords}")
                                 Text("Số phiên Vault duy nhất đã liên kết: ${summary.localLinked}")
                                 Text("Bản ghi liên kết trùng: ${summary.localDuplicateLinks}")
+                                Text("Số phiên liên kết được tính theo mã Vault duy nhất; bản ghi trùng được thống kê riêng.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text("Chỉ lưu cục bộ, chưa liên kết: ${summary.localUnlinked}")
                                 Text("Đã liên kết nhưng không thấy trên Vault: ${summary.localMissingRemote}")
                                 Text("Tổng phiên trên OneDrive: ${summary.remoteSessions}")
