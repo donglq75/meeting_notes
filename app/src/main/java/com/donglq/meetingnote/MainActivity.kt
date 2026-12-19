@@ -81,6 +81,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -495,6 +498,35 @@ private fun MeetingNoteHome(
             selection = safeSelection
         )
         if (transcriptChanged) selectedTranscriptText = ""
+    }
+
+    // Persist the open meeting synchronously from the Activity lifecycle when Android
+    // backgrounds the screen (including automatic screen lock). lifecycleScope survives
+    // ON_STOP and is cancelled only if the Activity is destroyed.
+    val lifecycleActivity = context as? ComponentActivity
+    DisposableEffect(lifecycleActivity, selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords,
+        timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges,
+        transcriptSegments, workspaceLoadedFor, isRecording, isRecordingPaused) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                val audio = selectedAudio
+                if (audio != null && workspaceLoadedFor == audio.uri.toString()) {
+                    val workspace = MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords,
+                        timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges)
+                    val transcriptSnapshot = transcriptSegments.toList()
+                    lifecycleActivity?.lifecycleScope?.launch(Dispatchers.IO) {
+                        runCatching {
+                            saveMeetingWorkspace(context, audio.uri.toString(), workspace)
+                            if (transcriptSnapshot.isNotEmpty()) {
+                                saveTranscriptDraft(context, audio, transcriptSnapshot)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        lifecycleActivity?.lifecycle?.addObserver(observer)
+        onDispose { lifecycleActivity?.lifecycle?.removeObserver(observer) }
     }
 
     LaunchedEffect(isRecording) {
