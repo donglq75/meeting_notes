@@ -494,14 +494,14 @@ private fun MeetingNoteHome(
     }
     // A remote restore is not a user edit. Do not immediately publish editor state
     // back to OneDrive until the user makes a deliberate change after the restore.
-    var suppressAutoUploadUntilUserEdit by remember { mutableStateOf(false) }
+    var suppressAutoUploadForUri by remember { mutableStateOf<String?>(null) }
     var publicStorageStatus by remember { mutableStateOf<String?>(null) }
     var publicStorageTree by remember { mutableStateOf(context.getSharedPreferences("meetingnote_storage", android.content.Context.MODE_PRIVATE).getString("music_tree_uri", null)?.let(Uri::parse)) }
     var personalNotePreview by remember { mutableStateOf<PersonalReviewNote?>(null) }
     var notePendingDeletion by remember { mutableStateOf<PersonalReviewNote?>(null) }
     var transcriptTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val density = androidx.compose.ui.platform.LocalDensity.current.density
-    fun markSessionEdited() { suppressAutoUploadUntilUserEdit = false }
+    fun markSessionEdited() { suppressAutoUploadForUri = null }
 
     val musicFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -681,7 +681,7 @@ private fun MeetingNoteHome(
         timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges,
         transcriptSegments, workspaceLoadedFor, isRecording, isRecordingPaused) {
         val audio = selectedAudio
-        if (!syncAutoEnabled || suppressAutoUploadUntilUserEdit || audio == null ||
+        if (!syncAutoEnabled || suppressAutoUploadForUri == audio?.uri?.toString() || audio == null ||
             workspaceLoadedFor != audio.uri.toString() || isRecording || isRecordingPaused) return@LaunchedEffect
         delay(2500)
         onUploadSyncTest(audio.uri) { result ->
@@ -700,7 +700,7 @@ private fun MeetingNoteHome(
             onAutoSyncCheck(audio.uri) { result ->
                 result.onSuccess { restored ->
                     if (restored != null && syncAutoEnabled && selectedAudio?.uri == audio.uri) {
-                        suppressAutoUploadUntilUserEdit = true
+                        suppressAutoUploadForUri = restored.uri.toString()
                         // The restored audio keeps the same local URI; bump a refresh key
                         // so the open editor reloads workspace/transcript from disk.
                         workspaceLoadedFor = null
@@ -1456,6 +1456,7 @@ private fun MeetingNoteHome(
                         syncTestStatus = "Đang tìm và giải mã phiên họp…"
                         onRestoreSyncTest(selectedAudio?.uri) { result ->
                             result.onSuccess { restored ->
+                                suppressAutoUploadForUri = restored.uri.toString()
                                 workspaceLoadedFor = null
                                 selectedAudio = restored
                                 remoteRefreshVersion += 1
@@ -1469,6 +1470,7 @@ private fun MeetingNoteHome(
                         syncTestStatus = "Đang tìm phiên họp mới nhất trên OneDrive…"
                         onRestoreSyncTest(null) { result ->
                             result.onSuccess { restored ->
+                                suppressAutoUploadForUri = restored.uri.toString()
                                 workspaceLoadedFor = null
                                 selectedAudio = restored
                                 remoteRefreshVersion += 1
