@@ -1301,7 +1301,20 @@ private fun MeetingNoteHome(
                                 syncTestStatus = "Chưa khôi phục được: ${error.localizedMessage ?: "Chưa tìm thấy phiên họp."}"
                             }
                         }
-                    }) { Text("Tải phiên bản mới nhất từ OneDrive") }
+                    }) { Text("Khôi phục phiên đang chọn từ OneDrive") }
+                    OutlinedButton(onClick = {
+                        syncTestStatus = "Đang tìm phiên họp mới nhất trên OneDrive…"
+                        onRestoreSyncTest(null) { result ->
+                            result.onSuccess { restored ->
+                                workspaceLoadedFor = null
+                                selectedAudio = restored
+                                remoteRefreshVersion += 1
+                                syncTestStatus = "Đã nhập và mở phiên họp mới nhất từ OneDrive: ${restored.name}"
+                            }.onFailure { error ->
+                                syncTestStatus = "Chưa nhập được phiên họp mới: ${error.localizedMessage ?: "Chưa tìm thấy phiên họp."}"
+                            }
+                        }
+                    }) { Text("Nhập phiên họp mới nhất từ OneDrive") }
                 }
             },
             confirmButton = {
