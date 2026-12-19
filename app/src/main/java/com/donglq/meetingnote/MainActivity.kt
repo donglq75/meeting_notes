@@ -1379,6 +1379,68 @@ private fun MeetingNoteHome(
                             maxLines = 2
                         )
                     }
+                    OutlinedButton(
+                        onClick = {
+                            vaultLinkDiagnostics = null
+                            vaultLinkDiagnosticStatus = "Đang đối chiếu liên kết cục bộ với Vault…"
+                            onInspectVaultLinks { result ->
+                                result.onSuccess { groups ->
+                                    vaultLinkDiagnostics = groups
+                                    vaultLinkDiagnosticStatus = "Đã kiểm tra ${groups.size} mã Vault. Chỉ đọc, không thay đổi dữ liệu."
+                                }.onFailure { error ->
+                                    vaultLinkDiagnosticStatus = "Chưa kiểm tra được liên kết: ${error.localizedMessage ?: "Lỗi OneDrive."}"
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Chi tiết liên kết Vault") }
+                    vaultLinkDiagnosticStatus?.let { status ->
+                        Text(status, style = MaterialTheme.typography.bodySmall)
+                    }
+                    vaultLinkDiagnostics?.let { groups ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(
+                                Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text("Đối chiếu từng mã Vault", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Tên phiên và tên tệp dưới đây chỉ đọc từ thiết bị này. Không có thao tác sửa, gộp hoặc xóa.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (groups.isEmpty()) {
+                                    Text("Không tìm thấy bản ghi cục bộ đang liên kết với các mã Vault.")
+                                } else {
+                                    groups.forEach { group ->
+                                        Divider()
+                                        Text(
+                                            "Mã Vault …${group.sessionIdHint} · ${group.localRecords.size} bản ghi cục bộ · revision Vault ${group.remoteRevision}",
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        group.localRecords.forEachIndexed { index, record ->
+                                            Column(
+                                                Modifier.fillMaxWidth().padding(start = 8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text("${index + 1}. ${record.title}", fontWeight = FontWeight.Medium)
+                                                Text("Tệp: ${record.audioName}", style = MaterialTheme.typography.bodySmall)
+                                                Text(
+                                                    "Ghi chú: ${record.noteCount} · Bản chép lời: ${if (record.hasTranscript) "Có" else "Chưa có"}",
+                                                    style = MaterialTheme.typography.bodySmall
+                                                )
+                                                Text(
+                                                    "Revision cục bộ: ${record.localRevision} · Revision Vault mới nhất: ${record.remoteRevision}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     vaultInventorySummary?.let { summary ->
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
