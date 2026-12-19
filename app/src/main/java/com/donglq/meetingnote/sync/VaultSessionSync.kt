@@ -192,7 +192,7 @@ internal class VaultSessionSync(
             val directory = File(app.filesDir, "recordings").apply { mkdirs() }
             val name = safeName(manifest.optString("audioName"))
             val preferredFile = preferredAudioUri?.let { Uri.parse(it) }?.takeIf { it.scheme == "file" }
-                ?.path?.let(::File)?.takeIf { it.isFile }
+                ?.path?.let { File(it) }?.takeIf { it.isFile }
             val existingFile = preferredFile ?: directory.listFiles()
                 ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
                 ?.firstOrNull { file ->
