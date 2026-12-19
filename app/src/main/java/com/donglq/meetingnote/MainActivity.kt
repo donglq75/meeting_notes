@@ -225,7 +225,7 @@ class MainActivity : ComponentActivity() {
                         val sync = VaultSessionSync(applicationContext) { token }
                         if (!sync.hasRemoteUpdate(uri.toString())) null
                         else {
-                            val restored = sync.restore()
+                            val restored = sync.restore(uri.toString())
                             AudioSelection(Uri.fromFile(restored.audioFile), restored.audioFile.name, restored.audioFile.length())
                         }
                     }
@@ -380,6 +380,7 @@ private fun MeetingNoteHome(
     var recordingStartedAtElapsed by remember { mutableStateOf<Long?>(null) }
     var segmentAnnotations by remember { mutableStateOf<Map<String, SegmentAnnotation>>(emptyMap()) }
     var workspaceLoadedFor by remember { mutableStateOf<String?>(null) }
+    var remoteRefreshVersion by remember { mutableStateOf(0) }
     var exportTextPending by remember { mutableStateOf<String?>(null) }
     var pendingAudioExcerptRanges by remember { mutableStateOf<List<AudioExcerptRange>>(emptyList()) }
     var audioExcerptStatus by remember { mutableStateOf<String?>(null) }
@@ -483,7 +484,7 @@ private fun MeetingNoteHome(
         }
     }
 
-    LaunchedEffect(selectedAudio?.uri) {
+    LaunchedEffect(selectedAudio?.uri, remoteRefreshVersion) {
         val audio = selectedAudio ?: return@LaunchedEffect
         val audioKey = audio.uri.toString()
 
@@ -572,7 +573,11 @@ private fun MeetingNoteHome(
             onAutoSyncCheck(audio.uri) { result ->
                 result.onSuccess { restored ->
                     if (restored != null && syncAutoEnabled && selectedAudio?.uri == audio.uri) {
+                        // The restored audio keeps the same local URI; bump a refresh key
+                        // so the open editor reloads workspace/transcript from disk.
+                        workspaceLoadedFor = null
                         selectedAudio = restored
+                        remoteRefreshVersion += 1
                         syncTestStatus = "Đã nhận phiên bản mới từ thiết bị còn lại."
                     }
                 }.onFailure { error ->
