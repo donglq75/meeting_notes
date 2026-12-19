@@ -403,18 +403,20 @@ internal class VaultSessionSync(
         return found
     }
 
-    suspend fun hasRemoteUpdate(audioUri: String): Boolean = withContext(Dispatchers.IO) {
-        val local = readSyncMetadata(audioUri) ?: return@withContext false
-        check(vault.hasVault()) { "Thiết bị chưa thiết lập kho mã hóa." }
-        val key = vault.unlockOnThisDevice()
-        val provider = OneDriveGraphStorageProvider(accessToken)
-        try {
-            val heads = findRemoteManifests(provider, key).filter { it.sessionId == local.sessionId }
-            if (heads.isEmpty()) return@withContext false
-            val highest = heads.maxOf { it.revision }
-            check(heads.count { it.revision == highest } == 1) { "Có xung đột phiên bản trên OneDrive; dữ liệu cục bộ được giữ nguyên." }
-            highest > local.revision
-        } finally { key.fill(0); provider.close() }
+    suspend fun hasRemoteUpdate(audioUri: String): Boolean = UPLOAD_MUTEX.withLock {
+        withContext(Dispatchers.IO) {
+            val local = readSyncMetadata(audioUri) ?: return@withContext false
+            check(vault.hasVault()) { "Thiết bị chưa thiết lập kho mã hóa." }
+            val key = vault.unlockOnThisDevice()
+            val provider = OneDriveGraphStorageProvider(accessToken)
+            try {
+                val heads = findRemoteManifests(provider, key).filter { it.sessionId == local.sessionId }
+                if (heads.isEmpty()) return@withContext false
+                val highest = heads.maxOf { it.revision }
+                check(heads.count { it.revision == highest } == 1) { "Có xung đột phiên bản trên OneDrive; dữ liệu cục bộ được giữ nguyên." }
+                highest > local.revision
+            } finally { key.fill(0); provider.close() }
+        }
     }
 
     private fun sessionFingerprint(audio: ByteArray, workspace: MeetingWorkspace, transcript: List<TranscriptSegment>): String {
