@@ -1353,7 +1353,7 @@ private fun MeetingNoteHome(
                             }
                         },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Text(
                             "Nhập tất cả phiên mới\ntừ OneDrive",
