@@ -507,7 +507,9 @@ internal class VaultSessionSync(
     }
 }
 
-internal data class VaultImportSummary(val imported: Int, val alreadyPresent: Int, val conflicts: Int, val failed: Int)\n\ninternal data class RestoredSession(
+internal data class VaultImportSummary(val imported: Int, val alreadyPresent: Int, val conflicts: Int, val failed: Int)
+
+internal data class RestoredSession(
     val audioFile: File,
     val workspace: MeetingWorkspace,
     val transcript: List<TranscriptSegment>
