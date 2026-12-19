@@ -235,12 +235,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun restoreSyncTestRecording(onComplete: (Result<AudioSelection>) -> Unit) {
+    private fun restoreSyncTestRecording(preferredAudioUri: Uri?, onComplete: (Result<AudioSelection>) -> Unit) {
         oneDriveAuthManager.acquireTokenSilently { tokenResult ->
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
-                        val restored = VaultSessionSync(applicationContext) { token }.restore()
+                        val restored = VaultSessionSync(applicationContext) { token }.restore(preferredAudioUri?.toString())
                         AudioSelection(Uri.fromFile(restored.audioFile), restored.audioFile.name, restored.audioFile.length())
                     }
                     runOnUiThread { onComplete(result) }
@@ -332,7 +332,7 @@ private fun MeetingNoteHome(
     oneDriveStatus: String,
     onConnectOneDrive: () -> Unit,
     onUploadSyncTest: (Uri, (Result<String>) -> Unit) -> Unit,
-    onRestoreSyncTest: ((Result<AudioSelection>) -> Unit) -> Unit,
+    onRestoreSyncTest: (Uri?, (Result<AudioSelection>) -> Unit) -> Unit,
     onAutoSyncCheck: (Uri, (Result<AudioSelection?>) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
@@ -1291,9 +1291,11 @@ private fun MeetingNoteHome(
                     ) { Text("Tải toàn bộ phiên họp lên (mã hóa)") }
                     OutlinedButton(onClick = {
                         syncTestStatus = "Đang tìm và giải mã phiên họp…"
-                        onRestoreSyncTest { result ->
+                        onRestoreSyncTest(selectedAudio?.uri) { result ->
                             result.onSuccess { restored ->
+                                workspaceLoadedFor = null
                                 selectedAudio = restored
+                                remoteRefreshVersion += 1
                                 syncTestStatus = "Thành công: đã khôi phục audio, transcript, highlight, note và hashtag. Bạn có thể mở phiên họp để kiểm tra."
                             }.onFailure { error ->
                                 syncTestStatus = "Chưa khôi phục được: ${error.localizedMessage ?: "Chưa tìm thấy phiên họp."}"
