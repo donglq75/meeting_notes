@@ -375,6 +375,7 @@ private fun MeetingNoteHome(
     var publicStorageStatus by remember { mutableStateOf<String?>(null) }
     var publicStorageTree by remember { mutableStateOf(context.getSharedPreferences("meetingnote_storage", android.content.Context.MODE_PRIVATE).getString("music_tree_uri", null)?.let(Uri::parse)) }
     var personalNotePreview by remember { mutableStateOf<PersonalReviewNote?>(null) }
+    var notePendingDeletion by remember { mutableStateOf<PersonalReviewNote?>(null) }
     var transcriptTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val density = androidx.compose.ui.platform.LocalDensity.current.density
 
@@ -775,48 +776,50 @@ private fun MeetingNoteHome(
                     }
                 } else {
                     BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
-                        BasicTextField(
-                            value = transcriptFieldValue,
-                            onValueChange = { value ->
-                                transcriptFieldValue = value
-                                val selection = value.selection
-                                selectedTranscriptText = if (!selection.collapsed) value.text.substring(selection.min, selection.max) else ""
-                            },
-                            readOnly = true,
-                            visualTransformation = TranscriptNoteMarkerTransformation(personalReviewNotes),
-                            modifier = Modifier.fillMaxSize()
-                                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
-                                .padding(start = 8.dp, top = 6.dp, end = 6.dp, bottom = 6.dp)
-                                .pointerInput(personalReviewNotes, transcriptTextLayout) {
-                                    awaitEachGesture {
-                                        // Inspect the Initial pass so BasicTextField cannot consume a
-                                        // tap on the marker before we can open its note. Non-marker
-                                        // taps are left untouched for normal text selection.
-                                        val down = awaitFirstDown(
-                                            pass = PointerEventPass.Initial,
-                                            requireUnconsumed = false
-                                        )
-                                        val layout = transcriptTextLayout
-                                        val noteAtDown = layout?.let { textLayout ->
-                                            findPersonalNoteAtPosition(
-                                                transcriptText,
-                                                personalReviewNotes,
-                                                textLayout,
-                                                down.position.x,
-                                                down.position.y,
-                                                20.dp.value * density
-                                            )
-                                        }
-                                        if (noteAtDown != null) {
-                                            down.consume()
-                                            personalNotePreview = noteAtDown
-                                        }
-                                    }
+                        // Preserve BasicTextField selection while giving every note marker
+                        // its own real Compose click target.
+                        val markerTargets = remember(transcriptText, personalReviewNotes, transcriptTextLayout) {
+                            val layout = transcriptTextLayout
+                            if (layout == null) emptyList() else {
+                                val anchors = resolvePersonalNoteAnchors(transcriptText, personalReviewNotes).sortedBy { it.second }
+                                var insertedCharacters = 0
+                                anchors.mapNotNull { (note, anchorEnd) ->
+                                    val triangleOffset = anchorEnd + insertedCharacters + 1
+                                    val glyph = if (triangleOffset in 0 until layout.layoutInput.text.length) layout.getBoundingBox(triangleOffset) else null
+                                    insertedCharacters += 2
+                                    glyph?.let { Triple(note, it.left, it.top) }
+                                }
+                            }
+                        }
+                        Box(Modifier.fillMaxSize()) {
+                            BasicTextField(
+                                value = transcriptFieldValue,
+                                onValueChange = { value ->
+                                    transcriptFieldValue = value
+                                    val selection = value.selection
+                                    selectedTranscriptText = if (!selection.collapsed) value.text.substring(selection.min, selection.max) else ""
                                 },
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                            onTextLayout = { transcriptTextLayout = it }
-                        )
+                                readOnly = true,
+                                visualTransformation = TranscriptNoteMarkerTransformation(personalReviewNotes, markerTransparent = true),
+                                modifier = Modifier.fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
+                                    .padding(start = 8.dp, top = 6.dp, end = 6.dp, bottom = 6.dp),
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                                onTextLayout = { transcriptTextLayout = it }
+                            )
+                            markerTargets.forEach { target ->
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = (8f + target.second / density - 18f).dp, y = (6f + target.third / density - 18f).dp)
+                                        .size(36.dp)
+                                        .clickable { personalNotePreview = target.first },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("▲", color = Color(0xFFE0A52B), fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     }
 
                 }
@@ -1069,7 +1072,25 @@ private fun MeetingNoteHome(
                 Text("Ghi chú", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 Text(note.note, style = MaterialTheme.typography.bodyMedium)
             } },
-            confirmButton = { TextButton(onClick = { personalNotePreview = null }) { Text("Đóng") } })
+            confirmButton = { TextButton(onClick = { personalNotePreview = null }) { Text("Đóng") } },
+            dismissButton = { TextButton(onClick = { notePendingDeletion = note }) { Text("Xóa ghi chú") } })
+    }
+
+    notePendingDeletion?.let { note ->
+        AlertDialog(
+            onDismissRequest = { notePendingDeletion = null },
+            title = { Text("Xóa ghi chú?") },
+            text = { Text("Chỉ ghi chú cá nhân này và dấu đánh dấu của nó sẽ bị xóa. Bản chép lời và nội dung cuộc họp vẫn được giữ nguyên.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val index = personalReviewNotes.indexOfFirst { it == note }
+                    if (index >= 0) personalReviewNotes = personalReviewNotes.toMutableList().also { it.removeAt(index) }
+                    if (personalNotePreview == note) personalNotePreview = null
+                    notePendingDeletion = null
+                }) { Text("Xóa") }
+            },
+            dismissButton = { TextButton(onClick = { notePendingDeletion = null }) { Text("Hủy") } }
+        )
     }
 
     if (showRenameMeetingDialog) {
@@ -1281,7 +1302,7 @@ private fun MeetingNoteHome(
                                     showSavedNotesDialog = false
                                     showReviewDialog = true
                                 }) { Text("Sửa") }
-                                TextButton(onClick = { personalReviewNotes = personalReviewNotes.filterIndexed { i, _ -> i != index } }) { Text("Xóa") }
+                                TextButton(onClick = { notePendingDeletion = item }) { Text("Xóa") }
                             }
                         }
                         Divider()
@@ -1484,7 +1505,8 @@ private fun formatTranscriptSegments(segments: List<TranscriptSegment>): String 
  * saved ASR segments, search text and exports remain free of marker glyphs.
  */
 private class TranscriptNoteMarkerTransformation(
-    private val notes: List<PersonalReviewNote>
+    private val notes: List<PersonalReviewNote>,
+    private val markerTransparent: Boolean = false
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val positions = resolvePersonalNoteAnchors(text.text, notes).map { it.second }.distinct().sorted()
@@ -1495,7 +1517,7 @@ private class TranscriptNoteMarkerTransformation(
             positions.forEach { position ->
                 val safe = position.coerceIn(cursor, text.length)
                 append(text.subSequence(cursor, safe))
-                withStyle(SpanStyle(color = Color(0xFFE0A52B), fontWeight = FontWeight.Bold)) { append(marker) }
+                withStyle(SpanStyle(color = if (markerTransparent) Color.Transparent else Color(0xFFE0A52B), fontWeight = FontWeight.Bold)) { append(marker) }
                 cursor = safe
             }
             append(text.subSequence(cursor, text.length))
