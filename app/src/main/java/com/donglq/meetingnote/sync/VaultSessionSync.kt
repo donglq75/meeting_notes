@@ -403,6 +403,89 @@ internal class VaultSessionSync(
         return found
     }
 
+    /**
+     * Read-only inspection of duplicate highest-revision manifests.
+     * Compares decrypted audio bytes plus encrypted workspace/transcript payloads;
+     * no plaintext leaves this device and no cloud object is modified.
+     */
+    suspend fun inspectVaultConflicts(): List<VaultConflictReport> = withContext(Dispatchers.IO) {
+        check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
+        val key = vault.unlockOnThisDevice()
+        val provider = OneDriveGraphStorageProvider(accessToken)
+        try {
+            findRemoteManifests(provider, key).groupBy { it.sessionId }.flatMap { (sessionId, versions) ->
+                val highest = versions.maxOfOrNull { it.revision } ?: return@flatMap emptyList()
+                val heads = versions.filter { it.revision == highest }
+                if (heads.size < 2) return@flatMap emptyList()
+                heads.map { item ->
+                    val checked = runCatching { inspectManifestPayload(item, key, provider) }
+                    VaultConflictManifest(
+                        objectHint = item.remote.objectId.takeLast(8),
+                        revision = item.revision,
+                        updatedAt = item.updatedAt,
+                        chunkCount = item.manifest.optJSONArray("chunkIds")?.length() ?: 0,
+                        audioLength = item.manifest.optLong("audioLength", -1L),
+                        fingerprint = checked.getOrNull()?.take(16) ?: "",
+                        verified = checked.isSuccess
+                    )
+                }.let { manifests ->
+                    listOf(VaultConflictReport(
+                        sessionIdHint = sessionId.takeLast(8),
+                        revision = highest,
+                        manifests = manifests,
+                        identicalPayload = manifests.all { it.verified } &&
+                            manifests.map { it.fingerprint }.distinct().size == 1
+                    ))
+                }
+            }.sortedBy { it.sessionIdHint }
+        } finally {
+            key.fill(0)
+            provider.close()
+        }
+    }
+
+    private suspend fun inspectManifestPayload(
+        item: RemoteManifest,
+        key: ByteArray,
+        provider: OneDriveGraphStorageProvider
+    ): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val ids = item.manifest.optJSONArray("chunkIds") ?: error("Missing chunks")
+        require(ids.length() > 0) { "Empty audio" }
+        val seen = BooleanArray(ids.length())
+        var totalBytes = 0L
+        for (i in 0 until ids.length()) {
+            val encrypted = provider.downloadObject(ids.getString(i))
+            val plain = try {
+                VaultCrypto.decryptObject(key, encrypted, CHUNK_AAD)
+            } finally {
+                encrypted.fill(0)
+            }
+            try {
+                val input = java.io.DataInputStream(plain.inputStream())
+                val magic = ByteArray(CHUNK_MAGIC.size).also(input::readFully)
+                require(magic.contentEquals(CHUNK_MAGIC)) { "Invalid chunk" }
+                val index = input.readInt()
+                val count = input.readInt()
+                require(count == ids.length() && index in seen.indices && !seen[index]) { "Invalid chunk order" }
+                val audioPart = ByteArray(input.available()).also(input::readFully)
+                digest.update(audioPart)
+                totalBytes += audioPart.size
+                audioPart.fill(0)
+                seen[index] = true
+            } finally {
+                plain.fill(0)
+            }
+        }
+        require(seen.all { it }) { "Missing chunk" }
+        require(totalBytes == item.manifest.optLong("audioLength", -1L)) { "Audio length mismatch" }
+        digest.update(0.toByte())
+        digest.update((item.manifest.optJSONObject("workspace") ?: JSONObject()).toString().toByteArray(Charsets.UTF_8))
+        digest.update(0.toByte())
+        digest.update((item.manifest.optJSONArray("transcript") ?: JSONArray()).toString().toByteArray(Charsets.UTF_8))
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     suspend fun hasRemoteUpdate(audioUri: String): Boolean = UPLOAD_MUTEX.withLock {
         withContext(Dispatchers.IO) {
             val local = readSyncMetadata(audioUri) ?: return@withContext false
@@ -562,6 +645,23 @@ internal class VaultSessionSync(
         private val MANIFEST_AAD = "MeetingNote:SessionManifest:v1".toByteArray(Charsets.US_ASCII)
     }
 }
+
+internal data class VaultConflictManifest(
+    val objectHint: String,
+    val revision: Long,
+    val updatedAt: Long,
+    val chunkCount: Int,
+    val audioLength: Long,
+    val fingerprint: String,
+    val verified: Boolean
+)
+
+internal data class VaultConflictReport(
+    val sessionIdHint: String,
+    val revision: Long,
+    val manifests: List<VaultConflictManifest>,
+    val identicalPayload: Boolean
+)
 
 internal data class VaultImportSummary(
     val imported: Int,
