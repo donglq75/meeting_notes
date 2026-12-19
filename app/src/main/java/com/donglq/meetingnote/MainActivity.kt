@@ -191,7 +191,8 @@ class MainActivity : ComponentActivity() {
                         }
                     ,
                         onUploadSyncTest = ::uploadSyncTestRecording,
-                        onRestoreSyncTest = ::restoreSyncTestRecording
+                        onRestoreSyncTest = ::restoreSyncTestRecording,
+                        onAutoSyncCheck = ::checkAndRestoreRemoteUpdate
                     )
                 }
             }
@@ -209,6 +210,24 @@ class MainActivity : ComponentActivity() {
                         VaultSessionSync(applicationContext) { token }.upload(
                             uri, audio.name, workspace, transcript
                         )
+                    }
+                    runOnUiThread { onComplete(result) }
+                }
+            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
+        }
+    }
+
+    private fun checkAndRestoreRemoteUpdate(uri: Uri, onComplete: (Result<AudioSelection?>) -> Unit) {
+        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
+            tokenResult.onSuccess { token ->
+                CoroutineScope(Dispatchers.IO).launch {
+                    val result = runCatching {
+                        val sync = VaultSessionSync(applicationContext) { token }
+                        if (!sync.hasRemoteUpdate(uri.toString())) null
+                        else {
+                            val restored = sync.restore()
+                            AudioSelection(Uri.fromFile(restored.audioFile), restored.audioFile.name, restored.audioFile.length())
+                        }
                     }
                     runOnUiThread { onComplete(result) }
                 }
@@ -313,7 +332,8 @@ private fun MeetingNoteHome(
     oneDriveStatus: String,
     onConnectOneDrive: () -> Unit,
     onUploadSyncTest: (Uri, (Result<String>) -> Unit) -> Unit,
-    onRestoreSyncTest: ((Result<AudioSelection>) -> Unit) -> Unit
+    onRestoreSyncTest: ((Result<AudioSelection>) -> Unit) -> Unit,
+    onAutoSyncCheck: (Uri, (Result<AudioSelection?>) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -373,6 +393,10 @@ private fun MeetingNoteHome(
     var showVaultDialog by remember { mutableStateOf(false) }
     var showOneDriveDialog by remember { mutableStateOf(false) }
     var syncTestStatus by remember { mutableStateOf<String?>(null) }
+    var syncAutoEnabled by remember {
+        mutableStateOf(context.getSharedPreferences("meetingnote_sync", android.content.Context.MODE_PRIVATE)
+            .getBoolean("auto_sync_enabled", false))
+    }
     var publicStorageStatus by remember { mutableStateOf<String?>(null) }
     var publicStorageTree by remember { mutableStateOf(context.getSharedPreferences("meetingnote_storage", android.content.Context.MODE_PRIVATE).getString("music_tree_uri", null)?.let(Uri::parse)) }
     var personalNotePreview by remember { mutableStateOf<PersonalReviewNote?>(null) }
@@ -522,6 +546,39 @@ private fun MeetingNoteHome(
             if (storageResult != null) publicStorageStatus = storageResult
         } catch (error: Exception) {
             publicStorageStatus = "Không lưu được vào Music/mnote: ${error.localizedMessage ?: error.javaClass.simpleName}"
+        }
+    }
+
+    LaunchedEffect(syncAutoEnabled, selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords,
+        timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges,
+        transcriptSegments, workspaceLoadedFor, isRecording, isRecordingPaused) {
+        val audio = selectedAudio
+        if (!syncAutoEnabled || audio == null || workspaceLoadedFor != audio.uri.toString() ||
+            isRecording || isRecordingPaused) return@LaunchedEffect
+        delay(2500)
+        onUploadSyncTest(audio.uri) { result ->
+            syncTestStatus = result.fold(
+                onSuccess = { "Tự đồng bộ lên OneDrive xong." },
+                onFailure = { "Tự đồng bộ chưa xong: ${it.localizedMessage ?: "Lỗi OneDrive."}" }
+            )
+        }
+    }
+
+    LaunchedEffect(syncAutoEnabled, selectedAudio?.uri) {
+        val audio = selectedAudio ?: return@LaunchedEffect
+        if (!syncAutoEnabled) return@LaunchedEffect
+        while (syncAutoEnabled && selectedAudio?.uri == audio.uri) {
+            delay(15000)
+            onAutoSyncCheck(audio.uri) { result ->
+                result.onSuccess { restored ->
+                    if (restored != null && syncAutoEnabled && selectedAudio?.uri == audio.uri) {
+                        selectedAudio = restored
+                        syncTestStatus = "Đã nhận phiên bản mới từ thiết bị còn lại."
+                    }
+                }.onFailure { error ->
+                    syncTestStatus = "Kiểm tra đồng bộ: ${error.localizedMessage ?: "Chưa kết nối được."}"
+                }
+            }
         }
     }
 
@@ -1198,7 +1255,20 @@ private fun MeetingNoteHome(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(oneDriveStatus)
                     Text("Đăng nhập chỉ cấp quyền cho MeetingNote truy cập tệp OneDrive theo quyền Files.ReadWrite. Toàn bộ phiên họp (audio, transcript, highlight, note và hashtag) được mã hóa ngay trên thiết bị; OneDrive chỉ nhận ciphertext và mã object ngẫu nhiên.", style = MaterialTheme.typography.bodySmall)
-                    syncTestStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("Thành công")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = syncAutoEnabled, onCheckedChange = { enabled ->
+                            syncAutoEnabled = enabled
+                            context.getSharedPreferences("meetingnote_sync", android.content.Context.MODE_PRIVATE)
+                                .edit().putBoolean("auto_sync_enabled", enabled).apply()
+                            syncTestStatus = if (enabled) "Đã bật tự đồng bộ cho phiên đang mở; thiết bị sẽ kiểm tra mỗi 15 giây."
+                                else "Đã tắt tự đồng bộ. Dữ liệu cục bộ vẫn được lưu bình thường."
+                        })
+                        Column(Modifier.weight(1f)) {
+                            Text("Tự động đồng bộ", fontWeight = FontWeight.SemiBold)
+                            Text("Tự tải thay đổi lên và kiểm tra bản mới mỗi 15 giây khi ứng dụng mở.", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    syncTestStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("Đã") || it.startsWith("Tự đồng bộ lên") || it.startsWith("Thành công")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
                     OutlinedButton(
                         onClick = {
                             val audio = selectedAudio
