@@ -66,11 +66,11 @@ internal class VaultSessionSync(
                 nextRevision = 1L
             } else {
                 val heads = remoteManifests.filter { it.sessionId == localMeta.sessionId }
-                val latest = heads.maxByOrNull { it.revision }
+                val highestRevision = heads.maxOfOrNull { it.revision }
                     ?: error("Không tìm thấy phiên bản Vault tương ứng trên OneDrive. Hãy khôi phục lại phiên trước khi tải lên.")
-                check(heads.count { it.revision == latest.revision } == 1) {
-                    "Phát hiện hai bản cập nhật cùng phiên bản. Để tránh ghi đè dữ liệu, hãy khôi phục bản mới nhất trước."
-                }
+                val latest = resolveEquivalentHead(
+                    heads.filter { it.revision == highestRevision }, key, provider
+                )
                 check(latest.revision == localMeta.revision) {
                     "Phiên họp trên OneDrive đã được cập nhật từ thiết bị khác. Hãy khôi phục bản mới nhất trước khi tải thay đổi lên."
                 }
@@ -157,11 +157,9 @@ internal class VaultSessionSync(
             val selected = if (localMetadata != null || targetSessionId != null) {
                 val highestRevision = matching.maxOfOrNull { it.revision }
                     ?: error("Chưa tìm thấy phiên họp tương ứng trên OneDrive.")
-                val heads = matching.filter { it.revision == highestRevision }
-                check(heads.size == 1) {
-                    "Có nhiều nhánh cùng phiên bản trên OneDrive; dữ liệu được giữ nguyên để tránh ghi đè."
-                }
-                heads.single()
+                resolveEquivalentHead(
+                    matching.filter { it.revision == highestRevision }, key, provider
+                )
             } else {
                 // A new meeting normally starts at revision 1. Choosing the largest
                 // revision globally can therefore restore an older, heavily edited meeting.
@@ -300,11 +298,12 @@ internal class VaultSessionSync(
                 remoteOnly++
                 val highest = versions.maxOfOrNull { it.revision } ?: continue
                 val heads = versions.filter { it.revision == highest }
-                if (heads.size != 1) {
+                val selected = runCatching { resolveEquivalentHead(heads, key, provider) }.getOrNull()
+                if (selected == null) {
                     conflicts++
                     continue
                 }
-                runCatching { restoreSelected(heads.single(), null, key, provider) }
+                runCatching { restoreSelected(selected, null, key, provider) }
                     .onSuccess { imported++ }
                     .onFailure { failed++ }
             }
@@ -404,6 +403,29 @@ internal class VaultSessionSync(
     }
 
     /**
+     * Treat concurrent manifests at the same revision as one logical head only
+     * after decrypting and verifying their complete audio/workspace/transcript payloads.
+     * This is read-only: duplicate cloud objects are deliberately retained.
+     */
+    private suspend fun resolveEquivalentHead(
+        heads: List<RemoteManifest>,
+        key: ByteArray,
+        provider: OneDriveGraphStorageProvider
+    ): RemoteManifest {
+        require(heads.isNotEmpty()) { "Không tìm thấy phiên bản Vault." }
+        if (heads.size == 1) return heads.single()
+        val fingerprints = heads.map { item -> inspectManifestPayload(item, key, provider) }
+        check(fingerprints.distinct().size == 1) {
+            "Có nhiều nhánh cùng phiên bản với nội dung khác nhau; dữ liệu cục bộ được giữ nguyên."
+        }
+        // Stable winner: newest timestamp, then object ID. No cloud object is deleted.
+        return heads.sortedWith(
+            compareByDescending<RemoteManifest> { it.updatedAt }
+                .thenBy { it.remote.objectId }
+        ).first()
+    }
+
+    /**
      * Read-only inspection of duplicate highest-revision manifests.
      * Compares decrypted audio bytes plus encrypted workspace/transcript payloads;
      * no plaintext leaves this device and no cloud object is modified.
@@ -496,7 +518,7 @@ internal class VaultSessionSync(
                 val heads = findRemoteManifests(provider, key).filter { it.sessionId == local.sessionId }
                 if (heads.isEmpty()) return@withContext false
                 val highest = heads.maxOf { it.revision }
-                check(heads.count { it.revision == highest } == 1) { "Có xung đột phiên bản trên OneDrive; dữ liệu cục bộ được giữ nguyên." }
+                resolveEquivalentHead(heads.filter { it.revision == highest }, key, provider)
                 highest > local.revision
             } finally { key.fill(0); provider.close() }
         }
