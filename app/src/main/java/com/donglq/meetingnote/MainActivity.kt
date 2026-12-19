@@ -1273,7 +1273,12 @@ private fun MeetingNoteHome(
             onDismissRequest = { showOneDriveDialog = false },
             title = { Text("Kết nối OneDrive") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .heightIn(max = 480.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text(oneDriveStatus)
                     Text("Đăng nhập chỉ cấp quyền cho MeetingNote truy cập tệp OneDrive theo quyền Files.ReadWrite. Toàn bộ phiên họp (audio, transcript, highlight, note và hashtag) được mã hóa ngay trên thiết bị; OneDrive chỉ nhận ciphertext và mã object ngẫu nhiên.", style = MaterialTheme.typography.bodySmall)
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1347,9 +1352,15 @@ private fun MeetingNoteHome(
                                 }
                             }
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
-                        Text("Nhập tất cả phiên mới từ OneDrive", textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        Text(
+                            "Nhập tất cả phiên mới\ntừ OneDrive",
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            softWrap = true,
+                            maxLines = 2
+                        )
                     }
                     vaultInventorySummary?.let { summary ->
                         Card(Modifier.fillMaxWidth()) {
