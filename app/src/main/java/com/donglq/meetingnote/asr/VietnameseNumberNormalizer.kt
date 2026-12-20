@@ -36,8 +36,10 @@ internal object VietnameseNumberNormalizer {
         text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(mét\\s+vuông|m2|m²)")) { value, _ ->
             formatNumber(value) + " m²"
         }
-        text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(bpm|km|kilômét|kilomet|mét|cm|mm|kg|kilôgam|gam)")) { value, match ->
-            formatNumber(value) + " " + match.groupValues[2].lowercase(Locale("vi", "VN"))
+        text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(bpm|km|ki\\s*lô\\s*mét|ki-lô-mét|kilômét|kilomet|mét|cm|mm|kg|kilôgam|gam)")) { value, match ->
+            val spokenUnit = match.groupValues[2].lowercase(Locale("vi", "VN"))
+            val unit = if (spokenUnit == "km" || spokenUnit.contains("lô") || spokenUnit.startsWith("kilô") || spokenUnit == "kilomet") "km" else spokenUnit
+            formatNumber(value) + " " + unit
         }
         text = text.replace(Regex("(?i)\\bbpm(?:\\s+bpm)+"), "bpm")
         return text.replace(Regex("[ \\t]{2,}"), " ").trim()
