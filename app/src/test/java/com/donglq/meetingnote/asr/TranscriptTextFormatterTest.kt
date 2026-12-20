@@ -36,6 +36,16 @@ class TranscriptTextFormatterTest {
     }
 
     @Test
+    fun normalizesHeartRateRangesAndSpokenBpm() {
+        assertEquals(
+            "Hôm nay ngày 20/12/2026 mình đi chạy long run 11 km. Nhịp tim Zone 2: 129–145 bpm.",
+            TranscriptTextFormatter.format(
+                "HÔM NAY NGÀY HAI MƯƠI THÁNG MƯỜI HAI NĂM HAI KHÔNG HAI SÁU MÌNH ĐI CHẠY LONG RUN MƯỜI MỘT KM. NHỊP TIM JOHN HAI MỘT TRĂM HAI MƯƠI CHÍN ĐẾN MỘT TRĂM BỐN MƯƠI LĂM BIT PERMINIT BPM."
+            )
+        )
+    }
+
+    @Test
     fun keepsAmbiguousNumberWordsAndInvalidDatesAsWords() {
         assertEquals("Một số vấn đề cần xem lại.", TranscriptTextFormatter.format("MỘT SỐ VẤN ĐỀ CẦN XEM LẠI."))
         assertEquals("Ngày ba mươi hai tháng một.", TranscriptTextFormatter.format("NGÀY BA MƯƠI HAI THÁNG MỘT."))
