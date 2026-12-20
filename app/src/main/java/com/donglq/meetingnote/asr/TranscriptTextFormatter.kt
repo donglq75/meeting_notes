@@ -32,6 +32,6 @@ object TranscriptTextFormatter {
             )
             result = pattern.replace(result) { acronym }
         }
-        return result
+        return VietnameseNumberNormalizer.normalize(result)
     }
 }
