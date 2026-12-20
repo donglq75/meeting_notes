@@ -21,15 +21,15 @@ internal object VietnameseNumberNormalizer {
         if (input.isBlank()) return input
         var text = normalizeDates(input)
         text = normalizeTimes(text)
-        text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(phần\\s+trăm|%)")) { value -> formatInteger(value) + "%" }
+        text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(phần\\s+trăm|%)")) { value -> formatNumber(value) + "%" }
         text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(đồng|vnđ|vnd)")) { value ->
-            formatInteger(value) + " đồng"
+            formatNumber(value) + " đồng"
         }
         text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(mét\\s+vuông|m2|m²)")) { value ->
-            formatInteger(value) + " m²"
+            formatNumber(value) + " m²"
         }
         text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(km|kilômét|kilomet|mét|cm|mm|kg|kilôgam|gam)")) { value ->
-            formatInteger(value) + " " + it.groupValues[2].lowercase(Locale("vi", "VN"))
+            formatNumber(value) + " " + it.groupValues[2].lowercase(Locale("vi", "VN"))
         }
         return text.replace(Regex("[ \\t]{2,}"), " ").trim()
     }
@@ -74,11 +74,10 @@ internal object VietnameseNumberNormalizer {
         return value.toString().replace('.', ',')
     }
 
-    private fun formatInteger(raw: String): String {
+    private fun formatNumber(raw: String): String {
         val value = parseNumber(raw) ?: return raw
-        if (value % 1.0 != 0.0) return formatRaw(value)
         val symbols = DecimalFormatSymbols(Locale("vi", "VN")).apply { groupingSeparator = '.'; decimalSeparator = ',' }
-        return DecimalFormat("#,##0", symbols).format(value)
+        return DecimalFormat("#,##0.###", symbols).format(value)
     }
 
     private fun parseNumber(raw: String): Double? {
@@ -116,7 +115,7 @@ internal object VietnameseNumberNormalizer {
                 "chín" -> current += 9
                 "mười" -> current = if (current == 0L) 10 else current + 10
                 "mươi" -> current = if (current == 0L) 10 else current * 10
-                "trăm" -> current = (if (current == 0L) 1 else current) * 100
+                "trăm" -> current *= 100
                 "linh", "lẻ" -> Unit
                 "nghìn", "ngàn", "triệu", "tỷ", "tỉ" -> {
                     val scale = when (token) {
