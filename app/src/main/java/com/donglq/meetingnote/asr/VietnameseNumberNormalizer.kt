@@ -22,14 +22,14 @@ internal object VietnameseNumberNormalizer {
         var text = normalizeDates(input)
         text = normalizeTimes(text)
         text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(phần\\s+trăm|%)")) { value, _ -> formatNumber(value) + "%" }
-        text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(đồng|vnđ|vnd)")) { value ->
+        text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(đồng|vnđ|vnd)")) { value, _ ->
             formatNumber(value) + " đồng"
         }
-        text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(mét\\s+vuông|m2|m²)")) { value ->
+        text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(mét\\s+vuông|m2|m²)")) { value, _ ->
             formatNumber(value) + " m²"
         }
-        text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(km|kilômét|kilomet|mét|cm|mm|kg|kilôgam|gam)")) { value ->
-            formatNumber(value) + " " + it.groupValues[2].lowercase(Locale("vi", "VN"))
+        text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(km|kilômét|kilomet|mét|cm|mm|kg|kilôgam|gam)")) { value, match ->
+            formatNumber(value) + " " + match.groupValues[2].lowercase(Locale("vi", "VN"))
         }
         return text.replace(Regex("[ \\t]{2,}"), " ").trim()
     }
@@ -66,7 +66,7 @@ internal object VietnameseNumberNormalizer {
     private fun normalizeWithSuffix(input: String, regex: Regex, render: (String, MatchResult) -> String): String =
         regex.replace(input) { m ->
             val parsed = parseNumber(m.groupValues[1])
-            if (parsed == null || parsed < 0.0) m.value else render(formatRaw(parsed))
+            if (parsed == null || parsed < 0.0) m.value else render(m.groupValues[1], m)
         }
 
     private fun formatRaw(value: Double): String {
