@@ -43,12 +43,22 @@ internal object VietnameseNumberNormalizer {
             val day = parseNumber(m.groupValues[2])?.toInt()
             val month = parseNumber(m.groupValues[3])?.toInt()
             val yearPhrase = m.groupValues[4]
-            val year = if (yearPhrase.isNotBlank()) parseNumber(yearPhrase)?.toInt() else null
+            val year = if (yearPhrase.isNotBlank()) parseYear(yearPhrase) else null
             if (day == null || month == null || day !in 1..31 || month !in 1..12 ||
                 (year != null && year !in 1..9999) || !validDate(day, month, year)) m.value
             else if (year == null) m.groupValues[1] + " " + "%02d/%02d".format(Locale.ROOT, day, month)
             else m.groupValues[1] + " " + "%02d/%02d/%04d".format(Locale.ROOT, day, month, year)
         }
+    }
+
+    /** Accepts both grouped Vietnamese years and digit-by-digit readings such as "hai không hai sáu". */
+    private fun parseYear(raw: String): Int? {
+        val grouped = parseNumber(raw)?.toInt()
+        if (grouped != null && grouped in 1..9999) return grouped
+        val digits = raw.lowercase(Locale("vi", "VN")).trim().split(Regex("\\s+"))
+            .map { smallDigit(it) ?: return null }
+        if (digits.size != 4) return null
+        return digits.joinToString("").toIntOrNull()
     }
 
     private fun validDate(day: Int, month: Int, year: Int?): Boolean {
