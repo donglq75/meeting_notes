@@ -43,8 +43,8 @@ internal object VietnameseNumberNormalizer {
             val year = if (yearPhrase.isNotBlank()) parseNumber(yearPhrase)?.toInt() else null
             if (day == null || month == null || day !in 1..31 || month !in 1..12 ||
                 (year != null && year !in 1..9999) || !validDate(day, month, year)) m.value
-            else if (year == null) "ngày %02d/%02d".format(Locale.ROOT, day, month)
-            else "%02d/%02d/%04d".format(Locale.ROOT, day, month, year)
+            else if (year == null) m.value.substring(0, 4) + " " + "%02d/%02d".format(Locale.ROOT, day, month)
+            else m.value.substring(0, 4) + " " + "%02d/%02d/%04d".format(Locale.ROOT, day, month, year)
         }
     }
 
