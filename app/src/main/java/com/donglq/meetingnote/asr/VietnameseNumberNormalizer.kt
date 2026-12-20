@@ -140,8 +140,8 @@ internal object VietnameseNumberNormalizer {
                 "bảy" -> current += 7
                 "tám" -> current += 8
                 "chín" -> current += 9
-                "mười" -> current = if (current == 0L) 10 else current + 10
-                "mươi" -> current = if (current == 0L) 10 else current * 10
+                "mười" -> current = if (current >= 100L) (current / 100L) * 100L + 10L else if (current == 0L) 10L else current + 10L
+                "mươi" -> current = if (current >= 100L) (current / 100L) * 100L + (current % 100L) * 10L else if (current == 0L) 10L else current * 10L
                 "trăm" -> current *= 100
                 "linh", "lẻ" -> Unit
                 "nghìn", "ngàn", "triệu", "tỷ", "tỉ" -> {
