@@ -10,10 +10,10 @@
     <path
         android:fillColor="#FFFFFFFF"
         android:pathData="M8,21h3v6h-3z M14,15h3v18h-3z M20,11h3v26h-3z M26,17h3v14h-3z M32,21h3v6h-3z" />
-    <!-- Angular white corner patch; the lowercase a is knocked out in blue, with no circular backing. -->
+    <!-- Crisp square corner cutout field: deliberately no circular or rounded backing. -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M34,31 L48,31 L48,48 L31,48 L31,38 C31,34.5 32,32.5 34,31 Z" />
+        android:pathData="M32,32 L48,32 L48,48 L32,48 Z" />
     <path
         android:fillColor="#2563EB"
         android:fillType="evenOdd"
