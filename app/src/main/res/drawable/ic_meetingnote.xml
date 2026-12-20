@@ -10,9 +10,9 @@
     <path
         android:fillColor="#FFFFFFFF"
         android:pathData="M8,21h3v6h-3z M14,15h3v18h-3z M20,11h3v26h-3z M26,17h3v14h-3z M32,21h3v6h-3z" />
-    <!-- Oversized bold lowercase a, replacing the pen; intentionally bleeds off the lower-right edge. -->
+    <!-- White corner field with a blue lowercase-a knockout; the glyph bleeds beyond the lower/right edges. -->
     <path
         android:fillColor="#FFFFFFFF"
         android:fillType="evenOdd"
-        android:pathData="M47,8 L47,50 L39,50 L39,43 C36,47 32,49 27.5,49 C19,49 14,42 14,33 C14,24 20,17 29,17 C33,17 37,19 39,22 L39,8 Z M22,33 C22,39 25,42 30,42 C35,42 39,38 39,33 C39,27 35,24 30,24 C25,24 22,27 22,33 Z" />
+        android:pathData="M25,15 L48,15 L48,48 L25,48 Z M29,24 C29,19 33,16 38,16 C43,16 46,19 46,24 L46,48 L39,48 L39,43 C37,47 33,49 29,49 C23,49 19,44 19,37 C19,29 23,24 29,24 Z M27,36 C27,40 29,42 33,42 C37,42 40,39 40,35 C40,31 37,29 33,29 C29,29 27,32 27,36 Z" />
 </vector>
