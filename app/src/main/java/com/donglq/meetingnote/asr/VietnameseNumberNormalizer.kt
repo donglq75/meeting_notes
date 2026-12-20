@@ -21,7 +21,7 @@ internal object VietnameseNumberNormalizer {
         if (input.isBlank()) return input
         var text = normalizeDates(input)
         text = normalizeTimes(text)
-        text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(phần\\s+trăm|%)")) { value -> formatNumber(value) + "%" }
+        text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(phần\\s+trăm|%)")) { value, _ -> formatNumber(value) + "%" }
         text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(đồng|vnđ|vnd)")) { value ->
             formatNumber(value) + " đồng"
         }
@@ -63,7 +63,7 @@ internal object VietnameseNumberNormalizer {
         }
     }
 
-    private fun normalizeWithSuffix(input: String, regex: Regex, render: (String) -> String): String =
+    private fun normalizeWithSuffix(input: String, regex: Regex, render: (String, MatchResult) -> String): String =
         regex.replace(input) { m ->
             val parsed = parseNumber(m.groupValues[1])
             if (parsed == null || parsed < 0.0) m.value else render(formatRaw(parsed))
