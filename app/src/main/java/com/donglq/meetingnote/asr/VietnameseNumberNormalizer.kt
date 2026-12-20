@@ -53,12 +53,17 @@ internal object VietnameseNumberNormalizer {
 
     /** Accepts both grouped Vietnamese years and digit-by-digit readings such as "hai không hai sáu". */
     private fun parseYear(raw: String): Int? {
+        val tokens = raw.lowercase(Locale("vi", "VN")).trim().split(Regex("\\s+"))
+        // Prefer digit-by-digit reading first. Parsing "hai không hai sáu"
+        // as a cardinal number would incorrectly produce 8.
+        if (tokens.size == 4) {
+            val digits = tokens.map { smallDigit(it) }
+            if (digits.all { it != null }) {
+                return digits.joinToString("") { it.toString() }.toIntOrNull()
+            }
+        }
         val grouped = parseNumber(raw)?.toInt()
-        if (grouped != null && grouped in 1..9999) return grouped
-        val digits = raw.lowercase(Locale("vi", "VN")).trim().split(Regex("\\s+"))
-            .map { smallDigit(it) ?: return null }
-        if (digits.size != 4) return null
-        return digits.joinToString("").toIntOrNull()
+        return grouped?.takeIf { it in 1..9999 }
     }
 
     private fun validDate(day: Int, month: Int, year: Int?): Boolean {
