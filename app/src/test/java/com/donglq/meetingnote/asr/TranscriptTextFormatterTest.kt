@@ -28,6 +28,7 @@ class TranscriptTextFormatterTest {
         assertEquals("Tổng giá trị là 2.500.000.000 đồng.", TranscriptTextFormatter.format("TỔNG GIÁ TRỊ LÀ HAI TỶ NĂM TRĂM TRIỆU ĐỒNG."))
         assertEquals("Ngày 16/01/2027 họp.", TranscriptTextFormatter.format("NGÀY MƯỜI SÁU THÁNG MỘT NĂM HAI NGHÌN KHÔNG TRĂM HAI MƯƠI BẢY HỌP."))
         assertEquals("Ngày 16/01/2027 họp.", TranscriptTextFormatter.format("Ngày mười sáu tháng một năm hai nghìn không trăm hai mươi bảy họp."))
+        assertEquals("Ngày 20/12/2026 họp.", TranscriptTextFormatter.format("Ngày hai mươi tháng mười hai năm hai nghìn không trăm hai mươi sáu họp."))
         assertEquals("ngày 16/01/2027 họp.", TranscriptTextFormatter.format("ngày mười sáu tháng một năm hai nghìn không trăm hai mươi bảy họp."))
         assertEquals("Bắt đầu lúc 14:30.", TranscriptTextFormatter.format("BẮT ĐẦU LÚC MƯỜI BỐN GIỜ BA MƯƠI PHÚT."))
     }
