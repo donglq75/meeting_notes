@@ -35,16 +35,19 @@ internal object VietnameseNumberNormalizer {
     }
 
     private fun normalizeDates(input: String): String {
-        val date = Regex("(?i)ngày\\s+($phrase)\\s+tháng\\s+($phrase?)(?:\\s+năm\\s+($phrase))?")
+        // Month is deliberately limited to 1..12 so the word "năm" cannot be
+        // swallowed as the number five by the preceding greedy number phrase.
+        val monthPhrase = "(?:một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười(?:\\\\s+(?:một|hai))?)"
+        val date = Regex("(?i)(ngày)\\\\s+($phrase)\\\\s+tháng\\\\s+($monthPhrase)(?:\\\\s+năm\\\\s+($phrase))?")
         return date.replace(input) { m ->
-            val day = parseNumber(m.groupValues[1])?.toInt()
-            val month = parseNumber(m.groupValues[2])?.toInt()
-            val yearPhrase = m.groupValues[3]
+            val day = parseNumber(m.groupValues[2])?.toInt()
+            val month = parseNumber(m.groupValues[3])?.toInt()
+            val yearPhrase = m.groupValues[4]
             val year = if (yearPhrase.isNotBlank()) parseNumber(yearPhrase)?.toInt() else null
             if (day == null || month == null || day !in 1..31 || month !in 1..12 ||
                 (year != null && year !in 1..9999) || !validDate(day, month, year)) m.value
-            else if (year == null) m.value.substring(0, 4) + " " + "%02d/%02d".format(Locale.ROOT, day, month)
-            else m.value.substring(0, 4) + " " + "%02d/%02d/%04d".format(Locale.ROOT, day, month, year)
+            else if (year == null) m.groupValues[1] + " " + "%02d/%02d".format(Locale.ROOT, day, month)
+            else m.groupValues[1] + " " + "%02d/%02d/%04d".format(Locale.ROOT, day, month, year)
         }
     }
 
