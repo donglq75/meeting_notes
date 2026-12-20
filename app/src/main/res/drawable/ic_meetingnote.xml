@@ -10,9 +10,12 @@
     <path
         android:fillColor="#FFFFFFFF"
         android:pathData="M8,21h3v6h-3z M14,15h3v18h-3z M20,11h3v26h-3z M26,17h3v14h-3z M32,21h3v6h-3z" />
-    <!-- White corner field with a blue lowercase-a knockout; the glyph bleeds beyond the lower/right edges. -->
+    <!-- Small white corner medallion with a blue lowercase-a knockout, limited to roughly one quarter of the icon. -->
     <path
         android:fillColor="#FFFFFFFF"
+        android:pathData="M40,31 C45,31 49,35 49,40 C49,45 45,49 40,49 C35,49 31,45 31,40 C31,35 35,31 40,31 Z" />
+    <path
+        android:fillColor="#2563EB"
         android:fillType="evenOdd"
-        android:pathData="M25,15 L48,15 L48,48 L25,48 Z M29,24 C29,19 33,16 38,16 C43,16 46,19 46,24 L46,48 L39,48 L39,43 C37,47 33,49 29,49 C23,49 19,44 19,37 C19,29 23,24 29,24 Z M27,36 C27,40 29,42 33,42 C37,42 40,39 40,35 C40,31 37,29 33,29 C29,29 27,32 27,36 Z" />
+        android:pathData="M36,39 C36,35.8 37.9,34 40.7,34 C42.2,34 43.4,34.6 44,35.6 L44,34.3 L46.5,34.3 L46.5,45.8 L44,45.8 L44,44.2 C43.2,45.4 42,46 40.5,46 C37.8,46 36,43.8 36,40.7 Z M38.7,40 C38.7,42.1 39.6,43.2 41.2,43.2 C42.8,43.2 43.9,42 43.9,40.2 C43.9,38.3 42.8,37.2 41.2,37.2 C39.6,37.2 38.7,38.2 38.7,40 Z" />
 </vector>
