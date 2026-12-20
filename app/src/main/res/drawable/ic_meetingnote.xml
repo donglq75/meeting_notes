@@ -1,7 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
-    <path android:fillColor="#2563EB" android:pathData="M4,4h40v40h-40z" />
-    <path android:fillColor="#FFFFFFFF" android:pathData="M8,21h3v6h-3z M14,15h3v18h-3z M20,11h3v26h-3z M26,17h3v14h-3z M32,21h3v6h-3z" />
-    <path android:fillColor="#FFFFFFFF" android:pathData="M29.5,34.5l9.8,-9.8 3.2,3.2 -9.8,9.8 -4.2,1z" />
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M4,4h40v40h-40z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M8,21h3v6h-3z M14,15h3v18h-3z M20,11h3v26h-3z M26,17h3v14h-3z M32,21h3v6h-3z" />
+    <!-- Oversized bold lowercase a, replacing the pen; intentionally bleeds off the lower-right edge. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M47,8 L47,50 L39,50 L39,43 C36,47 32,49 27.5,49 C19,49 14,42 14,33 C14,24 20,17 29,17 C33,17 37,19 39,22 L39,8 Z M22,33 C22,39 25,42 30,42 C35,42 39,38 39,33 C39,27 35,24 30,24 C25,24 22,27 22,33 Z" />
 </vector>
