@@ -39,6 +39,7 @@ internal object VietnameseNumberNormalizer {
         text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(km|kilômét|kilomet|mét|cm|mm|kg|kilôgam|gam)")) { value, match ->
             formatNumber(value) + " " + match.groupValues[2].lowercase(Locale("vi", "VN"))
         }
+        text = text.replace(Regex("(?i)\\bbpm(?:\\s+bpm)+"), "bpm")
         return text.replace(Regex("[ \\t]{2,}"), " ").trim()
     }
 
