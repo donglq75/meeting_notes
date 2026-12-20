@@ -37,8 +37,8 @@ internal object VietnameseNumberNormalizer {
     private fun normalizeDates(input: String): String {
         // Month is deliberately limited to 1..12 so the word "năm" cannot be
         // swallowed as the number five by the preceding greedy number phrase.
-        val monthPhrase = "(?:một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười(?:\\\\s+(?:một|hai))?)"
-        val date = Regex("(?i)(ngày)\\\\s+($phrase)\\\\s+tháng\\\\s+($monthPhrase)(?:\\\\s+năm\\\\s+($phrase))?")
+        val monthPhrase = "(?:một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười(?:\\s+(?:một|hai))?)"
+        val date = Regex("(?i)(ngày)\\s+($phrase)\\s+tháng\\s+($monthPhrase)(?:\\s+năm\\s+($phrase))?")
         return date.replace(input) { m ->
             val day = parseNumber(m.groupValues[2])?.toInt()
             val month = parseNumber(m.groupValues[3])?.toInt()
