@@ -1,0 +1,143 @@
+package com.donglq.meetingnote.asr
+
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
+
+/**
+ * Conservative, fully offline Vietnamese spoken-number normalization.
+ * Only converts a number phrase when a nearby unit/context makes its meaning clear.
+ */
+internal object VietnameseNumberNormalizer {
+    private val words = setOf(
+        "không", "mot", "một", "hai", "ba", "bốn", "tư", "năm", "lăm", "sáu", "bảy",
+        "tám", "chín", "mười", "mươi", "trăm", "nghìn", "ngàn", "triệu", "tỷ",
+        "tỉ", "linh", "lẻ", "phẩy", "âm"
+    )
+    private val numberWord = Regex("(?i)^(không|một|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|trăm|nghìn|ngàn|triệu|tỷ|tỉ|linh|lẻ|phẩy|âm)$")
+    private val phrase = "(?:không|một|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|trăm|nghìn|ngàn|triệu|tỷ|tỉ|linh|lẻ|phẩy|âm)(?:\\s+(?:không|một|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|trăm|nghìn|ngàn|triệu|tỷ|tỉ|linh|lẻ|phẩy|âm)){0,18}"
+
+    fun normalize(input: String): String {
+        if (input.isBlank()) return input
+        var text = normalizeDates(input)
+        text = normalizeTimes(text)
+        text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(phần\\s+trăm|%)")) { value -> formatInteger(value) + "%" }
+        text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(đồng|vnđ|vnd)")) { value ->
+            formatInteger(value) + " đồng"
+        }
+        text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(mét\\s+vuông|m2|m²)")) { value ->
+            formatInteger(value) + " m²"
+        }
+        text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s*(km|kilômét|kilomet|mét|cm|mm|kg|kilôgam|gam)")) { value ->
+            formatInteger(value) + " " + it.groupValues[2].lowercase(Locale("vi", "VN"))
+        }
+        return text.replace(Regex("[ \\t]{2,}"), " ").trim()
+    }
+
+    private fun normalizeDates(input: String): String {
+        val date = Regex("(?i)ngày\\s+($phrase)\\s+tháng\\s+($phrase)(?:\\s+năm\\s+($phrase))?")
+        return date.replace(input) { m ->
+            val day = parseNumber(m.groupValues[1])?.toInt()
+            val month = parseNumber(m.groupValues[2])?.toInt()
+            val yearPhrase = m.groupValues[3]
+            val year = if (yearPhrase.isNotBlank()) parseNumber(yearPhrase)?.toInt() else null
+            if (day == null || month == null || day !in 1..31 || month !in 1..12 ||
+                (year != null && year !in 1..9999) || !validDate(day, month, year)) m.value
+            else if (year == null) "ngày %02d/%02d".format(Locale.ROOT, day, month)
+            else "%02d/%02d/%04d".format(Locale.ROOT, day, month, year)
+        }
+    }
+
+    private fun validDate(day: Int, month: Int, year: Int?): Boolean {
+        val lengths = intArrayOf(31, if (year == null) 29 else if (year % 400 == 0 || (year % 4 == 0 && year % 100 != 0)) 29 else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+        return day <= lengths[month - 1]
+    }
+
+    private fun normalizeTimes(input: String): String {
+        val time = Regex("(?i)($phrase)\\s+giờ(?:\\s+($phrase)\\s+phút)?")
+        return time.replace(input) { m ->
+            val hour = parseNumber(m.groupValues[1])?.toInt()
+            val minute = if (m.groupValues[2].isNotBlank()) parseNumber(m.groupValues[2])?.toInt() else 0
+            if (hour == null || minute == null || hour !in 0..23 || minute !in 0..59) m.value
+            else "%02d:%02d".format(Locale.ROOT, hour, minute)
+        }
+    }
+
+    private fun normalizeWithSuffix(input: String, regex: Regex, render: (String) -> String): String =
+        regex.replace(input) { m ->
+            val parsed = parseNumber(m.groupValues[1])
+            if (parsed == null || parsed < 0.0) m.value else render(formatRaw(parsed))
+        }
+
+    private fun formatRaw(value: Double): String {
+        if (value % 1.0 == 0.0) return value.toLong().toString()
+        return value.toString().replace('.', ',')
+    }
+
+    private fun formatInteger(raw: String): String {
+        val value = parseNumber(raw) ?: return raw
+        if (value % 1.0 != 0.0) return formatRaw(value)
+        val symbols = DecimalFormatSymbols(Locale("vi", "VN")).apply { groupingSeparator = '.'; decimalSeparator = ',' }
+        return DecimalFormat("#,##0", symbols).format(value)
+    }
+
+    private fun parseNumber(raw: String): Double? {
+        val tokens = raw.lowercase(Locale("vi", "VN")).trim().split(Regex("\\s+"))
+        if (tokens.isEmpty() || tokens.any { !numberWord.matches(it) }) return null
+        val decimalAt = tokens.indexOf("phẩy")
+        if (decimalAt >= 0) {
+            if (decimalAt == 0 || decimalAt == tokens.lastIndex) return null
+            val whole = parseInteger(tokens.take(decimalAt)) ?: return null
+            val fractionalDigits = tokens.drop(decimalAt + 1).map { smallDigit(it) ?: return null }
+            return (whole.toString() + "." + fractionalDigits.joinToString("")).toDoubleOrNull()
+        }
+        val negative = tokens.firstOrNull() == "âm"
+        val body = if (negative) tokens.drop(1) else tokens
+        val value = parseInteger(body) ?: return null
+        return if (negative) -value.toDouble() else value.toDouble()
+    }
+
+    private fun parseInteger(tokens: List<String>): Long? {
+        if (tokens.isEmpty()) return null
+        var total = 0L
+        var group = 0L
+        var current = 0L
+        for (token in tokens) {
+            when (token) {
+                "không" -> current = 0
+                "một" -> current = if (current == 20L) 21 else current + 1
+                "hai" -> current += 2
+                "ba" -> current += 3
+                "bốn", "tư" -> current += 4
+                "năm", "lăm" -> current += 5
+                "sáu" -> current += 6
+                "bảy" -> current += 7
+                "tám" -> current += 8
+                "chín" -> current += 9
+                "mười" -> current = if (current == 0L) 10 else current + 10
+                "mươi" -> current = if (current == 0L) 10 else current * 10
+                "trăm" -> current = (if (current == 0L) 1 else current) * 100
+                "linh", "lẻ" -> Unit
+                "nghìn", "ngàn", "triệu", "tỷ", "tỉ" -> {
+                    val scale = when (token) {
+                        "nghìn", "ngàn" -> 1_000L
+                        "triệu" -> 1_000_000L
+                        else -> 1_000_000_000L
+                    }
+                    group += current
+                    total = Math.addExact(total, Math.multiplyExact(if (group == 0L) 1L else group, scale))
+                    group = 0
+                    current = 0
+                }
+                else -> return null
+            }
+        }
+        return runCatching { Math.addExact(total, Math.addExact(group, current)) }.getOrNull()
+    }
+
+    private fun smallDigit(word: String): Int? = when (word) {
+        "không" -> 0; "một" -> 1; "hai" -> 2; "ba" -> 3; "bốn", "tư" -> 4
+        "năm", "lăm" -> 5; "sáu" -> 6; "bảy" -> 7; "tám" -> 8; "chín" -> 9
+        else -> null
+    }
+}
