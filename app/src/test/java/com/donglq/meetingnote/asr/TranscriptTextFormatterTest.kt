@@ -59,6 +59,18 @@ class TranscriptTextFormatterTest {
     }
 
     @Test
+    fun normalizesSpokenDecimalKilometers() {
+        assertEquals(
+            "Quãng đường 11,25 km.",
+            TranscriptTextFormatter.format("Quãng đường mười một phẩy hai lăm ki lô mét.")
+        )
+        assertEquals(
+            "Quãng đường 11,25 km.",
+            TranscriptTextFormatter.format("QUÃNG ĐƯỜNG MƯỜI MỘT PHẨY HAI LĂM KI LÔ MÉT.")
+        )
+    }
+
+    @Test
     fun normalizesDecimalAndAreaOnlyWithExplicitUnits() {
         assertEquals("Diện tích 35 m².", TranscriptTextFormatter.format("DIỆN TÍCH BA MƯƠI LĂM MÉT VUÔNG."))
         assertEquals("Tỷ lệ 3,5%.", TranscriptTextFormatter.format("TỶ LỆ BA PHẨY NĂM PHẦN TRĂM."))
