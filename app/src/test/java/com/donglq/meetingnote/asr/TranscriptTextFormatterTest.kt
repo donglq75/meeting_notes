@@ -23,6 +23,26 @@ class TranscriptTextFormatterTest {
     }
 
     @Test
+    fun normalizesPercentMoneyDatesAndTimeWhenContextIsClear() {
+        assertEquals("Tăng 15% nhé.", TranscriptTextFormatter.format("TĂNG MƯỜI LĂM PHẦN TRĂM NHÉ."))
+        assertEquals("Tổng giá trị là 2.500.000.000 đồng.", TranscriptTextFormatter.format("TỔNG GIÁ TRỊ LÀ HAI TỶ NĂM TRĂM TRIỆU ĐỒNG."))
+        assertEquals("Ngày 16/01/2027 họp.", TranscriptTextFormatter.format("NGÀY MƯỜI SÁU THÁNG MỘT NĂM HAI NGHÌN KHÔNG TRĂM HAI MƯƠI BẢY HỌP."))
+        assertEquals("Bắt đầu lúc 14:30.", TranscriptTextFormatter.format("BẮT ĐẦU LÚC MƯỜI BỐN GIỜ BA MƯƠI PHÚT."))
+    }
+
+    @Test
+    fun keepsAmbiguousNumberWordsAndInvalidDatesAsWords() {
+        assertEquals("Một số vấn đề cần xem lại.", TranscriptTextFormatter.format("MỘT SỐ VẤN ĐỀ CẦN XEM LẠI."))
+        assertEquals("Ngày ba mươi hai tháng một.", TranscriptTextFormatter.format("NGÀY BA MƯƠI HAI THÁNG MỘT."))
+    }
+
+    @Test
+    fun normalizesDecimalAndAreaOnlyWithExplicitUnits() {
+        assertEquals("Diện tích 35 m².", TranscriptTextFormatter.format("DIỆN TÍCH BA MƯƠI LĂM MÉT VUÔNG."))
+        assertEquals("Tỷ lệ 3,5%.", TranscriptTextFormatter.format("TỶ LỆ BA PHẨY NĂM PHẦN TRĂM."))
+    }
+
+    @Test
     fun leavesMixedCaseUserEditsUntouched() {
         val edited = "Tên dự án ABC đã được kiểm tra."
         assertEquals(edited, TranscriptTextFormatter.format(edited))
