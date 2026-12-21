@@ -240,7 +240,12 @@ internal fun saveMeetingWorkspace(context: Context, audioUri: String, workspace:
                     .put("hashtags", value.hashtags))
             }
         })
-    workspaceFile(context, audioUri).writeText(root.toString(), Charsets.UTF_8)
+    val file = workspaceFile(context, audioUri)
+    val serialized = root.toString()
+    // Reopening an unchanged meeting must not touch its modified time.
+    if (!file.isFile || file.readText(Charsets.UTF_8) != serialized) {
+        file.writeText(serialized, Charsets.UTF_8)
+    }
 }
 
 internal fun segmentAnnotationKey(startMs: Long, endMs: Long): String = "${startMs}_${endMs}"
