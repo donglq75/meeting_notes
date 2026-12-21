@@ -452,6 +452,7 @@ private fun MeetingNoteHome(
     var savedMeetingSessions by remember { mutableStateOf<List<SavedMeetingSession>>(emptyList()) }
     var sessionPendingDeletion by remember { mutableStateOf<SavedMeetingSession?>(null) }
     var showSourcePreviewDialog by remember { mutableStateOf(false) }
+    var showRawAsrDialog by remember { mutableStateOf(false) }
     var sourcePreviewText by remember { mutableStateOf("") }
     var transcriptSegments by remember { mutableStateOf<List<TranscriptSegment>>(emptyList()) }
     var transcriptStatus by remember { mutableStateOf<String?>(null) }
@@ -962,6 +963,11 @@ private fun MeetingNoteHome(
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("NỘI DUNG GỐC", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+                    if (transcriptSegments.any { !it.rawText.isNullOrBlank() }) {
+                        TextButton(onClick = { showRawAsrDialog = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                            Text("ASR thô", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                     if (hiddenTranscriptRanges.isNotEmpty()) {
                         IconButton(onClick = { showHiddenTranscript = !showHiddenTranscript }, modifier = Modifier.size(36.dp)) {
                             Icon(if (showHiddenTranscript) Icons.Default.VisibilityOff else Icons.Default.Visibility,
@@ -1260,6 +1266,21 @@ private fun MeetingNoteHome(
                 }
             }        }
     }
+    }
+
+    if (showRawAsrDialog) {
+        AlertDialog(
+            onDismissRequest = { showRawAsrDialog = false },
+            title = { Text("Kết quả ASR thô · chưa chuẩn hóa") },
+            text = {
+                val raw = transcriptSegments.mapNotNull { it.rawText?.takeIf(String::isNotBlank) }.joinToString(" ")
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    Text(if (raw.isBlank()) "Phiên này chưa lưu kết quả ASR thô. Hãy chạy ASR trên bản APK mới để xem." else raw)
+                    Text("Nội dung này chỉ dùng để kiểm tra lỗi nhận dạng trên thiết bị; bản transcript đã chuẩn hóa không bị thay đổi.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showRawAsrDialog = false }) { Text("Đóng") } }
+        )
     }
 
     if (showSourcePreviewDialog) {
@@ -2027,7 +2048,8 @@ private fun saveTranscriptDraft(context: android.content.Context, audio: AudioSe
                     .put("startMs", segment.startMs)
                     .put("endMs", segment.endMs)
                     .put("text", segment.text)
-                    .put("speakerId", segment.speakerId))
+                    .put("speakerId", segment.speakerId)
+                    .put("rawText", segment.rawText))
             }
         })
     transcriptDraftFile(context, audio).writeText(root.toString(), Charsets.UTF_8)
@@ -2047,7 +2069,8 @@ private fun loadTranscriptDraft(context: android.content.Context, audio: AudioSe
                     startMs = item.optLong("startMs"),
                     endMs = item.optLong("endMs"),
                     text = item.optString("text"),
-                    speakerId = item.optString("speakerId").takeIf { it.isNotBlank() }
+                    speakerId = item.optString("speakerId").takeIf { it.isNotBlank() },
+                    rawText = item.optString("rawText").takeIf { it.isNotBlank() }
                 ))
             }
         }
