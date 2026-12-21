@@ -272,7 +272,7 @@ class MainActivity : ComponentActivity() {
                                 sync.upload(uri, session.audioName, workspace, transcript)
                             }
                             uploadResult.onSuccess { value ->
-                                if (value == "unchanged") unchanged++ else uploaded++
+                                if (value == "unchanged" || value == "linked-existing") unchanged++ else uploaded++
                             }.onFailure { error ->
                                 val message = error.localizedMessage.orEmpty()
                                 if (message.contains("thiết bị khác", ignoreCase = true) ||
@@ -1710,7 +1710,7 @@ private fun MeetingNoteHome(
                                 Text(session.title.ifBlank { session.audioName }, fontWeight = FontWeight.SemiBold)
                                 Text(
                                     "${if (session.hasTranscript) "Có phụ đề" else "Chưa ASR"} · ${session.noteCount} ý chính · " +
-                                        SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(session.updatedAt)),
+                                        SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(session.createdAt)),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -2374,9 +2374,17 @@ private fun transcriptDraftFile(context: android.content.Context, audio: AudioSe
 }
 
 private fun saveTranscriptDraft(context: android.content.Context, audio: AudioSelection, segments: List<TranscriptSegment>) {
+    val file = transcriptDraftFile(context, audio)
+    val existingCreatedAt = runCatching {
+        if (file.isFile) JSONObject(file.readText(Charsets.UTF_8)).optLong("createdAt", 0L) else 0L
+    }.getOrDefault(0L)
+    val createdAt = existingCreatedAt.takeIf { it > 0L }
+        ?: meetingCreatedAt(audio.name, audio.uri.toString()).takeIf { it > 0L }
+        ?: System.currentTimeMillis()
     val root = JSONObject()
         .put("audioUri", audio.uri.toString())
         .put("audioName", audio.name)
+        .put("createdAt", createdAt)
         .put("originalText", formatTranscriptSegments(segments))
         .put("segments", JSONArray().apply {
             segments.forEach { segment ->
@@ -2388,7 +2396,6 @@ private fun saveTranscriptDraft(context: android.content.Context, audio: AudioSe
                     .put("rawText", segment.rawText))
             }
         })
-    val file = transcriptDraftFile(context, audio)
     val serialized = root.toString()
     if (!file.isFile || file.readText(Charsets.UTF_8) != serialized) {
         file.writeText(serialized, Charsets.UTF_8)
