@@ -48,6 +48,16 @@ class TranscriptTextFormatterTest {
     }
 
     @Test
+    fun correctsKnownRunningTermsOnlyInTheirSpecificPhrases() {
+        assertEquals(
+            "Hôm qua mình chạy long run tại Time City. Nhịp tim Zone 2: tức là.",
+            TranscriptTextFormatter.format(
+                "HÔM QUA MÌNH CHẠY LONG RĂN TẠI TIME CD. NHỊP TIM Ở JOHN HAI TỨC LÀ."
+            )
+        )
+    }
+
+    @Test
     fun parsesVietnameseHundredsAndTensCorrectly() {
         assertEquals("129 km.", TranscriptTextFormatter.format("MỘT TRĂM HAI MƯƠI CHÍN KM."))
         assertEquals("145 bpm.", TranscriptTextFormatter.format("MỘT TRĂM BỐN MƯƠI LĂM BPM."))
