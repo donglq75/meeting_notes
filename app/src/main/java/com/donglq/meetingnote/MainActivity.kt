@@ -473,6 +473,8 @@ private fun MeetingNoteHome(
     var showLearningDialog by remember { mutableStateOf(false) }
     var learningSourceDraft by remember { mutableStateOf("") }
     var learningReplacementDraft by remember { mutableStateOf("") }
+    var learningSegmentIndex by remember { mutableStateOf<Int?>(null) }
+    var learningSegmentTextDraft by remember { mutableStateOf("") }
     var learnedPhrases by remember { mutableStateOf<List<AsrLearningStore.LearnedPhrase>>(emptyList()) }
     var sourcePreviewText by remember { mutableStateOf("") }
     var transcriptSegments by remember { mutableStateOf<List<TranscriptSegment>>(emptyList()) }
@@ -1290,6 +1292,8 @@ private fun MeetingNoteHome(
                                         Text("ASR thô: " + segment.rawText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         TextButton(
                                             onClick = {
+                                                learningSegmentIndex = index
+                                                learningSegmentTextDraft = segment.text
                                                 learningSourceDraft = ""
                                                 learningReplacementDraft = ""
                                                 showLearningDialog = true
@@ -1439,7 +1443,16 @@ private fun MeetingNoteHome(
                     Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Nhập chính xác một cụm trong ASR thô và cách viết đúng. Mnote lưu cục bộ trên thiết bị; không gửi lên OneDrive hay dịch vụ bên ngoài.")
+                    Text("Bạn có thể sửa nội dung đoạn ngay tại đây. Nếu muốn Mnote ghi nhớ một lỗi nhận dạng để dùng lần sau, nhập thêm cặp cụm sai/đúng bên dưới. Bộ nhớ học chỉ nằm trên thiết bị.")
+                    OutlinedTextField(
+                        value = learningSegmentTextDraft,
+                        onValueChange = { learningSegmentTextDraft = it },
+                        label = { Text("Nội dung đoạn sau khi sửa") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        maxLines = 5
+                    )
+                    Divider()
                     OutlinedTextField(
                         value = learningSourceDraft,
                         onValueChange = { learningSourceDraft = it },
@@ -1456,32 +1469,56 @@ private fun MeetingNoteHome(
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 1
                     )
-                    Text("Lần đầu Mnote ghi nhận bài học. Khi bạn xác nhận cùng một cặp lần thứ hai, Mnote mới tự áp dụng cho các lần ASR sau.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Chỉ nhập cặp sai/đúng nếu muốn dạy Mnote. Lần đầu ghi nhận; lần xác nhận thứ hai mới tự áp dụng. Nên chọn cụm ngắn, không nhập cả đoạn.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = learningSourceDraft.isNotBlank() && learningReplacementDraft.isNotBlank() &&
-                        !learningSourceDraft.trim().equals(learningReplacementDraft.trim(), ignoreCase = true),
+                    enabled = learningSegmentTextDraft.isNotBlank() &&
+                        (learningSourceDraft.isBlank() && learningReplacementDraft.isBlank() ||
+                            learningSourceDraft.isNotBlank() && learningReplacementDraft.isNotBlank() &&
+                            !learningSourceDraft.trim().equals(learningReplacementDraft.trim(), ignoreCase = true)),
                     onClick = {
+                        val source = learningSourceDraft.trim()
+                        val replacement = learningReplacementDraft.trim()
+                        val segmentIndex = learningSegmentIndex
+                        val correctedSegments = if (segmentIndex != null && segmentIndex in transcriptSegments.indices) {
+                            transcriptSegments.toMutableList().also { items ->
+                                items[segmentIndex] = items[segmentIndex].copy(text = learningSegmentTextDraft.trim())
+                            }
+                        } else transcriptSegments
+                        val segmentChanged = correctedSegments != transcriptSegments
+                        if (segmentChanged) {
+                            markSessionEdited()
+                            transcriptSegments = correctedSegments
+                            transcriptText = formatTranscriptSegments(correctedSegments)
+                            transcriptFieldValue = TextFieldValue(transcriptText)
+                        }
                         scope.launch {
                             runCatching {
                                 withContext(Dispatchers.IO) {
-                                    AsrLearningStore.recordCorrection(context, learningSourceDraft, learningReplacementDraft)
+                                    val audio = selectedAudio
+                                    if (segmentChanged && audio != null) saveTranscriptDraft(context, audio, correctedSegments)
+                                    if (source.isNotBlank() && replacement.isNotBlank()) {
+                                        AsrLearningStore.recordCorrection(context, source, replacement)
+                                    } else {
+                                        AsrLearningStore.load(context)
+                                    }
                                 }
                             }.onSuccess { updated ->
                                 learnedPhrases = updated
                                 learningSourceDraft = ""
                                 learningReplacementDraft = ""
+                                learningSegmentIndex = null
                                 showLearningDialog = false
                             }.onFailure { error ->
-                                transcriptError = error.localizedMessage ?: "Không lưu được bài học."
+                                transcriptError = error.localizedMessage ?: "Không lưu được nội dung sửa hoặc bài học."
                             }
                         }
                     }
                 ) { Text("Lưu bài học") }
             },
-            dismissButton = { TextButton(onClick = { showLearningDialog = false }) { Text("Hủy") } }
+            dismissButton = { TextButton(onClick = { showLearningDialog = false; learningSegmentIndex = null }) { Text("Hủy") } }
         )
     }
 
