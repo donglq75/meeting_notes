@@ -624,6 +624,9 @@ private fun MeetingNoteHome(
         // Clear the previous meeting immediately. Never leave its transcript or
         // important content visible while a different session is being loaded.
         workspaceLoadedFor = null
+        // Opening an existing meeting is a read operation, not an edit.
+        // Suppress the initial AutoSync upload until a real user edit occurs.
+        suppressAutoUploadForUri = audioKey
         transcriptText = ""
         transcriptFieldValue = TextFieldValue("")
         transcriptSegments = emptyList()
@@ -2104,7 +2107,11 @@ private fun saveTranscriptDraft(context: android.content.Context, audio: AudioSe
                     .put("rawText", segment.rawText))
             }
         })
-    transcriptDraftFile(context, audio).writeText(root.toString(), Charsets.UTF_8)
+    val file = transcriptDraftFile(context, audio)
+    val serialized = root.toString()
+    if (!file.isFile || file.readText(Charsets.UTF_8) != serialized) {
+        file.writeText(serialized, Charsets.UTF_8)
+    }
 }
 
 private fun loadTranscriptDraft(context: android.content.Context, audio: AudioSelection): List<TranscriptSegment>? {
