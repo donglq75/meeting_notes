@@ -545,7 +545,7 @@ private fun MeetingNoteHome(
     onInspectVaultConflicts: ((Result<List<com.donglq.meetingnote.sync.VaultConflictReport>>) -> Unit) -> Unit,
     onNetworkDiagnostic: ((Result<String>) -> Unit) -> Unit,
     onAutoSyncCheck: (Uri, (Result<AudioSelection?>) -> Unit) -> Unit,
-    onAutoSyncAll: ((Result<String>) -> Unit) -> Unit
+    onAutoSyncAll: ((String) -> Unit, (Result<String>) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
