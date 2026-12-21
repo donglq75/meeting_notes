@@ -313,22 +313,33 @@ internal class VaultSessionSync(
             val localDuplicateLinks = localLinkedRecords - localLinked
             val localUnlinked = localSessions.count { it.audioUri !in localMetadata }
             val localMissingRemote = localMetadata.values.count { it !in groupedRemote }
-            var remoteOnly = 0
-            for ((sessionId, versions) in groupedRemote) {
-                if (sessionId in localIds) {
-                    alreadyPresent++
-                    continue
-                }
-                remoteOnly++
-                val highest = versions.maxOfOrNull { it.revision } ?: continue
+
+            // Older AutoSync builds could publish the same local meeting under
+            // multiple session IDs. Collapse byte-for-byte identical encrypted
+            // payloads during import, without deleting any remote or local copy.
+            val remoteHeads = groupedRemote.mapNotNull { (sessionId, versions) ->
+                val highest = versions.maxOfOrNull { it.revision } ?: return@mapNotNull null
                 val heads = versions.filter { it.revision == highest }
                 val selected = runCatching { resolveEquivalentHead(heads, key, provider) }.getOrNull()
-                if (selected == null) {
-                    conflicts++
+                selected?.let { sessionId to it }
+            }.toMap()
+            val fingerprintGroups = remoteHeads.entries.groupBy { entry ->
+                runCatching { inspectManifestPayload(entry.value, key, provider) }.getOrNull()
+                    ?: ("unverified:" + entry.key)
+            }
+            var remoteOnly = 0
+            for ((_, entries) in fingerprintGroups) {
+                val alreadyLinked = entries.firstOrNull { it.key in localIds }
+                if (alreadyLinked != null) {
+                    alreadyPresent += entries.size
                     continue
                 }
-                runCatching { restoreSelected(selected, null, key, provider) }
-                    .onSuccess { imported++ }
+                // Pick one deterministic representative for identical remote copies.
+                // Other cloud objects remain untouched and can still be inspected later.
+                val selectedEntry = entries.minByOrNull { it.key } ?: continue
+                remoteOnly++
+                runCatching { restoreSelected(selectedEntry.value, null, key, provider) }
+                    .onSuccess { imported++; alreadyPresent += (entries.size - 1) }
                     .onFailure { failed++ }
             }
             VaultImportSummary(imported, alreadyPresent, conflicts, failed, remoteSessions, localLinked, remoteOnly,
