@@ -71,6 +71,14 @@ class TranscriptTextFormatterTest {
             "Quãng đường 11,25 km.",
             TranscriptTextFormatter.format("QUÃNG ĐƯỜNG MƯỜI MỘT PHẨY HAI LĂM KI LÔ MÉT.")
         )
+        assertEquals(
+            "Quãng đường 11,25 km.",
+            TranscriptTextFormatter.format("Quãng đường mười một phẩy hai mươi lăm ki lô mét.")
+        )
+        assertEquals(
+            "Quãng đường 11,25 km.",
+            TranscriptTextFormatter.format("QUÃNG ĐƯỜNG MƯỜI MỘT PHẨY HAI MƯƠI LĂM KI LÔ MÉT.")
+        )
     }
 
     @Test
