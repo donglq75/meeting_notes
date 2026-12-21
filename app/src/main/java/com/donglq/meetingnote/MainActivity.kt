@@ -838,7 +838,10 @@ private fun MeetingNoteHome(
         onUploadSyncTest(audio.uri) { result ->
             syncTestStatus = result.fold(
                 onSuccess = { "Tự đồng bộ lên OneDrive xong." },
-                onFailure = { "Tự đồng bộ chưa xong: ${it.localizedMessage ?: "Lỗi OneDrive."}" }
+                onFailure = {
+                    recordSyncFailure("Tự đồng bộ phiên đang mở", it)
+                    "Tự đồng bộ chưa xong: ${it.localizedMessage ?: "Lỗi OneDrive."}"
+                }
             )
         }
     }
@@ -860,6 +863,7 @@ private fun MeetingNoteHome(
                         syncTestStatus = "Đã nhận phiên bản mới từ thiết bị còn lại."
                     }
                 }.onFailure { error ->
+                    recordSyncFailure("Kiểm tra phiên bản mới từ thiết bị còn lại", error)
                     syncTestStatus = "Kiểm tra đồng bộ: ${error.localizedMessage ?: "Chưa kết nối được."}"
                 }
             }
@@ -1827,7 +1831,7 @@ private fun MeetingNoteHome(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text("Trạng thái / nhật ký đồng bộ", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                     TextButton(onClick = {
-                                        clipboardManager.setText(AnnotatedString(syncErrorDetails ?: status))
+                                        clipboardManager.setText(AnnotatedString(syncErrorDetails?.let { "$status\n\n$it" } ?: status))
                                     }) {
                                         Icon(Icons.Default.ContentCopy, contentDescription = null)
                                         Text("Sao chép")
