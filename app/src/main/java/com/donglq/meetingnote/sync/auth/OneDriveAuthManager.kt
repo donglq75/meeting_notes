@@ -24,20 +24,47 @@ class OneDriveAuthManager(context: Context) {
     private val appContext = context.applicationContext
     @Volatile private var application: ISingleAccountPublicClientApplication? = null
     @Volatile private var initializationError: String? = null
+    private val initializationLock = Any()
+    private var initializationStarted = false
+    private val pendingTokenCallbacks = mutableListOf<(Result<String>) -> Unit>()
 
     fun initialize(onReady: (String) -> Unit) {
+        synchronized(initializationLock) {
+            if (application != null) {
+                onReady("Sẵn sàng đăng nhập OneDrive.")
+                return
+            }
+            if (initializationError != null) {
+                onReady(initializationError!!)
+                return
+            }
+            if (initializationStarted) return
+            initializationStarted = true
+        }
         PublicClientApplication.createSingleAccountPublicClientApplication(
             appContext,
             R.raw.auth_config,
             object : IPublicClientApplication.ISingleAccountApplicationCreatedListener {
                 override fun onCreated(app: ISingleAccountPublicClientApplication) {
-                    application = app
+                    val waiting = synchronized(initializationLock) {
+                        application = app
+                        pendingTokenCallbacks.toList().also { pendingTokenCallbacks.clear() }
+                    }
                     onReady("Sẵn sàng đăng nhập OneDrive.")
+                    // Resume requests queued while MSAL was starting.
+                    waiting.forEach { callback -> acquireTokenSilently(callback) }
                 }
 
                 override fun onError(exception: MsalException) {
-                    initializationError = exception.localizedMessage ?: "Không khởi tạo được MSAL."
-                    onReady(initializationError!!)
+                    val message = exception.localizedMessage ?: "Không khởi tạo được MSAL."
+                    val waiting = synchronized(initializationLock) {
+                        initializationError = message
+                        pendingTokenCallbacks.toList().also { pendingTokenCallbacks.clear() }
+                    }
+                    onReady(message)
+                    waiting.forEach { callback ->
+                        callback(Result.failure(IllegalStateException(message, exception)))
+                    }
                 }
             }
         )
@@ -102,10 +129,17 @@ class OneDriveAuthManager(context: Context) {
     }
 
     fun acquireTokenSilently(onResult: (Result<String>) -> Unit) {
-        val client = application
-        if (client == null) {
-            onResult(Result.failure(IllegalStateException("MSAL chưa sẵn sàng.")))
-            return
+        val client = synchronized(initializationLock) {
+            application ?: run {
+                val error = initializationError
+                if (error != null) {
+                    onResult(Result.failure(IllegalStateException(error)))
+                } else {
+                    // AutoSync may start before MSAL's asynchronous factory callback.
+                    pendingTokenCallbacks += onResult
+                }
+                return
+            }
         }
         client.acquireTokenSilentAsync(
             GRAPH_SCOPES,
