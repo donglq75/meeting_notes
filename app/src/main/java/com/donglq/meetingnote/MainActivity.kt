@@ -436,6 +436,7 @@ private fun MeetingNoteHome(
     var isRecognizing by remember { mutableStateOf(false) }
     var asrProgress by remember { mutableStateOf(0f) }
     var transcriptText by remember { mutableStateOf("") }
+    var activeWorkspacePage by rememberSaveable { mutableStateOf("asr") }
     var transcriptFieldValue by remember { mutableStateOf(TextFieldValue("")) }
     var selectedTranscriptText by remember { mutableStateOf("") }
     var reviewNoteDraft by remember { mutableStateOf("") }
@@ -943,6 +944,29 @@ private fun MeetingNoteHome(
             IconButton(onClick = { showVaultDialog = true }) { Icon(Icons.Default.Lock, contentDescription = "Thiết lập kho mã hóa") }
             IconButton(onClick = { showPrivacyDialog = true }) { Icon(Icons.Default.CloudOff, contentDescription = "Quyền riêng tư") }
         }
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            listOf("asr" to "Ghi âm & ASR", "transcript" to "Transcript", "important" to "Nội dung chính", "hashtags" to "Hashtags", "review" to "Kiểm duyệt").forEach { (page, label) ->
+                FilterChip(selected = activeWorkspacePage == page, onClick = { activeWorkspacePage = page }, label = { Text(label, maxLines = 1) })
+            }
+        }
+        if (activeWorkspacePage == "asr") {
+            Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
+                Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("GHI ÂM & NHẬN DẠNG", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(selectedAudio?.name ?: "Chưa chọn bản ghi âm", style = MaterialTheme.typography.bodyMedium)
+                    Text(transcriptStatus ?: "Chọn bản ghi hoặc ghi âm mới, sau đó nhấn ASR trên thanh công cụ.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (transcriptSegments.isNotEmpty()) {
+                        Text("Đã có ${transcriptSegments.size} đoạn transcript", style = MaterialTheme.typography.labelLarge)
+                        OutlinedButton(onClick = { activeWorkspacePage = "review" }) { Text("Kiểm tra kết quả ASR") }
+                    }
+                    transcriptError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        }
         if (isRecognizing) LinearProgressIndicator(progress = { asrProgress }, modifier = Modifier.fillMaxWidth())
         recordingError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
         transcriptError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
@@ -959,7 +983,7 @@ private fun MeetingNoteHome(
             }
         }
 
-        if (!mainContentExpanded) Card(modifier = Modifier.fillMaxWidth().weight(if (transcriptExpanded) 1f else 2f), shape = RoundedCornerShape(10.dp)) {
+        if (activeWorkspacePage == "transcript") Card(modifier = Modifier.fillMaxWidth().weight(if (transcriptExpanded) 1f else 2f), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("NỘI DUNG GỐC", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
@@ -1037,7 +1061,7 @@ private fun MeetingNoteHome(
             }
         }
 
-        if (!transcriptExpanded) Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
+        if (activeWorkspacePage == "important") Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("NỘI DUNG QUAN TRỌNG", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
@@ -1120,7 +1144,7 @@ private fun MeetingNoteHome(
             }
         }
 
-        if (!mainContentExpanded && !transcriptExpanded) Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
+        if (activeWorkspacePage == "hashtags") Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("KEYWORDS / HASHTAGS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 val importantItems = meetingNotes.split("\n").filter { it.isNotBlank() }
@@ -1178,6 +1202,29 @@ private fun MeetingNoteHome(
         }
     }
 
+    if (activeWorkspacePage == "review") {
+        Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
+            Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("ĐỐI CHIẾU ASR", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("ASR thô được giữ riêng; transcript chuẩn hóa không bị ghi đè khi xem đối chiếu.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (transcriptSegments.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Chưa có kết quả ASR. Hãy chạy nhận dạng trước.", style = MaterialTheme.typography.bodySmall) }
+                } else {
+                    Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        transcriptSegments.forEachIndexed { index, segment ->
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                                Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("Đoạn " + (index + 1) + " · " + (segment.startMs / 1000) + "s–" + (segment.endMs / 1000) + "s", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                    Text("Đã chuẩn hóa: " + segment.text, style = MaterialTheme.typography.bodyMedium)
+                                    if (!segment.rawText.isNullOrBlank()) Text("ASR thô: " + segment.rawText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     AnimatedVisibility(
         visible = showRecordReminder && !isRecording && !isRecordingPaused,
         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
