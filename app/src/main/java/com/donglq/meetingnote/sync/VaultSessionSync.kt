@@ -48,7 +48,7 @@ internal class VaultSessionSync(
         audioName: String,
         workspace: MeetingWorkspace,
         transcript: List<TranscriptSegment>
-    ): String = UPLOAD_MUTEX.withLock {
+    ): String = VAULT_MUTEX.withLock {
         withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập kho mã hóa." }
         val audio = app.contentResolver.openInputStream(audioUri)?.use { it.readBytes() }
@@ -171,7 +171,7 @@ internal class VaultSessionSync(
         }
     }
 
-    suspend fun restore(preferredAudioUri: String? = null, targetSessionId: String? = null): RestoredSession = withContext(Dispatchers.IO) {
+    suspend fun restore(preferredAudioUri: String? = null, targetSessionId: String? = null): RestoredSession = VAULT_MUTEX.withLock { withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val localMetadata = preferredAudioUri?.let { readSyncMetadata(it)
             ?: error("Thiết bị chưa có định danh đồng bộ cho phiên họp này.") }
@@ -217,7 +217,7 @@ internal class VaultSessionSync(
             key.fill(0)
             provider.close()
         }
-    }
+    } }
 
     private suspend fun restoreSelected(
         selected: RemoteManifest,
@@ -302,7 +302,7 @@ internal class VaultSessionSync(
      * Imports every remote-only session into the local recordings/workspace catalog.
      * It never deletes local or cloud data. Duplicate heads are reported as conflicts.
      */
-    suspend fun importMissingRemoteSessions(): VaultImportSummary = withContext(Dispatchers.IO) {
+    suspend fun importMissingRemoteSessions(): VaultImportSummary = VAULT_MUTEX.withLock { withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
         val provider = OneDriveGraphStorageProvider(accessToken)
@@ -337,12 +337,11 @@ internal class VaultSessionSync(
             for ((sessionId, versions) in groupedRemote) {
                 val highest = versions.maxOfOrNull { it.revision } ?: continue
                 val heads = versions.filter { it.revision == highest }
-                val selected = runCatching { resolveEquivalentHead(heads, key, provider) }.getOrNull()
-                if (selected == null) conflicts++ else remoteHeads[sessionId] = selected
+                val selected = resolveEquivalentHead(heads, key, provider)
+                remoteHeads[sessionId] = selected
             }
             val fingerprintGroups = remoteHeads.entries.groupBy { entry ->
-                runCatching { inspectManifestPayload(entry.value, key, provider) }.getOrNull()
-                    ?: ("unverified:" + entry.key)
+                inspectManifestPayload(entry.value, key, provider)
             }
             remoteFingerprintIndex = mutableMapOf<String, SyncMetadata>().apply {
                 for ((fingerprint, entries) in fingerprintGroups) {
@@ -379,7 +378,7 @@ internal class VaultSessionSync(
             key.fill(0)
             provider.close()
         }
-    }
+    } }
 
     /**
      * Read-only local-to-Vault link diagnostics. Meeting titles and filenames stay on device.
@@ -441,7 +440,7 @@ internal class VaultSessionSync(
         do {
             val page = provider.listObjects(pageToken)
             for (remote in page.objects) {
-                val encrypted = runCatching { provider.downloadObject(remote.objectId) }.getOrNull() ?: continue
+                val encrypted = provider.downloadObject(remote.objectId)
                 val plain = try {
                     VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
                 } catch (_: Exception) {
@@ -533,7 +532,7 @@ internal class VaultSessionSync(
         do {
             val page = provider.listObjects(pageToken)
             for (remote in page.objects) {
-                val encrypted = runCatching { provider.downloadObject(remote.objectId) }.getOrNull() ?: continue
+                val encrypted = provider.downloadObject(remote.objectId)
                 val plain = try {
                     VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
                 } catch (_: Exception) {
@@ -709,7 +708,7 @@ internal class VaultSessionSync(
         }
     }
 
-    suspend fun hasRemoteUpdate(audioUri: String): Boolean = UPLOAD_MUTEX.withLock {
+    suspend fun hasRemoteUpdate(audioUri: String): Boolean = VAULT_MUTEX.withLock {
         withContext(Dispatchers.IO) {
             val local = readSyncMetadata(audioUri) ?: return@withContext false
             check(vault.hasVault()) { "Thiết bị chưa thiết lập kho mã hóa." }
@@ -874,10 +873,9 @@ internal class VaultSessionSync(
     }
 
     companion object {
-        // Debounced autosave and the manual upload button can request an upload
-        // at nearly the same time. Serialize uploads process-wide so they cannot
-        // both publish the same next revision for one local session.
-        private val UPLOAD_MUTEX = Mutex()
+        // Serialize every Vault network operation process-wide. Import, restore,
+        // remote-update checks and uploads must not scan or mutate the catalog concurrently.
+        private val VAULT_MUTEX = Mutex()
         private const val CHUNK_BYTES = 2 * 1024 * 1024
         private val CHUNK_MAGIC = "MNCHUNK1".toByteArray(Charsets.US_ASCII)
         private val MANIFEST_MAGIC = "MNMANIFEST1".toByteArray(Charsets.US_ASCII)
