@@ -59,6 +59,9 @@ internal class VaultSessionSync(
         val chunkIds = mutableListOf<String>()
         var manifestCommitted = false
         try {
+            // Pull remote deletion markers before any upload/link decision. This prevents
+            // an old local copy from being re-linked or re-published after another device deleted it.
+            syncDeletionTombstones(provider, key)
             val localMeta = readSyncMetadata(audioUri.toString())
             if (localMeta?.sessionId in DeletedSessionStore.deletedSessionIds(app)) {
                 return@withContext "deleted"
@@ -170,6 +173,7 @@ internal class VaultSessionSync(
         val key = vault.unlockOnThisDevice()
         val provider = OneDriveGraphStorageProvider(accessToken)
         try {
+            syncDeletionTombstones(provider, key)
             val deletedSessionIds = DeletedSessionStore.deletedSessionIds(app)
             if (targetSessionId != null && targetSessionId in deletedSessionIds) {
                 error("Phiên họp này đã được xóa trên thiết bị và được đánh dấu không khôi phục.")
@@ -298,6 +302,8 @@ internal class VaultSessionSync(
         val key = vault.unlockOnThisDevice()
         val provider = OneDriveGraphStorageProvider(accessToken)
         try {
+            // Apply cloud tombstones locally before taking the meeting snapshot.
+            syncDeletionTombstones(provider, key)
             val remote = findRemoteManifests(provider, key)
             // Compare the actual local meeting list with Vault-linked session IDs.
             // A local-only session has no sync metadata and is never uploaded or deleted by this scan.
@@ -409,6 +415,81 @@ internal class VaultSessionSync(
         } finally {
             key.fill(0)
             provider.close()
+        }
+    }
+
+    /**
+     * Replicates deletion markers through the encrypted Vault namespace.
+     * Markers contain only an opaque Vault session ID, a one-way local-URI hash,
+     * and a timestamp. They are encrypted with the same Vault key/AAD as manifests.
+     *
+     * Download/merge happens before upload/import/restore decisions so a device
+     * cannot resurrect a session merely because its local catalog is stale.
+     * Cloud session/audio objects are deliberately never deleted.
+     */
+    private suspend fun syncDeletionTombstones(
+        provider: OneDriveGraphStorageProvider,
+        key: ByteArray
+    ) {
+        val remoteDeletedIds = mutableSetOf<String>()
+        var pageToken: String? = null
+        do {
+            val page = provider.listObjects(pageToken)
+            for (remote in page.objects) {
+                val encrypted = runCatching { provider.downloadObject(remote.objectId) }.getOrNull() ?: continue
+                val plain = try {
+                    VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
+                } catch (_: Exception) {
+                    encrypted.fill(0)
+                    continue
+                }
+                encrypted.fill(0)
+                try {
+                    if (plain.size <= MANIFEST_MAGIC.size ||
+                        !plain.copyOfRange(0, MANIFEST_MAGIC.size).contentEquals(MANIFEST_MAGIC)
+                    ) continue
+                    val marker = JSONObject(
+                        String(plain, MANIFEST_MAGIC.size, plain.size - MANIFEST_MAGIC.size, Charsets.UTF_8)
+                    )
+                    if (marker.optString("format") != "MN-DELETE-1") continue
+                    val sessionId = marker.optString("sessionId").takeIf { it.isNotBlank() } ?: continue
+                    remoteDeletedIds += sessionId
+                    DeletedSessionStore.add(app, DeletedSessionStore.Tombstone(
+                        sessionId = sessionId,
+                        uriHash = marker.optString("uriHash"),
+                        deletedAt = marker.optLong("deletedAt", remote.modifiedAtEpochMillis ?: System.currentTimeMillis())
+                    ))
+                } catch (_: Exception) {
+                    // Ignore unrelated or malformed encrypted objects.
+                } finally {
+                    plain.fill(0)
+                }
+            }
+            pageToken = page.continuationToken
+        } while (pageToken != null)
+
+        // Publish locally known tombstones not already represented in the Vault.
+        // IDs are random and each marker is immutable; retries after interruption are safe.
+        for (tombstone in DeletedSessionStore.all(app)) {
+            val sessionId = tombstone.sessionId
+            if (sessionId.isBlank() || sessionId in remoteDeletedIds) continue
+            val marker = JSONObject()
+                .put("format", "MN-DELETE-1")
+                .put("sessionId", sessionId)
+                .put("uriHash", tombstone.uriHash)
+                .put("deletedAt", tombstone.deletedAt)
+            val plain = MANIFEST_MAGIC + marker.toString().toByteArray(Charsets.UTF_8)
+            val encrypted = try {
+                VaultCrypto.encryptObject(key, plain, MANIFEST_AAD)
+            } finally {
+                plain.fill(0)
+            }
+            try {
+                provider.uploadObject(newObjectId(), encrypted)
+                remoteDeletedIds += sessionId
+            } finally {
+                encrypted.fill(0)
+            }
         }
     }
 
@@ -604,6 +685,8 @@ internal class VaultSessionSync(
             val key = vault.unlockOnThisDevice()
             val provider = OneDriveGraphStorageProvider(accessToken)
             try {
+                syncDeletionTombstones(provider, key)
+                if (local.sessionId in DeletedSessionStore.deletedSessionIds(app)) return@withContext false
                 val heads = findRemoteManifests(provider, key).filter { it.sessionId == local.sessionId }
                 if (heads.isEmpty()) return@withContext false
                 val highest = heads.maxOf { it.revision }
