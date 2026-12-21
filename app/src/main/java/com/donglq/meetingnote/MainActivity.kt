@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.weight
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
@@ -1204,7 +1203,7 @@ private fun MeetingNoteHome(
     }
 
     if (activeWorkspacePage == "review") {
-        Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
+        Card(modifier = Modifier.fillMaxWidth().heightIn(min = 300.dp, max = 620.dp), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("ĐỐI CHIẾU ASR", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text("ASR thô được giữ riêng; transcript chuẩn hóa không bị ghi đè khi xem đối chiếu.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
