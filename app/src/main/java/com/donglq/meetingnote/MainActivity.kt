@@ -1028,11 +1028,6 @@ private fun MeetingNoteHome(
                     IconButton(onClick = { clipboardManager.setText(AnnotatedString(transcriptText)) }, enabled = transcriptText.isNotBlank(), modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép nội dung gốc", modifier = Modifier.size(20.dp))
                     }
-                    if (transcriptSegments.any { !it.rawText.isNullOrBlank() }) {
-                        TextButton(onClick = { showRawAsrDialog = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                            Text("ASR thô", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
                     if (hiddenTranscriptRanges.isNotEmpty()) {
                         IconButton(onClick = { showHiddenTranscript = !showHiddenTranscript }, modifier = Modifier.size(36.dp)) {
                             Icon(if (showHiddenTranscript) Icons.Default.VisibilityOff else Icons.Default.Visibility,
@@ -1255,6 +1250,11 @@ private fun MeetingNoteHome(
             Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("ĐỐI CHIẾU ASR", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    if (transcriptSegments.any { !it.rawText.isNullOrBlank() }) {
+                        TextButton(onClick = { showRawAsrDialog = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                            Text("ASR thô", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                     IconButton(
                         onClick = {
                             val comparison = transcriptSegments.mapIndexed { index, segment ->
