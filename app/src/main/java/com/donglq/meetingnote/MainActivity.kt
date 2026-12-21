@@ -611,7 +611,7 @@ private fun MeetingNoteHome(
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var showVaultDialog by remember { mutableStateOf(false) }
     var showOneDriveDialog by remember { mutableStateOf(false) }
-    var syncTestStatus by remember { mutableStateOf<String?>(null) }
+    var syncTestStatus by remember { mutableStateOf<String?>( "Chưa có nhật ký đồng bộ trong phiên mở ứng dụng này. Bật Tự động đồng bộ để bắt đầu theo dõi." ) }
     var syncErrorDetails by rememberSaveable { mutableStateOf<String?>(null) }
     fun recordSyncFailure(operation: String, error: Throwable) {
         val packageInfo = runCatching {
