@@ -64,8 +64,7 @@ internal object DeletedSessionStore {
     fun add(context: Context, item: Tombstone) {
         val merged = (all(context).filterNot {
             (item.sessionId.isNotBlank() && it.sessionId == item.sessionId) ||
-                (item.uriHash.isNotBlank() && it.uriHash == item.uriHash) ||
-                (item.fingerprint.isNotBlank() && it.fingerprint == item.fingerprint)
+                (item.uriHash.isNotBlank() && it.uriHash == item.uriHash)
         } + item)
         file(context).writeText(JSONObject().put("items", JSONArray().apply {
             merged.forEach { tombstone ->
