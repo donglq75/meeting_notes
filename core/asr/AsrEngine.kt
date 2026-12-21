@@ -33,5 +33,7 @@ data class TranscriptSegment(
     val startMs: Long,
     val endMs: Long,
     val text: String,
-    val speakerId: String? = null
+    val speakerId: String? = null,
+    /** Original recognizer output before any number/date formatting; kept local for QA. */
+    val rawText: String? = null
 )
