@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkOut
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -437,6 +438,9 @@ private fun MeetingNoteHome(
     var asrProgress by remember { mutableStateOf(0f) }
     var transcriptText by remember { mutableStateOf("") }
     var activeWorkspacePage by rememberSaveable { mutableStateOf("asr") }
+    BackHandler(enabled = activeWorkspacePage != "asr") {
+        activeWorkspacePage = "asr"
+    }
     var transcriptFieldValue by remember { mutableStateOf(TextFieldValue("")) }
     var selectedTranscriptText by remember { mutableStateOf("") }
     var reviewNoteDraft by remember { mutableStateOf("") }
@@ -1200,10 +1204,9 @@ private fun MeetingNoteHome(
                 )
             }
         }
-    }
 
     if (activeWorkspacePage == "review") {
-        Card(modifier = Modifier.fillMaxWidth().heightIn(min = 300.dp, max = 620.dp), shape = RoundedCornerShape(10.dp)) {
+        Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("ĐỐI CHIẾU ASR", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text("ASR thô được giữ riêng; transcript chuẩn hóa không bị ghi đè khi xem đối chiếu.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1225,6 +1228,8 @@ private fun MeetingNoteHome(
             }
         }
     }
+    }
+
     AnimatedVisibility(
         visible = showRecordReminder && !isRecording && !isRecordingPaused,
         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
