@@ -143,6 +143,12 @@ class MainActivity : ComponentActivity() {
     private var activeRecording: File? = null
     private lateinit var oneDriveAuthManager: OneDriveAuthManager
     private val oneDriveStatus = androidx.compose.runtime.mutableStateOf("Đang khởi tạo đăng nhập Microsoft…")
+    private val lastUserInteractionElapsed = androidx.compose.runtime.mutableStateOf(0L)
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        lastUserInteractionElapsed.value = SystemClock.elapsedRealtime()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -159,6 +165,7 @@ class MainActivity : ComponentActivity() {
                         pauseRecording = ::pauseRecording,
                         resumeRecording = ::resumeRecording,
                         oneDriveStatus = oneDriveStatus.value,
+                        lastUserInteractionElapsed = lastUserInteractionElapsed.value,
                         onConnectOneDrive = {
                             oneDriveAuthManager.signIn(this) { status ->
                                 runOnUiThread { oneDriveStatus.value = status }
@@ -418,6 +425,7 @@ private fun MeetingNoteHome(
     pauseRecording: () -> Boolean,
     resumeRecording: () -> Boolean,
     oneDriveStatus: String,
+    lastUserInteractionElapsed: Long,
     onConnectOneDrive: () -> Unit,
     onUploadSyncTest: (Uri, (Result<String>) -> Unit) -> Unit,
     onRestoreSyncTest: (Uri?, (Result<AudioSelection>) -> Unit) -> Unit,
@@ -602,6 +610,15 @@ private fun MeetingNoteHome(
 
     LaunchedEffect(isRecording) {
         if (isRecording) showRecordReminder = false
+    }
+
+    // Hide the oversized record shortcut 15 seconds after the user's latest
+    // interaction with another control. Recording and paused sessions are
+    // deliberately excluded; the compact toolbar controls remain available.
+    LaunchedEffect(lastUserInteractionElapsed, isRecording, isRecordingPaused) {
+        if (lastUserInteractionElapsed <= 0L || isRecording || isRecordingPaused) return@LaunchedEffect
+        delay(15_000)
+        if (!isRecording && !isRecordingPaused) showRecordReminder = false
     }
 
     LaunchedEffect(Unit) {
