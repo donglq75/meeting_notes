@@ -261,8 +261,9 @@ class MainActivity : ComponentActivity() {
                         val sessions = listSavedMeetingSessions(applicationContext)
                         var uploaded = 0
                         var unchanged = 0
-                        var conflicts = 0
-                        var failed = 0
+                        var deleted = 0
+                        var conflicts = imported.conflicts
+                        var failed = imported.failed
                         for (session in sessions) {
                             val uri = Uri.parse(session.audioUri)
                             val audio = AudioSelection(uri, session.audioName, null)
@@ -272,7 +273,11 @@ class MainActivity : ComponentActivity() {
                                 sync.upload(uri, session.audioName, workspace, transcript)
                             }
                             uploadResult.onSuccess { value ->
-                                if (value == "unchanged" || value == "linked-existing") unchanged++ else uploaded++
+                                when (value) {
+                                    "unchanged", "linked-existing" -> unchanged++
+                                    "deleted" -> deleted++
+                                    else -> uploaded++
+                                }
                             }.onFailure { error ->
                                 val message = error.localizedMessage.orEmpty()
                                 if (message.contains("thiết bị khác", ignoreCase = true) ||
@@ -281,7 +286,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         val localCount = listSavedMeetingSessions(applicationContext).size
-                        "Đồng bộ danh mục: nhận ${imported.imported} phiên mới; tải lên/cập nhật $uploaded; đã khớp $unchanged; xung đột $conflicts; lỗi $failed. Tổng phiên cục bộ: $localCount."
+                        "Đồng bộ Vault: đã quét ${imported.remoteSessions} phiên trên OneDrive; nhận ${imported.imported} phiên mới; đã có ${imported.alreadyPresent}; tải lên/cập nhật $uploaded; đã khớp $unchanged; bỏ qua do đã xóa $deleted; xung đột $conflicts; lỗi $failed. Tổng phiên cục bộ: $localCount."
                     }
                     runOnUiThread {
                         autoSyncInFlight.set(false)
