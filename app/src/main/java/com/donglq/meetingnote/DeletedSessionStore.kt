@@ -69,8 +69,18 @@ internal object DeletedSessionStore {
     }
 
     fun isDeletedUri(context: Context, audioUri: String): Boolean {
+        val entries = all(context)
         val hash = uriHash(audioUri)
-        return all(context).any { it.uriHash == hash }
+        if (entries.any { it.uriHash == hash }) return true
+        // A restored copy on another device has a different local URI but the same Vault session ID.
+        val syncKey = MessageDigest.getInstance("SHA-256")
+            .digest(audioUri.toByteArray(Charsets.UTF_8))
+            .take(12).joinToString("") { "%02x".format(it) }
+        val metadata = File(File(context.applicationContext.filesDir, "session_sync"), "sync_$syncKey.json")
+        val sessionId = runCatching {
+            if (metadata.isFile) JSONObject(metadata.readText(Charsets.UTF_8)).optString("sessionId") else ""
+        }.getOrDefault("")
+        return sessionId.isNotBlank() && entries.any { it.sessionId == sessionId }
     }
 
     fun deletedSessionIds(context: Context): Set<String> =
