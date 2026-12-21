@@ -251,7 +251,10 @@ class MainActivity : ComponentActivity() {
      */
     private fun autoSyncAllSessions(onComplete: (Result<String>) -> Unit) {
         if (!autoSyncInFlight.compareAndSet(false, true)) {
-            onComplete(Result.success("Đang thực hiện một lượt đồng bộ khác."))
+            // A previous catalog pass is still running. Do not publish a fake
+            // "sync result" every 30 seconds: that overwrites the useful status
+            // of the in-flight pass and makes a long scan look permanently stuck.
+            // The existing pass remains the sole owner of its completion callback.
             return
         }
 
