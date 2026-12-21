@@ -15,7 +15,8 @@ internal object DeletedSessionStore {
     data class Tombstone(
         val sessionId: String,
         val uriHash: String,
-        val deletedAt: Long
+        val deletedAt: Long,
+        val fingerprint: String = ""
     )
 
     private fun file(context: Context): File =
@@ -36,7 +37,10 @@ internal object DeletedSessionStore {
                 val id = item.optString("sessionId")
                 val hash = item.optString("uriHash")
                 val at = item.optLong("deletedAt")
-                if (id.isNotBlank() || hash.isNotBlank()) add(Tombstone(id, hash, at))
+                val fingerprint = item.optString("fingerprint")
+                if (id.isNotBlank() || hash.isNotBlank() || fingerprint.isNotBlank()) {
+                    add(Tombstone(id, hash, at, fingerprint))
+                }
             }
         }
     }.getOrDefault(emptyList())
@@ -48,22 +52,26 @@ internal object DeletedSessionStore {
             .digest(audioUri.toByteArray(Charsets.UTF_8))
             .take(12).joinToString("") { "%02x".format(it) }
         val metadata = File(File(context.applicationContext.filesDir, "session_sync"), "sync_$syncKey.json")
-        val sessionId = runCatching {
-            if (metadata.isFile) JSONObject(metadata.readText(Charsets.UTF_8)).optString("sessionId") else ""
-        }.getOrDefault("")
-        add(context, Tombstone(sessionId, key, System.currentTimeMillis()))
+        val metadataJson = runCatching {
+            if (metadata.isFile) JSONObject(metadata.readText(Charsets.UTF_8)) else JSONObject()
+        }.getOrDefault(JSONObject())
+        val sessionId = metadataJson.optString("sessionId")
+        val fingerprint = metadataJson.optString("fingerprint")
+        add(context, Tombstone(sessionId, key, System.currentTimeMillis(), fingerprint))
     }
 
     @Synchronized
     fun add(context: Context, item: Tombstone) {
         val merged = (all(context).filterNot {
             (item.sessionId.isNotBlank() && it.sessionId == item.sessionId) ||
-                (item.uriHash.isNotBlank() && it.uriHash == item.uriHash)
+                (item.uriHash.isNotBlank() && it.uriHash == item.uriHash) ||
+                (item.fingerprint.isNotBlank() && it.fingerprint == item.fingerprint)
         } + item)
         file(context).writeText(JSONObject().put("items", JSONArray().apply {
             merged.forEach { tombstone ->
                 put(JSONObject().put("sessionId", tombstone.sessionId)
-                    .put("uriHash", tombstone.uriHash).put("deletedAt", tombstone.deletedAt))
+                    .put("uriHash", tombstone.uriHash).put("deletedAt", tombstone.deletedAt)
+                    .put("fingerprint", tombstone.fingerprint))
             }
         }).toString(), Charsets.UTF_8)
     }
