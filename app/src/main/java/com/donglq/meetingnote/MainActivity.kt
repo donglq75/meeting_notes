@@ -570,6 +570,35 @@ private fun MeetingNoteHome(
     var showVaultDialog by remember { mutableStateOf(false) }
     var showOneDriveDialog by remember { mutableStateOf(false) }
     var syncTestStatus by remember { mutableStateOf<String?>(null) }
+    var syncErrorDetails by rememberSaveable { mutableStateOf<String?>(null) }
+    fun recordSyncFailure(operation: String, error: Throwable) {
+        val packageInfo = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }.getOrNull()
+        val version = packageInfo?.let { info ->
+            val versionCode = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+            "${info.versionName ?: "unknown"} ($versionCode)"
+        } ?: "unknown"
+        val trace = error.stackTraceToString().lineSequence().take(45).joinToString("\\n")
+        syncErrorDetails = buildString {
+            appendLine("MEETINGNOTE SYNC DIAGNOSTIC")
+            appendLine("Thời điểm: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.US).format(java.util.Date())}")
+            appendLine("Thao tác: $operation")
+            appendLine("Ứng dụng: $version")
+            appendLine("Android API: ${android.os.Build.VERSION.SDK_INT}")
+            appendLine("Thiết bị: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+            appendLine("Lỗi: ${error.javaClass.name}: ${error.localizedMessage ?: "(không có thông báo)"}")
+            var cause = error.cause
+            var depth = 1
+            while (cause != null && cause !== error && depth <= 5) {
+                appendLine("Nguyên nhân $depth: ${cause.javaClass.name}: ${cause.localizedMessage ?: "(không có thông báo)"}")
+                cause = cause.cause
+                depth++
+            }
+            appendLine("--- Stack trace (tối đa 45 dòng) ---")
+            append(trace)
+        }.replace(Regex("(?i)Bearer\\\\s+[A-Za-z0-9._~+/-]+=*"), "Bearer [REDACTED]")
+    }
     var vaultInventorySummary by remember { mutableStateOf<com.donglq.meetingnote.sync.VaultImportSummary?>(null) }
     var vaultLinkDiagnostics by remember { mutableStateOf<List<com.donglq.meetingnote.sync.VaultLinkGroup>?>(null) }
     var vaultLinkDiagnosticStatus by remember { mutableStateOf<String?>(null) }
@@ -785,8 +814,11 @@ private fun MeetingNoteHome(
         while (syncAutoEnabled && !isRecording && !isRecordingPaused) {
             onAutoSyncAll { result ->
                 syncTestStatus = result.fold(
-                    onSuccess = { it },
-                    onFailure = { "Tự đồng bộ danh mục chưa xong: ${it.localizedMessage ?: "Lỗi OneDrive."}" }
+                    onSuccess = { syncErrorDetails = null; it },
+                    onFailure = {
+                        recordSyncFailure("Tự đồng bộ toàn bộ danh mục", it)
+                        "Tự đồng bộ danh mục chưa xong: ${it.localizedMessage ?: "Lỗi OneDrive."}"
+                    }
                 )
                 scope.launch {
                     savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
@@ -1789,7 +1821,30 @@ private fun MeetingNoteHome(
                             Text("Tự nhận các cuộc họp mới từ OneDrive và tải lên mọi phiên cục bộ có thay đổi mỗi 30 giây khi Mnote đang mở. Xung đột được giữ nguyên, không ghi đè.", style = MaterialTheme.typography.bodySmall)
                         }
                     }
-                    syncTestStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("Đã") || it.startsWith("Tự đồng bộ lên") || it.startsWith("Thành công")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
+                    syncTestStatus?.let { status ->
+                        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Trạng thái / nhật ký đồng bộ", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = {
+                                        clipboardManager.setText(AnnotatedString(syncErrorDetails ?: status))
+                                    }) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = null)
+                                        Text("Sao chép")
+                                    }
+                                }
+                                SelectionContainer {
+                                    Text(
+                                        syncErrorDetails?.let { "$status\\n\\n$it" } ?: status,
+                                        modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (status.startsWith("Đã") || status.startsWith("Tự đồng bộ lên") || status.startsWith("Thành công")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        softWrap = true
+                                    )
+                                }
+                            }
+                        }
+                    }
                     OutlinedButton(
                         onClick = {
                             syncTestStatus = "Đang kiểm tra DNS hệ thống và HTTPS tới Microsoft Graph…"
