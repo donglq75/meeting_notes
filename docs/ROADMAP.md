@@ -8,8 +8,8 @@
 - [x] Mã hóa phía client; đồng bộ toàn bộ dữ liệu, bao gồm audio gốc.
 - [x] Dùng Recovery Key ngẫu nhiên để khôi phục vault.
 - [x] Tách hợp đồng cloud provider khỏi Vault/Crypto.
-- [ ] Xác minh tenant policy và Microsoft Entra app registration.
-- [ ] Xác minh cấu hình Android/thiết bị thực tế.
+- [x] Xác minh tenant policy và Microsoft Entra app registration.
+- [x] Xác minh cấu hình Android debug và redirect URI.
 
 ## Phase 1 — Vault security foundation
 
@@ -28,7 +28,7 @@
 
 - [x] Định nghĩa hợp đồng CloudStorageProvider chỉ nhận object ID opaque và ciphertext.
 - [x] Tách encrypted upload coordinator khỏi lớp mã hóa.
-- [ ] Tích hợp MSAL Android public client (không client secret).
+- [x] Thêm MSAL Android SDK, tenant config và callback redirect cho debug build (chờ kiểm thử đăng nhập thực tế).
 - [ ] Xác định tenant/account authority và đăng nhập Education.
 - [ ] Xác nhận delegated Graph permission tối thiểu tenant cho phép.
 - [ ] Tạo/chọn thư mục MeetingNote trong drive người dùng.
@@ -47,9 +47,10 @@
 
 ## Phase 4 — Merge, history and safety
 
-- [ ] Operation log có device ID, sequence và base version.
+- [x] Phác thảo mô hình revision nhân quả và quy tắc không ghi đè khi có xung đột (unit tests nền tảng đã thêm).
+- [ ] Operation log mã hóa có device ID, sequence và base revision.
 - [ ] Merge additive cho notes/tags/highlights/annotations.
-- [ ] Tombstone cho xóa và retention policy.
+- [ ] Tombstone mã hóa cho xóa và retention policy.
 - [ ] Giữ cả hai phiên bản khi chỉnh sửa đồng thời cùng trường.
 - [ ] UI xử lý xung đột và lịch sử phiên bản.
 - [ ] Key rotation và thu hồi thiết bị.
@@ -64,6 +65,7 @@
 ## Phase 6 — Background sync and release
 
 - [ ] WorkManager với điều kiện mạng/sạc theo lựa chọn người dùng.
+- [ ] Công tắc Sync ON/OFF có hiệu lực thật; OFF không tự upload/download.
 - [ ] Sync Now, pause/resume, trạng thái và dung lượng.
 - [ ] Cảnh báo khi Recovery Key chưa được sao lưu.
 - [ ] Kiểm thử bảo mật và khôi phục trên thiết bị thật.

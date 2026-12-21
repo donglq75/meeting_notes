@@ -32,40 +32,45 @@ internal fun syncPublicSessionFiles(
         error("Bạn hãy chọn đúng thư mục Music của bộ nhớ trong, không chọn thư mục con.")
     }
 
-    // Reuse one stable folder name for each audio URI. The old fallback used Date()
-    // on every autosave, creating a new directory every time the workspace changed.
+    // One date folder per day. Each meeting gets a single HHmmss_title folder.
+    // Keep old per-session folders untouched; new saves use the compact date layout.
     val sessionKey = java.security.MessageDigest.getInstance("SHA-256")
         .digest(audioUri.toString().toByteArray(Charsets.UTF_8))
         .take(12).joinToString("") { "%02x".format(it) }
     val preferences = context.getSharedPreferences("meetingnote_storage", Context.MODE_PRIVATE)
-    val stampPreferenceKey = "session_stamp_$sessionKey"
-    val stamp = preferences.getString(stampPreferenceKey, null) ?: run {
-        val fromName = Regex("(\\d{8}_\\d{6})").find(audioName)?.groupValues?.get(1)
-            ?.let {
-                runCatching {
-                    SimpleDateFormat("yyMMdd_HHmmss", Locale.US)
-                        .format(SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).parse(it)!!)
-                }.getOrNull()
-            }
-        val fromFile = if (audioUri.scheme == "file") {
-            runCatching {
-                val modified = File(audioUri.path ?: "").lastModified()
-                if (modified > 0L) SimpleDateFormat("yyMMdd_HHmmss", Locale.US).format(Date(modified)) else null
-            }.getOrNull()
-        } else null
-        (fromName ?: fromFile ?: SimpleDateFormat("yyMMdd_HHmmss", Locale.US).format(Date()))
-            .also { preferences.edit().putString(stampPreferenceKey, it).apply() }
+    val datePreferenceKey = "session_date_$sessionKey"
+    val folderPreferenceKey = "session_folder_$sessionKey"
+    val existingDate = preferences.getString(datePreferenceKey, null)
+    val existingFolder = preferences.getString(folderPreferenceKey, null)
+    val sourceDate = if (audioUri.scheme == "file") {
+        runCatching {
+            val modified = File(audioUri.path ?: "").lastModified()
+            if (modified > 0L) Date(modified) else Date()
+        }.getOrDefault(Date())
+    } else Date()
+    val dateFolderName = existingDate ?: SimpleDateFormat("yyyyMMdd", Locale.US).format(sourceDate)
+    val timePrefix = SimpleDateFormat("HHmmss", Locale.US).format(sourceDate)
+    val titleForFolder = workspace.title.ifBlank { audioName.substringBeforeLast('.') }
+        .replace(Regex("[^A-Za-z0-9가-힣_-]"), "_")
+        .trim('_').take(48).ifBlank { "MeetingNote" }
+    val sessionFolderName = existingFolder ?: "${timePrefix}_${titleForFolder}"
+    if (existingDate == null || existingFolder == null) {
+        preferences.edit().putString(datePreferenceKey, dateFolderName)
+            .putString(folderPreferenceKey, sessionFolderName).apply()
     }
 
     val mnoteFolder = musicRoot.findFile("mnote")?.takeIf { it.isDirectory }
         ?: musicRoot.createDirectory("mnote")
         ?: error("Android không tạo được thư mục Music/mnote.")
-    val sessionFolder = mnoteFolder.findFile(stamp)?.takeIf { it.isDirectory }
-        ?: mnoteFolder.createDirectory(stamp)
-        ?: error("Android không tạo được thư mục phiên $stamp.")
+    val dateFolder = mnoteFolder.findFile(dateFolderName)?.takeIf { it.isDirectory }
+        ?: mnoteFolder.createDirectory(dateFolderName)
+        ?: error("Android không tạo được thư mục ngày $dateFolderName.")
+    val sessionFolder = dateFolder.findFile(sessionFolderName)?.takeIf { it.isDirectory }
+        ?: dateFolder.createDirectory(sessionFolderName)
+        ?: error("Android không tạo được thư mục phiên $sessionFolderName.")
 
     val safeAudioName = audioName.substringAfterLast('/').substringAfterLast('\\')
-        .takeIf { it.isNotBlank() } ?: "MeetingNote_$stamp.m4a"
+        .takeIf { it.isNotBlank() } ?: "MeetingNote_$timePrefix.m4a"
     val audioMime = resolver.getType(audioUri)?.takeIf { it.startsWith("audio/") } ?: "audio/mp4"
     val audioFile = findOrCreateFile(sessionFolder, safeAudioName, audioMime)
     if ((audioFile.length() ?: 0L) <= 0L) {
@@ -88,7 +93,9 @@ internal fun syncPublicSessionFiles(
         })
         .put("personalReviewNotes", JSONArray().apply {
             workspace.personalReviewNotes.forEach {
-                put(JSONObject().put("quote", it.quote).put("type", it.type).put("note", it.note))
+                put(JSONObject().put("quote", it.quote).put("type", it.type).put("note", it.note)
+                    .put("anchorStart", it.anchorStart).put("anchorEnd", it.anchorEnd)
+                    .put("anchorContext", it.anchorContext))
             }
         })
         .put("transcriptHighlights", JSONArray().apply {
@@ -137,7 +144,7 @@ internal fun syncPublicSessionFiles(
         writeText(context, sessionFolder, "Transcript.txt", "text/plain",
             segments.joinToString(" ") { it.text.trim() })
     }
-    return "Đã lưu vào Music/mnote/$stamp/"
+    return "Đã lưu vào Music/mnote/$dateFolderName/$sessionFolderName/"
 }
 
 private fun findOrCreateFile(
@@ -166,4 +173,26 @@ private inline fun writeDocument(
 ) {
     context.contentResolver.openOutputStream(file.uri, "wt")?.use(write)
         ?: error("Không mở được tệp để ghi: ${file.name}")
+}
+
+
+/** Deletes only the exported folder for one meeting; leaves other meetings and date folders intact. */
+internal fun deletePublicSessionFiles(context: Context, musicTreeUri: Uri?, audioUri: String) {
+    val treeUri = musicTreeUri ?: return
+    val key = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(audioUri.toByteArray(Charsets.UTF_8))
+        .take(12).joinToString("") { "%02x".format(it) }
+    val preferences = context.getSharedPreferences("meetingnote_storage", Context.MODE_PRIVATE)
+    val dateName = preferences.getString("session_date_$key", null)
+    val folderName = preferences.getString("session_folder_$key", null)
+    if (dateName != null && folderName != null) {
+        runCatching {
+            val root = DocumentFile.fromTreeUri(context, treeUri) ?: return@runCatching
+            val mnote = root.findFile("mnote")?.takeIf { it.isDirectory } ?: return@runCatching
+            val dateFolder = mnote.findFile(dateName)?.takeIf { it.isDirectory } ?: return@runCatching
+            dateFolder.findFile(folderName)?.delete()
+            if (dateFolder.listFiles().isEmpty()) dateFolder.delete()
+        }
+    }
+    preferences.edit().remove("session_date_$key").remove("session_folder_$key").apply()
 }

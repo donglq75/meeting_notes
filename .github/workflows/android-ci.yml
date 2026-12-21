@@ -58,11 +58,11 @@ jobs:
           done
           printf '%s\n' "${model_revision}" > "${model_dir}/MODEL_REVISION.txt"
 
-          # MeetingNote must never acquire the Android Internet permission.
-          if grep -R "android.permission.INTERNET" app/src/main/; then
-            echo "Internet permission is forbidden in MeetingNote."
-            exit 1
-          fi
+          # Network access is limited to MSAL sign-in and encrypted cloud transport.
+          # Keep cleartext traffic disabled in AndroidManifest.xml.
+          internet_permissions=$(grep -Rho 'android.permission.INTERNET' app/src/main/AndroidManifest.xml | wc -l)
+          test "$internet_permissions" -eq 1
+          grep -q 'android:usesCleartextTraffic="false"' app/src/main/AndroidManifest.xml
 
       - name: Run local unit tests
         run: gradle --no-daemon :app:testDebugUnitTest
@@ -142,19 +142,24 @@ jobs:
         if: always()
         run: rm -f app/meetingnote-upload.jks app/meetingnote-debug.jks
 
-      - name: Upload debug APK
-        uses: actions/upload-artifact@v4
+      # APKs are published as GitHub Release assets, not Actions artifacts.
+      # This keeps the Actions artifact storage quota untouched.
+      - name: Publish debug APK to GitHub Releases
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: softprops/action-gh-release@v2
         with:
-          name: MeetingNote-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 7
+          tag_name: meetingnote-ci-${{ github.run_number }}
+          name: MeetingNote CI build ${{ github.run_number }}
+          prerelease: true
+          files: app/build/outputs/apk/debug/app-debug.apk
+          fail_on_unmatched_files: true
 
-      - name: Upload signed release APK
-        if: ${{ env.MEETINGNOTE_KEYSTORE_PASSWORD != '' }}
-        uses: actions/upload-artifact@v4
+      - name: Publish signed release APK to GitHub Releases
+        if: ${{ github.event_name != 'pull_request' && env.MEETINGNOTE_KEYSTORE_PASSWORD != '' }}
+        uses: softprops/action-gh-release@v2
         with:
-          name: MeetingNote-release
-          path: app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: error
-          retention-days: 30
+          tag_name: meetingnote-ci-${{ github.run_number }}
+          name: MeetingNote CI build ${{ github.run_number }}
+          prerelease: true
+          files: app/build/outputs/apk/release/app-release.apk
+          fail_on_unmatched_files: true

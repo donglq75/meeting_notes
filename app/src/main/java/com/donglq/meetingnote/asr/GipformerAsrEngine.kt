@@ -84,12 +84,14 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                         try {
                             stream.acceptWaveform(chunk, TARGET_SAMPLE_RATE)
                             activeRecognizer.decode(stream)
-                            val text = TranscriptTextFormatter.format(activeRecognizer.getResult(stream).text.trim())
+                            val rawText = activeRecognizer.getResult(stream).text.trim()
+                            val text = TranscriptTextFormatter.format(rawText)
                             if (text.isNotEmpty()) {
                                 segments += TranscriptSegment(
                                     startMs = samplesRead * 1000L / TARGET_SAMPLE_RATE,
                                     endMs = (samplesRead + count) * 1000L / TARGET_SAMPLE_RATE,
-                                    text = text
+                                    text = text,
+                                    rawText = rawText
                                 )
                             }
                         } finally {

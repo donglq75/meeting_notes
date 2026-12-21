@@ -1,0 +1,720 @@
+package com.donglq.meetingnote.sync
+
+import android.content.Context
+import android.net.Uri
+import com.donglq.meetingnote.MeetingWorkspace
+import com.donglq.meetingnote.PersonalReviewNote
+import com.donglq.meetingnote.SegmentAnnotation
+import com.donglq.meetingnote.TimedMeetingNote
+import com.donglq.meetingnote.TranscriptHighlight
+import com.donglq.meetingnote.TranscriptHiddenRange
+import com.donglq.meetingnote.saveMeetingWorkspace
+import com.donglq.meetingnote.core.asr.TranscriptSegment
+import com.donglq.meetingnote.security.LocalVaultStore
+import com.donglq.meetingnote.security.VaultCrypto
+import com.donglq.meetingnote.sync.provider.OneDriveGraphStorageProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+
+/**
+ * Full meeting-session sync. Every audio chunk and the final manifest is encrypted
+ * independently; the manifest is uploaded last and is the commit point.
+ * OneDrive receives only random IDs and AES-GCM ciphertext.
+ */
+internal class VaultSessionSync(
+    context: Context,
+    private val accessToken: suspend () -> String
+) {
+    private val app = context.applicationContext
+    private val vault = LocalVaultStore(app)
+    private val random = SecureRandom()
+
+    suspend fun upload(
+        audioUri: Uri,
+        audioName: String,
+        workspace: MeetingWorkspace,
+        transcript: List<TranscriptSegment>
+    ): String = UPLOAD_MUTEX.withLock {
+        withContext(Dispatchers.IO) {
+        check(vault.hasVault()) { "Thiết bị chưa thiết lập kho mã hóa." }
+        val audio = app.contentResolver.openInputStream(audioUri)?.use { it.readBytes() }
+            ?: error("Không đọc được bản ghi.")
+        require(audio.isNotEmpty()) { "Bản ghi âm đang rỗng." }
+        val key = vault.unlockOnThisDevice()
+        val provider = OneDriveGraphStorageProvider(accessToken)
+        val chunkIds = mutableListOf<String>()
+        var manifestCommitted = false
+        try {
+            val localMeta = readSyncMetadata(audioUri.toString())
+            val fingerprint = sessionFingerprint(audio, workspace, transcript)
+            if (localMeta?.fingerprint == fingerprint) return@withContext "unchanged"
+            val remoteManifests = findRemoteManifests(provider, key)
+            val sessionId: String
+            val nextRevision: Long
+            if (localMeta == null) {
+                sessionId = newObjectId()
+                nextRevision = 1L
+            } else {
+                val heads = remoteManifests.filter { it.sessionId == localMeta.sessionId }
+                val highestRevision = heads.maxOfOrNull { it.revision }
+                    ?: error("Không tìm thấy phiên bản Vault tương ứng trên OneDrive. Hãy khôi phục lại phiên trước khi tải lên.")
+                val latest = resolveEquivalentHead(
+                    heads.filter { it.revision == highestRevision }, key, provider
+                )
+                check(latest.revision == localMeta.revision) {
+                    "Phiên họp trên OneDrive đã được cập nhật từ thiết bị khác. Hãy khôi phục bản mới nhất trước khi tải thay đổi lên."
+                }
+                sessionId = localMeta.sessionId
+                nextRevision = latest.revision + 1L
+            }
+            val count = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
+            for (index in 0 until count) {
+                val from = index * CHUNK_BYTES
+                val to = minOf(audio.size, from + CHUNK_BYTES)
+                val plain = ByteArrayOutputStream(to - from + 16).also { buffer ->
+                    DataOutputStream(buffer).use { out ->
+                        out.write(CHUNK_MAGIC)
+                        out.writeInt(index)
+                        out.writeInt(count)
+                        out.write(audio, from, to - from)
+                    }
+                }.toByteArray()
+                val encrypted = VaultCrypto.encryptObject(key, plain, CHUNK_AAD)
+                plain.fill(0)
+                val id = newObjectId()
+                try {
+                    provider.uploadObject(id, encrypted)
+                    chunkIds += id
+                } finally {
+                    encrypted.fill(0)
+                }
+            }
+
+            val manifest = JSONObject()
+                .put("format", "MN-SESSION-2")
+                .put("sessionId", sessionId)
+                .put("revision", nextRevision)
+                .put("updatedAt", System.currentTimeMillis())
+                .put("audioName", safeName(audioName))
+                .put("audioLength", audio.size)
+                .put("chunkIds", JSONArray(chunkIds))
+                .put("workspace", workspaceToJson(workspace))
+                .put("transcript", JSONArray().apply {
+                    transcript.forEach { segment ->
+                        put(JSONObject()
+                            .put("startMs", segment.startMs)
+                            .put("endMs", segment.endMs)
+                            .put("text", segment.text)
+                            .put("speakerId", segment.speakerId ?: JSONObject.NULL))
+                    }
+                })
+            val manifestBytes = (MANIFEST_MAGIC + manifest.toString().toByteArray(Charsets.UTF_8))
+            val encryptedManifest = VaultCrypto.encryptObject(key, manifestBytes, MANIFEST_AAD)
+            val manifestId = newObjectId()
+            try {
+                provider.uploadObject(manifestId, encryptedManifest)
+                manifestCommitted = true
+            } finally {
+                encryptedManifest.fill(0)
+                manifestBytes.fill(0)
+            }
+            writeSyncMetadata(audioUri.toString(), SyncMetadata(sessionId, nextRevision, fingerprint))
+            manifestId
+        } finally {
+            if (!manifestCommitted) {
+                chunkIds.forEach { id -> runCatching { provider.deleteObject(id) } }
+            }
+            audio.fill(0)
+            key.fill(0)
+            provider.close()
+        }
+        }
+    }
+
+    suspend fun restore(preferredAudioUri: String? = null, targetSessionId: String? = null): RestoredSession = withContext(Dispatchers.IO) {
+        check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
+        val localMetadata = preferredAudioUri?.let { readSyncMetadata(it)
+            ?: error("Thiết bị chưa có định danh đồng bộ cho phiên họp này.") }
+        val key = vault.unlockOnThisDevice()
+        val provider = OneDriveGraphStorageProvider(accessToken)
+        try {
+            val candidates = findRemoteManifests(provider, key)
+            val matching = when {
+                targetSessionId != null -> candidates.filter { it.sessionId == targetSessionId }
+                localMetadata != null -> candidates.filter { it.sessionId == localMetadata.sessionId }
+                else -> candidates
+            }
+            val selected = if (localMetadata != null || targetSessionId != null) {
+                val highestRevision = matching.maxOfOrNull { it.revision }
+                    ?: error("Chưa tìm thấy phiên họp tương ứng trên OneDrive.")
+                resolveEquivalentHead(
+                    matching.filter { it.revision == highestRevision }, key, provider
+                )
+            } else {
+                // A new meeting normally starts at revision 1. Choosing the largest
+                // revision globally can therefore restore an older, heavily edited meeting.
+                // Select the most recently updated session first, then its highest revision.
+                val newestUpdate = matching.maxOfOrNull { it.updatedAt }
+                    ?: error("Chưa tìm thấy phiên họp nào trên OneDrive.")
+                val newestSessionIds = matching.filter { it.updatedAt == newestUpdate }
+                    .map { it.sessionId }.distinct()
+                check(newestSessionIds.size == 1) {
+                    "Có nhiều phiên họp mới nhất cùng thời điểm; không tự chọn để tránh nhầm dữ liệu."
+                }
+                val newestSession = matching.filter { it.sessionId == newestSessionIds.single() }
+                val highestRevision = newestSession.maxOf { it.revision }
+                val heads = newestSession.filter { it.revision == highestRevision }
+                resolveEquivalentHead(heads, key, provider)
+            }
+            restoreSelected(selected, preferredAudioUri, key, provider)
+        } finally {
+            key.fill(0)
+            provider.close()
+        }
+    }
+
+    private suspend fun restoreSelected(
+        selected: RemoteManifest,
+        preferredAudioUri: String?,
+        key: ByteArray,
+        provider: OneDriveGraphStorageProvider
+    ): RestoredSession {
+        val manifest = selected.manifest
+        val sessionId = selected.sessionId
+        val revision = selected.revision
+        require(manifest.optString("format") in setOf("MN-SESSION-1", "MN-SESSION-2")) {
+            "Phiên họp có định dạng không được hỗ trợ."
+        }
+        val ids = manifest.optJSONArray("chunkIds") ?: error("Manifest thiếu danh sách audio.")
+        val output = ByteArrayOutputStream(manifest.optInt("audioLength").coerceAtLeast(0))
+        val chunkParts = mutableMapOf<Int, ByteArray>()
+        val seen = BooleanArray(ids.length())
+        for (i in 0 until ids.length()) {
+            val id = ids.getString(i)
+            val encrypted = provider.downloadObject(id)
+            val plain = try {
+                VaultCrypto.decryptObject(key, encrypted, CHUNK_AAD)
+            } finally {
+                encrypted.fill(0)
+            }
+            try {
+                val input = java.io.DataInputStream(plain.inputStream())
+                val magic = ByteArray(CHUNK_MAGIC.size).also(input::readFully)
+                require(magic.contentEquals(CHUNK_MAGIC)) { "Chunk audio không hợp lệ." }
+                val index = input.readInt()
+                val total = input.readInt()
+                require(total == ids.length() && index in seen.indices && !seen[index]) {
+                    "Thứ tự chunk audio không hợp lệ."
+                }
+                val bytes = ByteArray(input.available()).also(input::readFully)
+                chunkParts[index] = bytes
+                seen[index] = true
+            } finally {
+                plain.fill(0)
+            }
+        }
+        require(seen.all { it }) { "Phiên họp còn thiếu một phần audio." }
+        val audio = ByteArrayOutputStream(manifest.optInt("audioLength")).also { out ->
+            chunkParts.toSortedMap().values.forEach { part -> out.write(part); part.fill(0) }
+        }.toByteArray()
+        require(audio.size == manifest.optInt("audioLength")) { "Kích thước audio khôi phục không khớp." }
+
+        val directory = File(app.filesDir, "recordings").apply { mkdirs() }
+        val name = safeName(manifest.optString("audioName"))
+        val preferredFile = preferredAudioUri?.let { Uri.parse(it) }?.takeIf { it.scheme == "file" }
+            ?.path?.let { File(it) }?.takeIf { it.isFile }
+        val existingFile = preferredFile ?: directory.listFiles()
+            ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
+            ?.firstOrNull { file ->
+                readSyncMetadata(Uri.fromFile(file).toString())?.sessionId == sessionId
+            }
+        val outputFile = existingFile ?: File(directory, "Restored_${System.currentTimeMillis()}_$name")
+        val audioUri = Uri.fromFile(outputFile)
+        val workspace = workspaceFromJson(manifest.optJSONObject("workspace") ?: JSONObject())
+        val segments = buildList {
+            val array = manifest.optJSONArray("transcript") ?: JSONArray()
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                add(TranscriptSegment(item.optLong("startMs"), item.optLong("endMs"),
+                    item.optString("text"), item.optString("speakerId").takeIf { it.isNotBlank() && it != "null" }))
+            }
+        }
+        val restoredFingerprint = sessionFingerprint(audio, workspace, segments)
+        outputFile.writeBytes(audio)
+        saveMeetingWorkspace(app, audioUri.toString(), workspace)
+        saveTranscriptDraft(audioUri.toString(), outputFile.name, segments)
+        writeSyncMetadata(audioUri.toString(), SyncMetadata(sessionId, revision, restoredFingerprint))
+        audio.fill(0)
+        return RestoredSession(outputFile, workspace, segments)
+    }
+
+    /**
+     * Imports every remote-only session into the local recordings/workspace catalog.
+     * It never deletes local or cloud data. Duplicate heads are reported as conflicts.
+     */
+    suspend fun importMissingRemoteSessions(): VaultImportSummary = withContext(Dispatchers.IO) {
+        check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
+        val key = vault.unlockOnThisDevice()
+        val provider = OneDriveGraphStorageProvider(accessToken)
+        try {
+            val remote = findRemoteManifests(provider, key)
+            // Compare the actual local meeting list with Vault-linked session IDs.
+            // A local-only session has no sync metadata and is never uploaded or deleted by this scan.
+            val localSessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
+            val localMetadata = localSessions.mapNotNull { session ->
+                readSyncMetadata(session.audioUri)?.let { session.audioUri to it.sessionId }
+            }.toMap()
+            val localIds = localMetadata.values.toSet()
+            var imported = 0
+            var alreadyPresent = 0
+            var conflicts = 0
+            var failed = 0
+            val groupedRemote = remote.groupBy { it.sessionId }
+            val remoteSessions = groupedRemote.size
+            val localLinkedRecords = localMetadata.values.count { it in groupedRemote }
+            val localLinked = localMetadata.values.filter { it in groupedRemote }.toSet().size
+            val localDuplicateLinks = localLinkedRecords - localLinked
+            val localUnlinked = localSessions.count { it.audioUri !in localMetadata }
+            val localMissingRemote = localMetadata.values.count { it !in groupedRemote }
+            var remoteOnly = 0
+            for ((sessionId, versions) in groupedRemote) {
+                if (sessionId in localIds) {
+                    alreadyPresent++
+                    continue
+                }
+                remoteOnly++
+                val highest = versions.maxOfOrNull { it.revision } ?: continue
+                val heads = versions.filter { it.revision == highest }
+                val selected = runCatching { resolveEquivalentHead(heads, key, provider) }.getOrNull()
+                if (selected == null) {
+                    conflicts++
+                    continue
+                }
+                runCatching { restoreSelected(selected, null, key, provider) }
+                    .onSuccess { imported++ }
+                    .onFailure { failed++ }
+            }
+            VaultImportSummary(imported, alreadyPresent, conflicts, failed, remoteSessions, localLinked, remoteOnly,
+                localSessions.size, localUnlinked, localMissingRemote, localLinkedRecords, localDuplicateLinks)
+        } finally {
+            key.fill(0)
+            provider.close()
+        }
+    }
+
+    /**
+     * Read-only local-to-Vault link diagnostics. Meeting titles and filenames stay on device.
+     */
+    suspend fun inspectVaultLinks(): List<VaultLinkGroup> = withContext(Dispatchers.IO) {
+        check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
+        val key = vault.unlockOnThisDevice()
+        val provider = OneDriveGraphStorageProvider(accessToken)
+        try {
+            val remote = findRemoteManifests(provider, key).groupBy { it.sessionId }
+            val localSessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
+            val linked = localSessions.mapNotNull { session ->
+                val metadata = readSyncMetadata(session.audioUri) ?: return@mapNotNull null
+                if (metadata.sessionId !in remote) return@mapNotNull null
+                val versions = remote.getValue(metadata.sessionId)
+                val latestRevision = versions.maxOfOrNull { it.revision } ?: metadata.revision
+                VaultLocalRecord(
+                    title = session.title.ifBlank { "(Chưa đặt tiêu đề)" },
+                    audioName = session.audioName,
+                    noteCount = session.noteCount,
+                    hasTranscript = session.hasTranscript,
+                    localRevision = metadata.revision,
+                    remoteRevision = latestRevision,
+                    updatedAt = session.updatedAt
+                ).let { metadata.sessionId to it }
+            }
+            linked.groupBy({ it.first }, { it.second })
+                .map { (sessionId, records) ->
+                    val latestRevision = remote[sessionId]?.maxOfOrNull { it.revision } ?: 0L
+                    VaultLinkGroup(
+                        sessionIdHint = sessionId.takeLast(8),
+                        remoteRevision = latestRevision,
+                        localRecords = records.sortedByDescending { it.updatedAt }
+                    )
+                }
+                .sortedWith(compareByDescending<VaultLinkGroup> { it.localRecords.size }
+                    .thenBy { it.sessionIdHint })
+        } finally {
+            key.fill(0)
+            provider.close()
+        }
+    }
+
+    private suspend fun findRemoteManifests(
+        provider: OneDriveGraphStorageProvider,
+        key: ByteArray
+    ): List<RemoteManifest> {
+        val found = mutableListOf<RemoteManifest>()
+        var pageToken: String? = null
+        do {
+            val page = provider.listObjects(pageToken)
+            for (remote in page.objects) {
+                val encrypted = runCatching { provider.downloadObject(remote.objectId) }.getOrNull() ?: continue
+                val plain = try {
+                    VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
+                } catch (_: Exception) {
+                    encrypted.fill(0)
+                    continue
+                }
+                encrypted.fill(0)
+                try {
+                    if (plain.size <= MANIFEST_MAGIC.size ||
+                        !plain.copyOfRange(0, MANIFEST_MAGIC.size).contentEquals(MANIFEST_MAGIC)
+                    ) continue
+                    val manifest = JSONObject(
+                        String(plain, MANIFEST_MAGIC.size, plain.size - MANIFEST_MAGIC.size, Charsets.UTF_8)
+                    )
+                    val format = manifest.optString("format")
+                    if (format != "MN-SESSION-1" && format != "MN-SESSION-2") continue
+                    val sessionId = manifest.optString("sessionId").takeIf { it.isNotBlank() }
+                        ?: remote.objectId
+                    val revision = manifest.optLong("revision", 1L).coerceAtLeast(1L)
+                    val updatedAt = maxOf(
+                        manifest.optLong("updatedAt", 0L),
+                        remote.modifiedAtEpochMillis ?: 0L
+                    )
+                    found += RemoteManifest(remote, manifest, sessionId, revision, updatedAt)
+                } catch (_: Exception) {
+                    // Ignore malformed or unrelated encrypted objects without exposing their contents.
+                } finally {
+                    plain.fill(0)
+                }
+            }
+            pageToken = page.continuationToken
+        } while (pageToken != null)
+        return found
+    }
+
+    /**
+     * Treat concurrent manifests at the same revision as one logical head only
+     * after decrypting and verifying their complete audio/workspace/transcript payloads.
+     * This is read-only: duplicate cloud objects are deliberately retained.
+     */
+    private suspend fun resolveEquivalentHead(
+        heads: List<RemoteManifest>,
+        key: ByteArray,
+        provider: OneDriveGraphStorageProvider
+    ): RemoteManifest {
+        require(heads.isNotEmpty()) { "Không tìm thấy phiên bản Vault." }
+        if (heads.size == 1) return heads.single()
+        val fingerprints = heads.map { item -> inspectManifestPayload(item, key, provider) }
+        check(fingerprints.distinct().size == 1) {
+            "Có nhiều nhánh cùng phiên bản với nội dung khác nhau; dữ liệu cục bộ được giữ nguyên."
+        }
+        // Stable winner: newest timestamp, then object ID. No cloud object is deleted.
+        return heads.sortedWith(
+            compareByDescending<RemoteManifest> { it.updatedAt }
+                .thenBy { it.remote.objectId }
+        ).first()
+    }
+
+    /**
+     * Read-only inspection of duplicate highest-revision manifests.
+     * Compares decrypted audio bytes plus encrypted workspace/transcript payloads;
+     * no plaintext leaves this device and no cloud object is modified.
+     */
+    suspend fun inspectVaultConflicts(): List<VaultConflictReport> = withContext(Dispatchers.IO) {
+        check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
+        val key = vault.unlockOnThisDevice()
+        val provider = OneDriveGraphStorageProvider(accessToken)
+        try {
+            findRemoteManifests(provider, key).groupBy { it.sessionId }.flatMap { (sessionId, versions) ->
+                val highest = versions.maxOfOrNull { it.revision } ?: return@flatMap emptyList()
+                val heads = versions.filter { it.revision == highest }
+                if (heads.size < 2) return@flatMap emptyList()
+                heads.map { item ->
+                    val checked = runCatching { inspectManifestPayload(item, key, provider) }
+                    VaultConflictManifest(
+                        objectHint = item.remote.objectId.takeLast(8),
+                        revision = item.revision,
+                        updatedAt = item.updatedAt,
+                        chunkCount = item.manifest.optJSONArray("chunkIds")?.length() ?: 0,
+                        audioLength = item.manifest.optLong("audioLength", -1L),
+                        fingerprint = checked.getOrNull() ?: "",
+                        verified = checked.isSuccess
+                    )
+                }.let { manifests ->
+                    listOf(VaultConflictReport(
+                        sessionIdHint = sessionId.takeLast(8),
+                        revision = highest,
+                        manifests = manifests,
+                        identicalPayload = manifests.all { it.verified } &&
+                            manifests.map { it.fingerprint }.distinct().size == 1
+                    ))
+                }
+            }.sortedBy { it.sessionIdHint }
+        } finally {
+            key.fill(0)
+            provider.close()
+        }
+    }
+
+    private suspend fun inspectManifestPayload(
+        item: RemoteManifest,
+        key: ByteArray,
+        provider: OneDriveGraphStorageProvider
+    ): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val ids = item.manifest.optJSONArray("chunkIds") ?: error("Missing chunks")
+        require(ids.length() > 0) { "Empty audio" }
+        val seen = BooleanArray(ids.length())
+        var totalBytes = 0L
+        for (i in 0 until ids.length()) {
+            val encrypted = provider.downloadObject(ids.getString(i))
+            val plain = try {
+                VaultCrypto.decryptObject(key, encrypted, CHUNK_AAD)
+            } finally {
+                encrypted.fill(0)
+            }
+            try {
+                val input = java.io.DataInputStream(plain.inputStream())
+                val magic = ByteArray(CHUNK_MAGIC.size).also(input::readFully)
+                require(magic.contentEquals(CHUNK_MAGIC)) { "Invalid chunk" }
+                val index = input.readInt()
+                val count = input.readInt()
+                require(count == ids.length() && index in seen.indices && !seen[index]) { "Invalid chunk order" }
+                val audioPart = ByteArray(input.available()).also(input::readFully)
+                digest.update(audioPart)
+                totalBytes += audioPart.size
+                audioPart.fill(0)
+                seen[index] = true
+            } finally {
+                plain.fill(0)
+            }
+        }
+        require(seen.all { it }) { "Missing chunk" }
+        require(totalBytes == item.manifest.optLong("audioLength", -1L)) { "Audio length mismatch" }
+        digest.update(0.toByte())
+        digest.update((item.manifest.optJSONObject("workspace") ?: JSONObject()).toString().toByteArray(Charsets.UTF_8))
+        digest.update(0.toByte())
+        digest.update((item.manifest.optJSONArray("transcript") ?: JSONArray()).toString().toByteArray(Charsets.UTF_8))
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    suspend fun hasRemoteUpdate(audioUri: String): Boolean = UPLOAD_MUTEX.withLock {
+        withContext(Dispatchers.IO) {
+            val local = readSyncMetadata(audioUri) ?: return@withContext false
+            check(vault.hasVault()) { "Thiết bị chưa thiết lập kho mã hóa." }
+            val key = vault.unlockOnThisDevice()
+            val provider = OneDriveGraphStorageProvider(accessToken)
+            try {
+                val heads = findRemoteManifests(provider, key).filter { it.sessionId == local.sessionId }
+                if (heads.isEmpty()) return@withContext false
+                val highest = heads.maxOf { it.revision }
+                resolveEquivalentHead(heads.filter { it.revision == highest }, key, provider)
+                highest > local.revision
+            } finally { key.fill(0); provider.close() }
+        }
+    }
+
+    private fun sessionFingerprint(audio: ByteArray, workspace: MeetingWorkspace, transcript: List<TranscriptSegment>): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(audio)
+        digest.update(workspaceToJson(workspace).toString().toByteArray(Charsets.UTF_8))
+        transcript.forEach { segment ->
+            digest.update(segment.startMs.toString().toByteArray(Charsets.US_ASCII))
+            digest.update(segment.endMs.toString().toByteArray(Charsets.US_ASCII))
+            digest.update(segment.text.toByteArray(Charsets.UTF_8))
+            digest.update((segment.speakerId ?: "").toByteArray(Charsets.UTF_8))
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun metadataFile(audioUri: String): File {
+        val hash = MessageDigest.getInstance("SHA-256")
+            .digest(audioUri.toByteArray(Charsets.UTF_8))
+            .take(12).joinToString("") { "%02x".format(it) }
+        return File(File(app.filesDir, "session_sync").apply { mkdirs() }, "sync_$hash.json")
+    }
+
+    private fun readSyncMetadata(audioUri: String): SyncMetadata? = runCatching {
+        val file = metadataFile(audioUri)
+        if (!file.isFile) return null
+        val json = JSONObject(file.readText(Charsets.UTF_8))
+        SyncMetadata(json.getString("sessionId"), json.getLong("revision"), json.optString("fingerprint").takeIf { it.isNotBlank() })
+    }.getOrNull()
+
+    private fun writeSyncMetadata(audioUri: String, metadata: SyncMetadata) {
+        val file = metadataFile(audioUri)
+        val temporary = File(file.parentFile, file.name + ".tmp")
+        try {
+            temporary.writeText(
+                JSONObject().put("sessionId", metadata.sessionId)
+                    .put("revision", metadata.revision)
+                    .put("fingerprint", metadata.fingerprint ?: JSONObject.NULL).toString(),
+                Charsets.UTF_8
+            )
+            if (!temporary.renameTo(file)) {
+                file.writeText(temporary.readText(Charsets.UTF_8), Charsets.UTF_8)
+                temporary.delete()
+            }
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    private data class SyncMetadata(val sessionId: String, val revision: Long, val fingerprint: String? = null)
+    private data class RemoteManifest(
+        val remote: com.donglq.meetingnote.sync.provider.RemoteObject,
+        val manifest: JSONObject,
+        val sessionId: String,
+        val revision: Long,
+        val updatedAt: Long
+    )
+
+    private fun saveTranscriptDraft(audioUri: String, audioName: String, segments: List<TranscriptSegment>) {
+        val key = MessageDigest.getInstance("SHA-256").digest(audioUri.toByteArray(Charsets.UTF_8))
+            .take(12).joinToString("") { "%02x".format(it) }
+        val directory = File(app.filesDir, "transcripts").apply { mkdirs() }
+        val json = JSONObject().put("audioUri", audioUri).put("audioName", audioName)
+            .put("originalText", segments.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(" "))
+            .put("segments", JSONArray().apply {
+                segments.forEach { put(JSONObject().put("startMs", it.startMs).put("endMs", it.endMs)
+                    .put("text", it.text).put("speakerId", it.speakerId ?: JSONObject.NULL)) }
+            })
+        File(directory, "draft_$key.json").writeText(json.toString(), Charsets.UTF_8)
+    }
+
+    private fun workspaceToJson(w: MeetingWorkspace) = JSONObject()
+        .put("title", w.title).put("notes", w.notes).put("keywords", w.keywords)
+        .put("timedNotes", JSONArray().apply { w.timedNotes.forEach {
+            put(JSONObject().put("timestampMs", it.timestampMs).put("text", it.text))
+        } })
+        .put("segmentAnnotations", JSONObject().apply { w.segmentAnnotations.forEach { (k, v) ->
+            put(k, JSONObject().put("note", v.note).put("category", v.category)
+                .put("highlighted", v.highlighted).put("hashtags", v.hashtags))
+        } })
+        .put("personalReviewNotes", JSONArray().apply { w.personalReviewNotes.forEach {
+            put(JSONObject().put("quote", it.quote).put("type", it.type).put("note", it.note)
+                .put("anchorStart", it.anchorStart).put("anchorEnd", it.anchorEnd)
+                .put("anchorContext", it.anchorContext))
+        } })
+        .put("transcriptHighlights", JSONArray().apply { w.transcriptHighlights.forEach {
+            put(JSONObject().put("start", it.start).put("end", it.end).put("colorHex", it.colorHex))
+        } })
+        .put("hiddenTranscriptRanges", JSONArray().apply { w.hiddenTranscriptRanges.forEach {
+            put(JSONObject().put("start", it.start).put("end", it.end))
+        } })
+
+    private fun workspaceFromJson(root: JSONObject): MeetingWorkspace {
+        val annotations = linkedMapOf<String, SegmentAnnotation>()
+        root.optJSONObject("segmentAnnotations")?.let { obj ->
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optJSONObject(k) ?: continue
+                annotations[k] = SegmentAnnotation(v.optString("note"), v.optString("category"),
+                    v.optBoolean("highlighted"), v.optString("hashtags"))
+            }
+        }
+        fun array(name: String) = root.optJSONArray(name) ?: JSONArray()
+        val timed = buildList { val a = array("timedNotes"); for (i in 0 until a.length()) {
+            val x = a.optJSONObject(i) ?: continue
+            add(TimedMeetingNote(x.optLong("timestampMs"), x.optString("text")))
+        } }
+        val reviews = buildList { val a = array("personalReviewNotes"); for (i in 0 until a.length()) {
+            val x = a.optJSONObject(i) ?: continue
+            add(PersonalReviewNote(x.optString("quote"), x.optString("type"), x.optString("note"),
+                x.optInt("anchorStart", -1), x.optInt("anchorEnd", -1), x.optString("anchorContext")))
+        } }
+        val highlights = buildList { val a = array("transcriptHighlights"); for (i in 0 until a.length()) {
+            val x = a.optJSONObject(i) ?: continue
+            add(TranscriptHighlight(x.optInt("start"), x.optInt("end"), x.optString("colorHex")))
+        } }
+        val hidden = buildList { val a = array("hiddenTranscriptRanges"); for (i in 0 until a.length()) {
+            val x = a.optJSONObject(i) ?: continue
+            add(TranscriptHiddenRange(x.optInt("start"), x.optInt("end")))
+        } }
+        return MeetingWorkspace(root.optString("title"), root.optString("notes"), root.optString("keywords"),
+            timed, annotations, reviews, highlights, hidden)
+    }
+
+    private fun newObjectId(): String = ByteArray(24).also(random::nextBytes)
+        .let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
+
+    private fun safeName(value: String): String {
+        val name = value.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[^A-Za-z0-9._-]"), "_").take(100)
+        return name.ifBlank { "MeetingNote.m4a" }
+    }
+
+    companion object {
+        // Debounced autosave and the manual upload button can request an upload
+        // at nearly the same time. Serialize uploads process-wide so they cannot
+        // both publish the same next revision for one local session.
+        private val UPLOAD_MUTEX = Mutex()
+        private const val CHUNK_BYTES = 2 * 1024 * 1024
+        private val CHUNK_MAGIC = "MNCHUNK1".toByteArray(Charsets.US_ASCII)
+        private val MANIFEST_MAGIC = "MNMANIFEST1".toByteArray(Charsets.US_ASCII)
+        private val CHUNK_AAD = "MeetingNote:SessionAudioChunk:v1".toByteArray(Charsets.US_ASCII)
+        private val MANIFEST_AAD = "MeetingNote:SessionManifest:v1".toByteArray(Charsets.US_ASCII)
+    }
+}
+
+internal data class VaultConflictManifest(
+    val objectHint: String,
+    val revision: Long,
+    val updatedAt: Long,
+    val chunkCount: Int,
+    val audioLength: Long,
+    val fingerprint: String,
+    val verified: Boolean
+)
+
+internal data class VaultConflictReport(
+    val sessionIdHint: String,
+    val revision: Long,
+    val manifests: List<VaultConflictManifest>,
+    val identicalPayload: Boolean
+)
+
+internal data class VaultImportSummary(
+    val imported: Int,
+    val alreadyPresent: Int,
+    val conflicts: Int,
+    val failed: Int,
+    val remoteSessions: Int = 0,
+    val localLinked: Int = 0,
+    val remoteOnly: Int = 0,
+    val localTotal: Int = 0,
+    val localUnlinked: Int = 0,
+    val localMissingRemote: Int = 0,
+    val localLinkedRecords: Int = 0,
+    val localDuplicateLinks: Int = 0
+)
+
+internal data class VaultLocalRecord(
+    val title: String,
+    val audioName: String,
+    val noteCount: Int,
+    val hasTranscript: Boolean,
+    val localRevision: Long,
+    val remoteRevision: Long,
+    val updatedAt: Long
+)
+
+internal data class VaultLinkGroup(
+    val sessionIdHint: String,
+    val remoteRevision: Long,
+    val localRecords: List<VaultLocalRecord>
+)
+
+internal data class RestoredSession(
+    val audioFile: File,
+    val workspace: MeetingWorkspace,
+    val transcript: List<TranscriptSegment>
+)
