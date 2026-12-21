@@ -163,7 +163,14 @@ private fun writeText(
     value: String
 ) {
     val file = findOrCreateFile(folder, name, mimeType)
-    writeDocument(context, file) { output -> output.write(value.toByteArray(Charsets.UTF_8)) }
+    // SAF providers may update document timestamps on every write. Avoid touching
+    // exported files when their readable content is already identical.
+    val existing = runCatching {
+        context.contentResolver.openInputStream(file.uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+    }.getOrNull()
+    if (existing != value) {
+        writeDocument(context, file) { output -> output.write(value.toByteArray(Charsets.UTF_8)) }
+    }
 }
 
 private inline fun writeDocument(
