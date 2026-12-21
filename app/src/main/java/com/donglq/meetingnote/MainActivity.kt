@@ -449,9 +449,9 @@ private fun MeetingNoteHome(
     var isRecognizing by remember { mutableStateOf(false) }
     var asrProgress by remember { mutableStateOf(0f) }
     var transcriptText by remember { mutableStateOf("") }
-    var activeWorkspacePage by rememberSaveable { mutableStateOf("asr") }
-    BackHandler(enabled = activeWorkspacePage != "asr") {
-        activeWorkspacePage = "asr"
+    var activeWorkspacePage by rememberSaveable { mutableStateOf("workspace") }
+    BackHandler(enabled = activeWorkspacePage != "workspace") {
+        activeWorkspacePage = "workspace"
     }
     var transcriptFieldValue by remember { mutableStateOf(TextFieldValue("")) }
     var selectedTranscriptText by remember { mutableStateOf("") }
@@ -844,7 +844,7 @@ private fun MeetingNoteHome(
 
     Box(Modifier.fillMaxSize()) {
     Column(
-        modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -987,7 +987,7 @@ private fun MeetingNoteHome(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            listOf("asr" to "Ghi âm & ASR", "transcript" to "Transcript", "important" to "Nội dung chính", "hashtags" to "Hashtags", "review" to "Kiểm duyệt").forEach { (page, label) ->
+            listOf("workspace" to "Làm việc", "asr" to "Ghi âm & ASR", "learning" to "Học ASR").forEach { (page, label) ->
                 FilterChip(selected = activeWorkspacePage == page, onClick = { activeWorkspacePage = page }, label = { Text(label, maxLines = 1) })
             }
         }
@@ -999,7 +999,7 @@ private fun MeetingNoteHome(
                     Text(transcriptStatus ?: "Chọn bản ghi hoặc ghi âm mới, sau đó nhấn ASR trên thanh công cụ.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (transcriptSegments.isNotEmpty()) {
                         Text("Đã có ${transcriptSegments.size} đoạn transcript", style = MaterialTheme.typography.labelLarge)
-                        OutlinedButton(onClick = { activeWorkspacePage = "review" }) { Text("Kiểm tra kết quả ASR") }
+                        OutlinedButton(onClick = { activeWorkspacePage = "learning" }) { Text("Mở Học ASR") }
                     }
                     transcriptError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
@@ -1021,7 +1021,7 @@ private fun MeetingNoteHome(
             }
         }
 
-        if (activeWorkspacePage == "transcript") Card(modifier = Modifier.fillMaxWidth().weight(if (transcriptExpanded) 1f else 2f), shape = RoundedCornerShape(10.dp)) {
+        if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().height(if (transcriptExpanded) 440.dp else 280.dp), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("NỘI DUNG GỐC", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
@@ -1102,7 +1102,7 @@ private fun MeetingNoteHome(
             }
         }
 
-        if (activeWorkspacePage == "important") Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
+        if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().height(if (mainContentExpanded) 440.dp else 220.dp), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("NỘI DUNG QUAN TRỌNG", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
@@ -1188,7 +1188,7 @@ private fun MeetingNoteHome(
             }
         }
 
-        if (activeWorkspacePage == "hashtags") Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
+        if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().height(170.dp), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("KEYWORDS / HASHTAGS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -1250,8 +1250,8 @@ private fun MeetingNoteHome(
             }
         }
 
-    if (activeWorkspacePage == "review") {
-        Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
+    if (activeWorkspacePage == "learning") {
+        Card(modifier = Modifier.fillMaxWidth().height(560.dp), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("ĐỐI CHIẾU ASR", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
