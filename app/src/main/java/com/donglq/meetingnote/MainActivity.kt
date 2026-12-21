@@ -992,7 +992,7 @@ private fun MeetingNoteHome(
             }
         }
         if (activeWorkspacePage == "asr") {
-            Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
+            Card(modifier = Modifier.fillMaxWidth().height(170.dp), shape = RoundedCornerShape(10.dp)) {
                 Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("GHI ÂM & NHẬN DẠNG", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(selectedAudio?.name ?: "Chưa chọn bản ghi âm", style = MaterialTheme.typography.bodyMedium)
