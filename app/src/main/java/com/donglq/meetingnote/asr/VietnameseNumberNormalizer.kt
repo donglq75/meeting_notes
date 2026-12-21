@@ -21,8 +21,13 @@ internal object VietnameseNumberNormalizer {
         if (input.isBlank()) return input
         var text = normalizeDates(input)
         text = normalizeTimes(text)
-        // Normalize a clearly identified heart-rate zone label and spoken bpm ranges.
-        text = Regex("(?i)(nhịp\\s+tim)\\s+(?:john|zone)\\s+(?:hai|2)").replace(text) { "${it.groupValues[1]} Zone 2:" }
+        // Small offline domain vocabulary corrections for recurring ASR confusions.
+        // Keep these phrase-scoped; do not rewrite unrelated words such as "răn" or "CD".
+        text = Regex("(?i)\\blong\\s+(?:răn|văn)\\b").replace(text, "long run")
+        text = Regex("(?i)\\btime\\s+cd\\b").replace(text, "Time City")
+        // Normalize a clearly identified heart-rate zone label, including the
+        // common spoken filler "ở" between "nhịp tim" and "zone hai".
+        text = Regex("(?i)(nhịp\\s+tim)(?:\\s+ở)?\\s+(?:john|zone)\\s+(?:hai|2)").replace(text) { "${it.groupValues[1]} Zone 2:" }
         text = Regex("(?i)bit\\s+per\\s*min(?:ute|it)").replace(text, "bpm")
         text = normalizeWithSuffix(text, Regex("(?i)($phrase)\\s+đến\\s+($phrase)\\s*(?:bpm|beat\\s+per\\s*minute)")) { _, m ->
             val low = formatNumber(m.groupValues[1])
