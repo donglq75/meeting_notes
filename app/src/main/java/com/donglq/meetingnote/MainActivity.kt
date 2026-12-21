@@ -1735,6 +1735,9 @@ private fun MeetingNoteHome(
             confirmButton = {
                 TextButton(onClick = {
                     runCatching {
+                        // Capture the Vault session ID before local deletion removes sync metadata.
+                        // AutoSync will publish this encrypted tombstone so every linked device hides the session.
+                        DeletedSessionStore.markDeleted(context, session.audioUri)
                         deleteSavedMeetingSession(context, session.audioUri)
                         deletePublicSessionFiles(context, publicStorageTree, session.audioUri)
                     }
