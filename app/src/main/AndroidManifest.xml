@@ -9,7 +9,7 @@
     <application
         android:icon="@drawable/ic_meetingnote"
         android:allowBackup="false"
-        android:label="MeetingNote"
+        android:label="Mnote"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
