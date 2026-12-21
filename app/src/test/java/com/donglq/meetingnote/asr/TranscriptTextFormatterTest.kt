@@ -30,6 +30,8 @@ class TranscriptTextFormatterTest {
         assertEquals("Ngày 16/01/2027 họp.", TranscriptTextFormatter.format("Ngày mười sáu tháng một năm hai nghìn không trăm hai mươi bảy họp."))
         assertEquals("Ngày 20/12/2026 họp.", TranscriptTextFormatter.format("Ngày hai mươi tháng mười hai năm hai nghìn không trăm hai mươi sáu họp."))
         assertEquals("Ngày 20/12/2026 họp.", TranscriptTextFormatter.format("Ngày hai mươi tháng mười hai năm hai không hai sáu họp."))
+        assertEquals("Hôm qua là ngày 26/12/2026.", TranscriptTextFormatter.format("Hôm qua là ngày hai mươi sáu tháng mười hai năm hai không hai sáu."))
+        assertEquals("Hôm qua là ngày 27/12/2026.", TranscriptTextFormatter.format("Hôm qua là ngày hai mươi bảy tháng mười hai năm hai không hai sáu."))
         assertEquals("Ngày 20/12/2026 họp.", TranscriptTextFormatter.format("NGÀY HAI MƯƠI THÁNG MƯỜI HAI NĂM HAI KHÔNG HAI SÁU HỌP."))
         assertEquals("ngày 16/01/2027 họp.", TranscriptTextFormatter.format("ngày mười sáu tháng một năm hai nghìn không trăm hai mươi bảy họp."))
         assertEquals("Bắt đầu lúc 14:30.", TranscriptTextFormatter.format("BẮT ĐẦU LÚC MƯỜI BỐN GIỜ BA MƯƠI PHÚT."))
