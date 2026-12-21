@@ -139,7 +139,7 @@ internal object VietnameseNumberNormalizer {
                     val ones = tokens[index + 2]
                     val nextScale = tokens.getOrNull(index + 3)
                     if (tens != "không" && smallDigit(tens) != null &&
-                        smallDigit(ones) != null && nextScale !in setOf("trăm", "nghìn", "ngàn", "triệu", "tỷ", "tỉ")
+                        smallDigit(ones) != null && (nextScale == null || nextScale !in setOf("trăm", "nghìn", "ngàn", "triệu", "tỷ", "tỉ"))
                     ) add("mươi")
                 }
             }
