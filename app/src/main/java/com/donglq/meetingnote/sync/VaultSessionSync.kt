@@ -62,6 +62,25 @@ internal class VaultSessionSync(
             val sessionId: String
             val nextRevision: Long
             if (localMeta == null) {
+                // A local copy may already exist in Vault under a different local URI.
+                // Link exact-content matches instead of creating another remote session.
+                val matchingRemote = remoteManifests.groupBy { it.sessionId }.mapNotNull { (_, versions) ->
+                    val highest = versions.maxOfOrNull { it.revision } ?: return@mapNotNull null
+                    val heads = versions.filter { it.revision == highest }
+                    val head = resolveEquivalentHead(heads, key, provider)
+                    if (inspectManifestPayload(head, key, provider) == fingerprint) head else null
+                }.distinctBy { it.sessionId }
+                check(matchingRemote.size <= 1) {
+                    "Có nhiều phiên Vault trùng nội dung; giữ nguyên dữ liệu và cần kiểm tra liên kết trước khi đồng bộ."
+                }
+                val match = matchingRemote.singleOrNull()
+                if (match != null) {
+                    val createdAt = match.manifest.optLong("createdAt", 0L).takeIf { it > 0L }
+                        ?: com.donglq.meetingnote.meetingCreatedAt(audioName, audioUri.toString()).takeIf { it > 0L }
+                        ?: match.updatedAt
+                    writeSyncMetadata(audioUri.toString(), SyncMetadata(match.sessionId, match.revision, fingerprint, createdAt))
+                    return@withContext "linked-existing"
+                }
                 sessionId = newObjectId()
                 nextRevision = 1L
             } else {
@@ -100,10 +119,14 @@ internal class VaultSessionSync(
                 }
             }
 
+            val createdAt = localMeta?.createdAt?.takeIf { it > 0L }
+                ?: com.donglq.meetingnote.meetingCreatedAt(audioName, audioUri.toString()).takeIf { it > 0L }
+                ?: System.currentTimeMillis()
             val manifest = JSONObject()
                 .put("format", "MN-SESSION-2")
                 .put("sessionId", sessionId)
                 .put("revision", nextRevision)
+                .put("createdAt", createdAt)
                 .put("updatedAt", System.currentTimeMillis())
                 .put("audioName", safeName(audioName))
                 .put("audioLength", audio.size)
@@ -128,7 +151,7 @@ internal class VaultSessionSync(
                 encryptedManifest.fill(0)
                 manifestBytes.fill(0)
             }
-            writeSyncMetadata(audioUri.toString(), SyncMetadata(sessionId, nextRevision, fingerprint))
+            writeSyncMetadata(audioUri.toString(), SyncMetadata(sessionId, nextRevision, fingerprint, createdAt))
             manifestId
         } finally {
             if (!manifestCommitted) {
@@ -238,7 +261,8 @@ internal class VaultSessionSync(
             ?.firstOrNull { file ->
                 readSyncMetadata(Uri.fromFile(file).toString())?.sessionId == sessionId
             }
-        val outputFile = existingFile ?: File(directory, "Restored_${System.currentTimeMillis()}_$name")
+        val stableRestoredFile = File(directory, "Restored_${sessionId.takeLast(8)}_$name")
+        val outputFile = existingFile ?: stableRestoredFile
         val audioUri = Uri.fromFile(outputFile)
         val workspace = workspaceFromJson(manifest.optJSONObject("workspace") ?: JSONObject())
         val segments = buildList {
@@ -250,10 +274,13 @@ internal class VaultSessionSync(
             }
         }
         val restoredFingerprint = sessionFingerprint(audio, workspace, segments)
+        val createdAt = manifest.optLong("createdAt", 0L).takeIf { it > 0L }
+            ?: com.donglq.meetingnote.meetingCreatedAt(name, audioUri.toString()).takeIf { it > 0L }
+            ?: selected.updatedAt
         outputFile.writeBytes(audio)
-        saveMeetingWorkspace(app, audioUri.toString(), workspace)
-        saveTranscriptDraft(audioUri.toString(), outputFile.name, segments)
-        writeSyncMetadata(audioUri.toString(), SyncMetadata(sessionId, revision, restoredFingerprint))
+        saveMeetingWorkspace(app, audioUri.toString(), workspace, createdAt)
+        saveTranscriptDraft(audioUri.toString(), name, segments, createdAt)
+        writeSyncMetadata(audioUri.toString(), SyncMetadata(sessionId, revision, restoredFingerprint, createdAt, System.currentTimeMillis()))
         audio.fill(0)
         return RestoredSession(outputFile, workspace, segments)
     }
@@ -468,10 +495,10 @@ internal class VaultSessionSync(
         key: ByteArray,
         provider: OneDriveGraphStorageProvider
     ): String {
-        val digest = MessageDigest.getInstance("SHA-256")
         val ids = item.manifest.optJSONArray("chunkIds") ?: error("Missing chunks")
         require(ids.length() > 0) { "Empty audio" }
         val seen = BooleanArray(ids.length())
+        val audioOutput = ByteArrayOutputStream(item.manifest.optInt("audioLength").coerceAtLeast(0))
         var totalBytes = 0L
         for (i in 0 until ids.length()) {
             val encrypted = provider.downloadObject(ids.getString(i))
@@ -488,7 +515,7 @@ internal class VaultSessionSync(
                 val count = input.readInt()
                 require(count == ids.length() && index in seen.indices && !seen[index]) { "Invalid chunk order" }
                 val audioPart = ByteArray(input.available()).also(input::readFully)
-                digest.update(audioPart)
+                audioOutput.write(audioPart)
                 totalBytes += audioPart.size
                 audioPart.fill(0)
                 seen[index] = true
@@ -498,11 +525,24 @@ internal class VaultSessionSync(
         }
         require(seen.all { it }) { "Missing chunk" }
         require(totalBytes == item.manifest.optLong("audioLength", -1L)) { "Audio length mismatch" }
-        digest.update(0.toByte())
-        digest.update((item.manifest.optJSONObject("workspace") ?: JSONObject()).toString().toByteArray(Charsets.UTF_8))
-        digest.update(0.toByte())
-        digest.update((item.manifest.optJSONArray("transcript") ?: JSONArray()).toString().toByteArray(Charsets.UTF_8))
-        return digest.digest().joinToString("") { "%02x".format(it) }
+        val audio = audioOutput.toByteArray()
+        try {
+            val workspace = workspaceFromJson(item.manifest.optJSONObject("workspace") ?: JSONObject())
+            val segments = buildList {
+                val array = item.manifest.optJSONArray("transcript") ?: JSONArray()
+                for (i in 0 until array.length()) {
+                    val segment = array.optJSONObject(i) ?: continue
+                    add(TranscriptSegment(
+                        segment.optLong("startMs"), segment.optLong("endMs"),
+                        segment.optString("text"),
+                        segment.optString("speakerId").takeIf { it.isNotBlank() && it != "null" }
+                    ))
+                }
+            }
+            return sessionFingerprint(audio, workspace, segments)
+        } finally {
+            audio.fill(0)
+        }
     }
 
     suspend fun hasRemoteUpdate(audioUri: String): Boolean = UPLOAD_MUTEX.withLock {
@@ -545,7 +585,13 @@ internal class VaultSessionSync(
         val file = metadataFile(audioUri)
         if (!file.isFile) return null
         val json = JSONObject(file.readText(Charsets.UTF_8))
-        SyncMetadata(json.getString("sessionId"), json.getLong("revision"), json.optString("fingerprint").takeIf { it.isNotBlank() })
+        SyncMetadata(
+            json.getString("sessionId"),
+            json.getLong("revision"),
+            json.optString("fingerprint").takeIf { it.isNotBlank() },
+            json.optLong("createdAt", 0L),
+            json.optLong("importedAt", 0L).takeIf { it > 0L }
+        )
     }.getOrNull()
 
     private fun writeSyncMetadata(audioUri: String, metadata: SyncMetadata) {
@@ -555,7 +601,9 @@ internal class VaultSessionSync(
             temporary.writeText(
                 JSONObject().put("sessionId", metadata.sessionId)
                     .put("revision", metadata.revision)
-                    .put("fingerprint", metadata.fingerprint ?: JSONObject.NULL).toString(),
+                    .put("fingerprint", metadata.fingerprint ?: JSONObject.NULL)
+                    .put("createdAt", metadata.createdAt)
+                    .put("importedAt", metadata.importedAt ?: JSONObject.NULL).toString(),
                 Charsets.UTF_8
             )
             if (!temporary.renameTo(file)) {
@@ -567,7 +615,13 @@ internal class VaultSessionSync(
         }
     }
 
-    private data class SyncMetadata(val sessionId: String, val revision: Long, val fingerprint: String? = null)
+    private data class SyncMetadata(
+        val sessionId: String,
+        val revision: Long,
+        val fingerprint: String? = null,
+        val createdAt: Long = 0L,
+        val importedAt: Long? = null
+    )
     private data class RemoteManifest(
         val remote: com.donglq.meetingnote.sync.provider.RemoteObject,
         val manifest: JSONObject,
@@ -576,11 +630,12 @@ internal class VaultSessionSync(
         val updatedAt: Long
     )
 
-    private fun saveTranscriptDraft(audioUri: String, audioName: String, segments: List<TranscriptSegment>) {
+    private fun saveTranscriptDraft(audioUri: String, audioName: String, segments: List<TranscriptSegment>, createdAt: Long) {
         val key = MessageDigest.getInstance("SHA-256").digest(audioUri.toByteArray(Charsets.UTF_8))
             .take(12).joinToString("") { "%02x".format(it) }
         val directory = File(app.filesDir, "transcripts").apply { mkdirs() }
         val json = JSONObject().put("audioUri", audioUri).put("audioName", audioName)
+            .put("createdAt", createdAt)
             .put("originalText", segments.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(" "))
             .put("segments", JSONArray().apply {
                 segments.forEach { put(JSONObject().put("startMs", it.startMs).put("endMs", it.endMs)
