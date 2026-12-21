@@ -30,6 +30,18 @@ class AsrLearningStoreTest {
     }
 
     @Test
+    fun learnedReplacementDoesNotBreakSentenceCasing() {
+        val rules = listOf(
+            AsrLearningStore.LearnedPhrase("TIME CD", "Time City", confirmations = 2)
+        )
+        val formatted = TranscriptTextFormatter.format("TIME CD VỚI KHOẢNG CÁCH.")
+        assertEquals(
+            "Time City với khoảng cách.",
+            AsrLearningStore.applyConfirmed(formatted, rules)
+        )
+    }
+
+    @Test
     fun disabledRuleIsNotApplied() {
         val rules = listOf(
             AsrLearningStore.LearnedPhrase("TIME CD", "Time City", confirmations = 3, enabled = false)
