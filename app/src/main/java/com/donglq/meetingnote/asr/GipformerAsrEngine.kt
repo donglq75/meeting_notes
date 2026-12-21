@@ -85,7 +85,10 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                             stream.acceptWaveform(chunk, TARGET_SAMPLE_RATE)
                             activeRecognizer.decode(stream)
                             val rawText = activeRecognizer.getResult(stream).text.trim()
-                            val text = TranscriptTextFormatter.format(rawText)
+                            // Apply only user-confirmed local phrase corrections. The immutable
+                            // raw ASR text is still stored separately for review.
+                            val learnedRawText = AsrLearningStore.apply(appContext, rawText)
+                            val text = TranscriptTextFormatter.format(learnedRawText)
                             if (text.isNotEmpty()) {
                                 segments += TranscriptSegment(
                                     startMs = samplesRead * 1000L / TARGET_SAMPLE_RATE,
