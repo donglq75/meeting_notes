@@ -301,7 +301,7 @@ internal class VaultSessionSync(
             var alreadyPresent = 0
             var conflicts = 0
             var failed = 0
-            val groupedRemote = remote.groupBy { it.sessionId }
+            val groupedRemote = remote.filterNot { it.sessionId in deletedSessionIds }.groupBy { it.sessionId }
             val remoteSessions = groupedRemote.size
             val localLinkedRecords = localMetadata.values.count { it in groupedRemote }
             val localLinked = localMetadata.values.filter { it in groupedRemote }.toSet().size
