@@ -140,12 +140,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity() {
     private var activeRecording: File? = null
     private lateinit var oneDriveAuthManager: OneDriveAuthManager
     private val oneDriveStatus = androidx.compose.runtime.mutableStateOf("Đang khởi tạo đăng nhập Microsoft…")
     private val lastUserInteractionElapsed = androidx.compose.runtime.mutableStateOf(0L)
+    private val autoSyncInFlight = AtomicBoolean(false)
 
     override fun onUserInteraction() {
         super.onUserInteraction()
@@ -214,7 +216,8 @@ class MainActivity : ComponentActivity() {
                         onInspectVaultLinks = ::inspectVaultLinks,
                         onInspectVaultConflicts = ::inspectVaultConflicts,
                         onNetworkDiagnostic = ::runNetworkDiagnostic,
-                        onAutoSyncCheck = ::checkAndRestoreRemoteUpdate
+                        onAutoSyncCheck = ::checkAndRestoreRemoteUpdate,
+                        onAutoSyncAll = ::autoSyncAllSessions
                     )
                 }
             }
@@ -236,6 +239,59 @@ class MainActivity : ComponentActivity() {
                     runOnUiThread { onComplete(result) }
                 }
             }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
+        }
+    }
+
+    /**
+     * Full-catalog AutoSync pass. First import every remote-only session, then
+     * publish every local session. VaultSessionSync keeps unchanged sessions as
+     * no-ops and refuses to overwrite a newer remote revision.
+     */
+    private fun autoSyncAllSessions(onComplete: (Result<String>) -> Unit) {
+        if (!autoSyncInFlight.compareAndSet(false, true)) {
+            onComplete(Result.success("Đang thực hiện một lượt đồng bộ khác."))
+            return
+        }
+        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
+            tokenResult.onSuccess { token ->
+                CoroutineScope(Dispatchers.IO).launch {
+                    val result = runCatching {
+                        val sync = VaultSessionSync(applicationContext) { token }
+                        val imported = sync.importMissingRemoteSessions()
+                        val sessions = listSavedMeetingSessions(applicationContext)
+                        var uploaded = 0
+                        var unchanged = 0
+                        var conflicts = 0
+                        var failed = 0
+                        for (session in sessions) {
+                            val uri = Uri.parse(session.audioUri)
+                            val audio = AudioSelection(uri, session.audioName, null)
+                            val workspace = loadMeetingWorkspace(applicationContext, session.audioUri)
+                            val transcript = loadTranscriptDraft(applicationContext, audio).orEmpty()
+                            val uploadResult = runCatching {
+                                sync.upload(uri, session.audioName, workspace, transcript)
+                            }
+                            uploadResult.onSuccess { value ->
+                                if (value == "unchanged") unchanged++ else uploaded++
+                            }.onFailure { error ->
+                                val message = error.localizedMessage.orEmpty()
+                                if (message.contains("thiết bị khác", ignoreCase = true) ||
+                                    message.contains("phiên bản Vault", ignoreCase = true)) conflicts++
+                                else failed++
+                            }
+                        }
+                        val localCount = listSavedMeetingSessions(applicationContext).size
+                        "Đồng bộ danh mục: nhận ${imported.imported} phiên mới; tải lên/cập nhật $uploaded; đã khớp $unchanged; xung đột $conflicts; lỗi $failed. Tổng phiên cục bộ: $localCount."
+                    }
+                    runOnUiThread {
+                        autoSyncInFlight.set(false)
+                        onComplete(result)
+                    }
+                }
+            }.onFailure { error ->
+                autoSyncInFlight.set(false)
+                runOnUiThread { onComplete(Result.failure(error)) }
+            }
         }
     }
 
@@ -435,7 +491,8 @@ private fun MeetingNoteHome(
     onInspectVaultLinks: ((Result<List<com.donglq.meetingnote.sync.VaultLinkGroup>>) -> Unit) -> Unit,
     onInspectVaultConflicts: ((Result<List<com.donglq.meetingnote.sync.VaultConflictReport>>) -> Unit) -> Unit,
     onNetworkDiagnostic: ((Result<String>) -> Unit) -> Unit,
-    onAutoSyncCheck: (Uri, (Result<AudioSelection?>) -> Unit) -> Unit
+    onAutoSyncCheck: (Uri, (Result<AudioSelection?>) -> Unit) -> Unit,
+    onAutoSyncAll: ((Result<String>) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
@@ -715,6 +772,22 @@ private fun MeetingNoteHome(
             if (storageResult != null) publicStorageStatus = storageResult
         } catch (error: Exception) {
             publicStorageStatus = "Không lưu được vào Music/mnote: ${error.localizedMessage ?: error.javaClass.simpleName}"
+        }
+    }
+
+    LaunchedEffect(syncAutoEnabled, isRecording, isRecordingPaused) {
+        if (!syncAutoEnabled || isRecording || isRecordingPaused) return@LaunchedEffect
+        while (syncAutoEnabled && !isRecording && !isRecordingPaused) {
+            onAutoSyncAll { result ->
+                syncTestStatus = result.fold(
+                    onSuccess = { it },
+                    onFailure = { "Tự đồng bộ danh mục chưa xong: ${it.localizedMessage ?: "Lỗi OneDrive."}" }
+                )
+                scope.launch {
+                    savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
+                }
+            }
+            delay(30_000)
         }
     }
 
@@ -1700,12 +1773,12 @@ private fun MeetingNoteHome(
                             syncAutoEnabled = enabled
                             context.getSharedPreferences("meetingnote_sync", android.content.Context.MODE_PRIVATE)
                                 .edit().putBoolean("auto_sync_enabled", enabled).apply()
-                            syncTestStatus = if (enabled) "Đã bật tự đồng bộ cho phiên đang mở; thiết bị sẽ kiểm tra mỗi 15 giây."
+                            syncTestStatus = if (enabled) "Đã bật tự đồng bộ toàn bộ danh mục; Mnote sẽ nhận phiên mới và tải thay đổi lên mỗi 30 giây khi ứng dụng mở."
                                 else "Đã tắt tự đồng bộ. Dữ liệu cục bộ vẫn được lưu bình thường."
                         })
                         Column(Modifier.weight(1f)) {
                             Text("Tự động đồng bộ", fontWeight = FontWeight.SemiBold)
-                            Text("Tự tải thay đổi lên và kiểm tra bản mới mỗi 15 giây khi ứng dụng mở.", style = MaterialTheme.typography.bodySmall)
+                            Text("Tự nhận các cuộc họp mới từ OneDrive và tải lên mọi phiên cục bộ có thay đổi mỗi 30 giây khi Mnote đang mở. Xung đột được giữ nguyên, không ghi đè.", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     syncTestStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("Đã") || it.startsWith("Tự đồng bộ lên") || it.startsWith("Thành công")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
