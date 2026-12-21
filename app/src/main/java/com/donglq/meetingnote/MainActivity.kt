@@ -619,6 +619,9 @@ private fun MeetingNoteHome(
     var showOneDriveDialog by remember { mutableStateOf(false) }
     var syncTestStatus by remember { mutableStateOf<String?>( "Chưa có nhật ký đồng bộ trong phiên mở ứng dụng này. Bật Tự động đồng bộ để bắt đầu theo dõi." ) }
     var syncErrorDetails by rememberSaveable { mutableStateOf<String?>(null) }
+    // Keep a chronological in-memory history instead of replacing the previous
+    // diagnostic message. The latest entry is shown at the bottom of the scroll area.
+    var syncDiagnosticLog by remember { mutableStateOf(listOf<String>()) }
     fun recordSyncFailure(operation: String, error: Throwable) {
         val packageInfo = runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0)
@@ -646,6 +649,22 @@ private fun MeetingNoteHome(
             appendLine("--- Stack trace (tối đa 45 dòng) ---")
             append(trace)
         }.replace(Regex("(?i)Bearer\\s+[A-Za-z0-9._~+/-]+=*"), "Bearer [REDACTED]")
+    }
+    LaunchedEffect(syncTestStatus, syncErrorDetails) {
+        val status = syncTestStatus
+        if (!status.isNullOrBlank()) {
+            val timestamp = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.getDefault())
+                .format(java.util.Date())
+            val entry = buildString {
+                append("[").append(timestamp).append("] ").append(status)
+                syncErrorDetails?.takeIf { it.isNotBlank() }?.let {
+                    append("\\n").append(it)
+                }
+            }
+            if (syncDiagnosticLog.lastOrNull() != entry) {
+                syncDiagnosticLog = (syncDiagnosticLog + entry).takeLast(300)
+            }
+        }
     }
     var vaultInventorySummary by remember { mutableStateOf<com.donglq.meetingnote.sync.VaultImportSummary?>(null) }
     var vaultLinkDiagnostics by remember { mutableStateOf<List<com.donglq.meetingnote.sync.VaultLinkGroup>?>(null) }
@@ -1879,22 +1898,29 @@ private fun MeetingNoteHome(
                         Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Trạng thái / nhật ký đồng bộ", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    Text("Nhật ký đồng bộ (${syncDiagnosticLog.size}/300)", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                     TextButton(onClick = {
-                                        clipboardManager.setText(AnnotatedString(syncErrorDetails?.let { "$status\n\n$it" } ?: status))
+                                        clipboardManager.setText(AnnotatedString(syncDiagnosticLog.joinToString("\\n\\n")))
                                     }) {
                                         Icon(Icons.Default.ContentCopy, contentDescription = null)
-                                        Text("Sao chép")
+                                        Text("Sao chép tất cả")
                                     }
                                 }
                                 SelectionContainer {
-                                    Text(
-                                        syncErrorDetails?.let { "$status\n\n$it" } ?: status,
+                                    Column(
                                         modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (status.startsWith("Đã") || status.startsWith("Tự đồng bộ lên") || status.startsWith("Thành công")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        softWrap = true
-                                    )
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        syncDiagnosticLog.forEach { entry ->
+                                            Text(
+                                                entry,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (entry.contains("Đã") || entry.contains("Thành công")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                softWrap = true
+                                            )
+                                            Divider()
+                                        }
+                                    }
                                 }
                             }
                         }
