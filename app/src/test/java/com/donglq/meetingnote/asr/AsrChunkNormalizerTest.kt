@@ -10,8 +10,8 @@ class AsrChunkNormalizerTest {
     fun normalizesZonePhraseSplitAcrossTwoTenSecondChunks() {
         val result = AsrChunkNormalizer.normalize(
             listOf(
-                TranscriptSegment(0L, 10_000L, "NHỊP TIM Ở JOHN", "NHỊP TIM Ở JOHN"),
-                TranscriptSegment(10_000L, 20_000L, "HAI TỨC LÀ", "HAI TỨC LÀ")
+                TranscriptSegment(0L, 10_000L, "NHỊP TIM Ở JOHN", rawText = "NHỊP TIM Ở JOHN"),
+                TranscriptSegment(10_000L, 20_000L, "HAI TỨC LÀ", rawText = "HAI TỨC LÀ")
             )
         )
 
@@ -26,8 +26,8 @@ class AsrChunkNormalizerTest {
     fun leavesChunksSeparateWhenNoCrossBoundaryNormalizationIsNeeded() {
         val result = AsrChunkNormalizer.normalize(
             listOf(
-                TranscriptSegment(0L, 10_000L, "HÔM NAY HỌP", "HÔM NAY HỌP"),
-                TranscriptSegment(10_000L, 20_000L, "VỀ TIẾN ĐỘ", "VỀ TIẾN ĐỘ")
+                TranscriptSegment(0L, 10_000L, "HÔM NAY HỌP", rawText = "HÔM NAY HỌP"),
+                TranscriptSegment(10_000L, 20_000L, "VỀ TIẾN ĐỘ", rawText = "VỀ TIẾN ĐỘ")
             )
         )
 
@@ -41,9 +41,9 @@ class AsrChunkNormalizerTest {
     fun normalizesPhraseSplitAcrossThreeChunks() {
         val result = AsrChunkNormalizer.normalize(
             listOf(
-                TranscriptSegment(0L, 10_000L, "NHỊP TIM", "NHỊP TIM"),
-                TranscriptSegment(10_000L, 20_000L, "Ở JOHN", "Ở JOHN"),
-                TranscriptSegment(20_000L, 30_000L, "HAI TỨC LÀ", "HAI TỨC LÀ")
+                TranscriptSegment(0L, 10_000L, "NHỊP TIM", rawText = "NHỊP TIM"),
+                TranscriptSegment(10_000L, 20_000L, "Ở JOHN", rawText = "Ở JOHN"),
+                TranscriptSegment(20_000L, 30_000L, "HAI TỨC LÀ", rawText = "HAI TỨC LÀ")
             )
         )
 
