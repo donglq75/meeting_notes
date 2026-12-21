@@ -249,12 +249,14 @@ class MainActivity : ComponentActivity() {
      * publish every local session. VaultSessionSync keeps unchanged sessions as
      * no-ops and refuses to overwrite a newer remote revision.
      */
-    private fun autoSyncAllSessions(onComplete: (Result<String>) -> Unit) {
+    private fun autoSyncAllSessions(onProgress: (String) -> Unit, onComplete: (Result<String>) -> Unit) {
+        onProgress("Đang yêu cầu quyền truy cập Microsoft / OneDrive…")
         if (!autoSyncInFlight.compareAndSet(false, true)) {
             // A previous catalog pass is still running. Do not publish a fake
             // "sync result" every 30 seconds: that overwrites the useful status
             // of the in-flight pass and makes a long scan look permanently stuck.
             // The existing pass remains the sole owner of its completion callback.
+            onProgress("Đang chờ lượt đồng bộ Vault trước hoàn tất; chưa khởi chạy lượt mới.")
             return
         }
 
@@ -281,17 +283,20 @@ class MainActivity : ComponentActivity() {
                 mainHandler.removeCallbacks(tokenTimeout)
 
                 tokenResult.onSuccess { token ->
+                    runOnUiThread { onProgress("Đã lấy token. Đang đọc danh mục và tìm phiên mới trên OneDrive…") }
                     CoroutineScope(Dispatchers.IO).launch {
                         val result = runCatching {
                             val sync = VaultSessionSync(applicationContext) { token }
                             val imported = sync.importMissingRemoteSessions()
+                            runOnUiThread { onProgress("Đã đọc danh mục OneDrive: ${imported.remoteSessions} phiên. Đang đối chiếu dữ liệu cục bộ…") }
                             val sessions = listSavedMeetingSessions(applicationContext)
                             var uploaded = 0
                             var unchanged = 0
                             var deleted = 0
                             var conflicts = imported.conflicts
                             var failed = imported.failed
-                            for (session in sessions) {
+                            for ((index, session) in sessions.withIndex()) {
+                                runOnUiThread { onProgress("Đang kiểm tra / tải phiên cục bộ ${index + 1}/${sessions.size} lên Vault…") }
                                 val uri = Uri.parse(session.audioUri)
                                 val audio = AudioSelection(uri, session.audioName, null)
                                 val workspace = loadMeetingWorkspace(applicationContext, session.audioUri)
@@ -312,6 +317,7 @@ class MainActivity : ComponentActivity() {
                                     else failed++
                                 }
                             }
+                            runOnUiThread { onProgress("Đã xử lý các phiên cục bộ. Đang tổng hợp kết quả đồng bộ…") }
                             val localCount = listSavedMeetingSessions(applicationContext).size
                             "Đồng bộ Vault: đã quét ${imported.remoteSessions} phiên trên OneDrive; nhận ${imported.imported} phiên mới; đã có ${imported.alreadyPresent}; tải lên/cập nhật $uploaded; đã khớp $unchanged; bỏ qua do đã xóa $deleted; xung đột $conflicts; lỗi $failed. Tổng phiên cục bộ: $localCount."
                         }
@@ -854,7 +860,9 @@ private fun MeetingNoteHome(
     LaunchedEffect(syncAutoEnabled, isRecording, isRecordingPaused) {
         if (!syncAutoEnabled || isRecording || isRecordingPaused) return@LaunchedEffect
         while (syncAutoEnabled && !isRecording && !isRecordingPaused) {
-            onAutoSyncAll { result ->
+            onAutoSyncAll({ message ->
+                syncTestStatus = message
+            }) { result ->
                 syncTestStatus = result.fold(
                     onSuccess = { syncErrorDetails = null; it },
                     onFailure = {
