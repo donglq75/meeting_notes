@@ -51,6 +51,7 @@ class TranscriptTextFormatterTest {
     fun parsesVietnameseHundredsAndTensCorrectly() {
         assertEquals("129 km.", TranscriptTextFormatter.format("MỘT TRĂM HAI MƯƠI CHÍN KM."))
         assertEquals("145 bpm.", TranscriptTextFormatter.format("MỘT TRĂM BỐN MƯƠI LĂM BPM."))
+        assertEquals("129–145 bpm.", TranscriptTextFormatter.format("MỘT TRĂM HAI CHÍN ĐẾN MỘT TRĂM BỐN MƯƠI LĂM BPM."))
         assertEquals("2.026 đồng.", TranscriptTextFormatter.format("HAI NGHÌN KHÔNG TRĂM HAI MƯƠI SÁU ĐỒNG."))
     }
 
