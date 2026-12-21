@@ -117,6 +117,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.withStyle
 import com.donglq.meetingnote.asr.GipformerAsrEngine
+import com.donglq.meetingnote.asr.AsrLearningStore
 import com.donglq.meetingnote.security.LocalVaultStore
 import com.donglq.meetingnote.sync.auth.OneDriveAuthManager
 import com.donglq.meetingnote.sync.provider.OneDriveGraphStorageProvider
@@ -469,6 +470,10 @@ private fun MeetingNoteHome(
     var sessionPendingDeletion by remember { mutableStateOf<SavedMeetingSession?>(null) }
     var showSourcePreviewDialog by remember { mutableStateOf(false) }
     var showRawAsrDialog by remember { mutableStateOf(false) }
+    var showLearningDialog by remember { mutableStateOf(false) }
+    var learningSourceDraft by remember { mutableStateOf("") }
+    var learningReplacementDraft by remember { mutableStateOf("") }
+    var learnedPhrases by remember { mutableStateOf<List<AsrLearningStore.LearnedPhrase>>(emptyList()) }
     var sourcePreviewText by remember { mutableStateOf("") }
     var transcriptSegments by remember { mutableStateOf<List<TranscriptSegment>>(emptyList()) }
     var transcriptStatus by remember { mutableStateOf<String?>(null) }
@@ -619,6 +624,10 @@ private fun MeetingNoteHome(
         if (lastUserInteractionElapsed <= 0L || isRecording || isRecordingPaused) return@LaunchedEffect
         delay(15_000)
         if (!isRecording && !isRecordingPaused) showRecordReminder = false
+    }
+
+    LaunchedEffect(Unit) {
+        learnedPhrases = withContext(Dispatchers.IO) { AsrLearningStore.load(context) }
     }
 
     LaunchedEffect(Unit) {
@@ -1263,6 +1272,11 @@ private fun MeetingNoteHome(
                     }
                 }
                 Text("ASR thô được giữ riêng; transcript chuẩn hóa không bị ghi đè khi xem đối chiếu.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "Bộ nhớ học trên thiết bị: " + learnedPhrases.size + " quy tắc · tự áp dụng sau 2 lần xác nhận giống nhau.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
                 if (transcriptSegments.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Chưa có kết quả ASR. Hãy chạy nhận dạng trước.", style = MaterialTheme.typography.bodySmall) }
                 } else {
@@ -1272,7 +1286,50 @@ private fun MeetingNoteHome(
                                 Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("Đoạn " + (index + 1) + " · " + (segment.startMs / 1000) + "s–" + (segment.endMs / 1000) + "s", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                                     Text("Đã chuẩn hóa: " + segment.text, style = MaterialTheme.typography.bodyMedium)
-                                    if (!segment.rawText.isNullOrBlank()) Text("ASR thô: " + segment.rawText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (!segment.rawText.isNullOrBlank()) {
+                                        Text("ASR thô: " + segment.rawText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        TextButton(
+                                            onClick = {
+                                                learningSourceDraft = ""
+                                                learningReplacementDraft = ""
+                                                showLearningDialog = true
+                                            },
+                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                        ) { Text("Dạy Mnote từ đoạn này", style = MaterialTheme.typography.labelSmall) }
+                                    }
+                                }
+                            }
+                        }
+                        if (learnedPhrases.isNotEmpty()) {
+                            Divider()
+                            Text("BỘ NHỚ HỌC CỤC BỘ", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            learnedPhrases.forEach { learned ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(
+                                        checked = learned.enabled,
+                                        onCheckedChange = { enabled ->
+                                            scope.launch(Dispatchers.IO) {
+                                                val updated = AsrLearningStore.setEnabled(context, learned.source, enabled)
+                                                withContext(Dispatchers.Main) { learnedPhrases = updated }
+                                            }
+                                        }
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(learned.source + " → " + learned.replacement, style = MaterialTheme.typography.bodySmall)
+                                        Text(
+                                            if (learned.confirmations >= 2) "Đã xác nhận " + learned.confirmations + " lần · tự áp dụng" else "Mới ghi nhận 1 lần · chưa tự áp dụng",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        scope.launch(Dispatchers.IO) {
+                                            val updated = AsrLearningStore.delete(context, learned.source)
+                                            withContext(Dispatchers.Main) { learnedPhrases = updated }
+                                        }
+                                    }, modifier = Modifier.size(36.dp)) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Xóa quy tắc học", modifier = Modifier.size(18.dp))
+                                    }
                                 }
                             }
                         }
@@ -1371,6 +1428,61 @@ private fun MeetingNoteHome(
                 }
             }        }
     }
+    }
+
+    if (showLearningDialog) {
+        AlertDialog(
+            onDismissRequest = { showLearningDialog = false },
+            title = { Text("Dạy Mnote nhận dạng đúng") },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Nhập chính xác một cụm trong ASR thô và cách viết đúng. Mnote lưu cục bộ trên thiết bị; không gửi lên OneDrive hay dịch vụ bên ngoài.")
+                    OutlinedTextField(
+                        value = learningSourceDraft,
+                        onValueChange = { learningSourceDraft = it },
+                        label = { Text("Cụm ASR nhận sai") },
+                        placeholder = { Text("Ví dụ: TIME CD") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 1
+                    )
+                    OutlinedTextField(
+                        value = learningReplacementDraft,
+                        onValueChange = { learningReplacementDraft = it },
+                        label = { Text("Cụm đúng") },
+                        placeholder = { Text("Ví dụ: Time City") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 1
+                    )
+                    Text("Lần đầu Mnote ghi nhận bài học. Khi bạn xác nhận cùng một cặp lần thứ hai, Mnote mới tự áp dụng cho các lần ASR sau.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = learningSourceDraft.isNotBlank() && learningReplacementDraft.isNotBlank() &&
+                        !learningSourceDraft.trim().equals(learningReplacementDraft.trim(), ignoreCase = true),
+                    onClick = {
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) {
+                                    AsrLearningStore.recordCorrection(context, learningSourceDraft, learningReplacementDraft)
+                                }
+                            }.onSuccess { updated ->
+                                learnedPhrases = updated
+                                learningSourceDraft = ""
+                                learningReplacementDraft = ""
+                                showLearningDialog = false
+                            }.onFailure { error ->
+                                transcriptError = error.localizedMessage ?: "Không lưu được bài học."
+                            }
+                        }
+                    }
+                ) { Text("Lưu bài học") }
+            },
+            dismissButton = { TextButton(onClick = { showLearningDialog = false }) { Text("Hủy") } }
+        )
     }
 
     if (showRawAsrDialog) {
