@@ -5,6 +5,8 @@ import android.media.MediaRecorder
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
@@ -252,48 +254,85 @@ class MainActivity : ComponentActivity() {
             onComplete(Result.success("Đang thực hiện một lượt đồng bộ khác."))
             return
         }
-        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
-            tokenResult.onSuccess { token ->
-                CoroutineScope(Dispatchers.IO).launch {
-                    val result = runCatching {
-                        val sync = VaultSessionSync(applicationContext) { token }
-                        val imported = sync.importMissingRemoteSessions()
-                        val sessions = listSavedMeetingSessions(applicationContext)
-                        var uploaded = 0
-                        var unchanged = 0
-                        var deleted = 0
-                        var conflicts = imported.conflicts
-                        var failed = imported.failed
-                        for (session in sessions) {
-                            val uri = Uri.parse(session.audioUri)
-                            val audio = AudioSelection(uri, session.audioName, null)
-                            val workspace = loadMeetingWorkspace(applicationContext, session.audioUri)
-                            val transcript = loadTranscriptDraft(applicationContext, audio).orEmpty()
-                            val uploadResult = runCatching {
-                                sync.upload(uri, session.audioName, workspace, transcript)
-                            }
-                            uploadResult.onSuccess { value ->
-                                when (value) {
-                                    "unchanged", "linked-existing" -> unchanged++
-                                    "deleted" -> deleted++
-                                    else -> uploaded++
+
+        // MSAL callbacks are asynchronous and may never arrive (for example while
+        // initialization is stalled). Never leave the process-wide AutoSync gate
+        // locked indefinitely while waiting for a token.
+        val mainHandler = Handler(Looper.getMainLooper())
+        val tokenRequestResolved = AtomicBoolean(false)
+        val tokenTimeout = Runnable {
+            if (tokenRequestResolved.compareAndSet(false, true)) {
+                autoSyncInFlight.set(false)
+                onComplete(Result.failure(
+                    IllegalStateException("MSAL không phản hồi yêu cầu token sau 45 giây. Khóa AutoSync đã được giải phóng; hãy kiểm tra kết nối OneDrive.")
+                ))
+            }
+        }
+        mainHandler.postDelayed(tokenTimeout, 45_000L)
+
+        try {
+            oneDriveAuthManager.acquireTokenSilently { tokenResult ->
+                // Ignore a late callback after the timeout; it must not start a
+                // second sync after the gate has already been released.
+                if (!tokenRequestResolved.compareAndSet(false, true)) return@acquireTokenSilently
+                mainHandler.removeCallbacks(tokenTimeout)
+
+                tokenResult.onSuccess { token ->
+                    CoroutineScope(Dispatchers.IO).launch {
+                        val result = runCatching {
+                            val sync = VaultSessionSync(applicationContext) { token }
+                            val imported = sync.importMissingRemoteSessions()
+                            val sessions = listSavedMeetingSessions(applicationContext)
+                            var uploaded = 0
+                            var unchanged = 0
+                            var deleted = 0
+                            var conflicts = imported.conflicts
+                            var failed = imported.failed
+                            for (session in sessions) {
+                                val uri = Uri.parse(session.audioUri)
+                                val audio = AudioSelection(uri, session.audioName, null)
+                                val workspace = loadMeetingWorkspace(applicationContext, session.audioUri)
+                                val transcript = loadTranscriptDraft(applicationContext, audio).orEmpty()
+                                val uploadResult = runCatching {
+                                    sync.upload(uri, session.audioName, workspace, transcript)
                                 }
-                            }.onFailure { error ->
-                                val message = error.localizedMessage.orEmpty()
-                                if (message.contains("thiết bị khác", ignoreCase = true) ||
-                                    message.contains("phiên bản Vault", ignoreCase = true)) conflicts++
-                                else failed++
+                                uploadResult.onSuccess { value ->
+                                    when (value) {
+                                        "unchanged", "linked-existing" -> unchanged++
+                                        "deleted" -> deleted++
+                                        else -> uploaded++
+                                    }
+                                }.onFailure { error ->
+                                    val message = error.localizedMessage.orEmpty()
+                                    if (message.contains("thiết bị khác", ignoreCase = true) ||
+                                        message.contains("phiên bản Vault", ignoreCase = true)) conflicts++
+                                    else failed++
+                                }
+                            }
+                            val localCount = listSavedMeetingSessions(applicationContext).size
+                            "Đồng bộ Vault: đã quét ${imported.remoteSessions} phiên trên OneDrive; nhận ${imported.imported} phiên mới; đã có ${imported.alreadyPresent}; tải lên/cập nhật $uploaded; đã khớp $unchanged; bỏ qua do đã xóa $deleted; xung đột $conflicts; lỗi $failed. Tổng phiên cục bộ: $localCount."
+                        }
+                        runOnUiThread {
+                            try {
+                                onComplete(result)
+                            } finally {
+                                autoSyncInFlight.set(false)
                             }
                         }
-                        val localCount = listSavedMeetingSessions(applicationContext).size
-                        "Đồng bộ Vault: đã quét ${imported.remoteSessions} phiên trên OneDrive; nhận ${imported.imported} phiên mới; đã có ${imported.alreadyPresent}; tải lên/cập nhật $uploaded; đã khớp $unchanged; bỏ qua do đã xóa $deleted; xung đột $conflicts; lỗi $failed. Tổng phiên cục bộ: $localCount."
                     }
+                }.onFailure { error ->
                     runOnUiThread {
-                        autoSyncInFlight.set(false)
-                        onComplete(result)
+                        try {
+                            onComplete(Result.failure(error))
+                        } finally {
+                            autoSyncInFlight.set(false)
+                        }
                     }
                 }
-            }.onFailure { error ->
+            }
+        } catch (error: Throwable) {
+            mainHandler.removeCallbacks(tokenTimeout)
+            if (tokenRequestResolved.compareAndSet(false, true)) {
                 autoSyncInFlight.set(false)
                 runOnUiThread { onComplete(Result.failure(error)) }
             }
