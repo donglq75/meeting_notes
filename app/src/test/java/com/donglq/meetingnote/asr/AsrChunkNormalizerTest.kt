@@ -23,6 +23,29 @@ class AsrChunkNormalizerTest {
     }
 
     @Test
+    fun normalizesFullDateSplitAtTenSecondBoundary() {
+        val result = AsrChunkNormalizer.normalize(
+            listOf(
+                TranscriptSegment(
+                    0L, 10_000L,
+                    "BÂY GIỜ LÀ MƯỜI SÁU GIỜ MƯỜI SÁU PHÚT NGÀY HAI MƯƠI MỐT",
+                    rawText = "BÂY GIỜ LÀ MƯỜI SÁU GIỜ MƯỜI SÁU PHÚT NGÀY HAI MƯƠI MỐT"
+                ),
+                TranscriptSegment(
+                    10_000L, 20_000L,
+                    "THÁNG MƯỜI HAI NĂM HAI KHÔNG HAI SÁU MÌNH BẮT ĐẦU",
+                    rawText = "THÁNG MƯỜI HAI NĂM HAI KHÔNG HAI SÁU MÌNH BẮT ĐẦU"
+                )
+            )
+        )
+
+        assertEquals(1, result.size)
+        assertEquals("Bây giờ là 16:16 ngày 21/12/2026 mình bắt đầu", result.single().text)
+        assertEquals(0L, result.single().startMs)
+        assertEquals(20_000L, result.single().endMs)
+    }
+
+    @Test
     fun leavesChunksSeparateWhenNoCrossBoundaryNormalizationIsNeeded() {
         val result = AsrChunkNormalizer.normalize(
             listOf(
