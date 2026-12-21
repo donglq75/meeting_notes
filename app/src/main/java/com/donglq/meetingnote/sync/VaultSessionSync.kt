@@ -3,6 +3,7 @@ package com.donglq.meetingnote.sync
 import android.content.Context
 import android.net.Uri
 import com.donglq.meetingnote.MeetingWorkspace
+import com.donglq.meetingnote.DeletedSessionStore
 import com.donglq.meetingnote.PersonalReviewNote
 import com.donglq.meetingnote.SegmentAnnotation
 import com.donglq.meetingnote.TimedMeetingNote
@@ -59,6 +60,9 @@ internal class VaultSessionSync(
         var manifestCommitted = false
         try {
             val localMeta = readSyncMetadata(audioUri.toString())
+            if (localMeta?.sessionId in DeletedSessionStore.deletedSessionIds(app)) {
+                return@withContext "deleted"
+            }
             val fingerprint = sessionFingerprint(audio, workspace, transcript)
             if (localMeta?.fingerprint == fingerprint) return@withContext "unchanged"
             val remoteManifests = findRemoteManifests(provider, key)
@@ -166,7 +170,12 @@ internal class VaultSessionSync(
         val key = vault.unlockOnThisDevice()
         val provider = OneDriveGraphStorageProvider(accessToken)
         try {
+            val deletedSessionIds = DeletedSessionStore.deletedSessionIds(app)
+            if (targetSessionId != null && targetSessionId in deletedSessionIds) {
+                error("Phiên họp này đã được xóa trên thiết bị và được đánh dấu không khôi phục.")
+            }
             val candidates = findRemoteManifests(provider, key)
+                .filterNot { it.sessionId in deletedSessionIds }
             val matching = when {
                 targetSessionId != null -> candidates.filter { it.sessionId == targetSessionId }
                 localMetadata != null -> candidates.filter { it.sessionId == localMetadata.sessionId }
@@ -297,6 +306,7 @@ internal class VaultSessionSync(
                 readSyncMetadata(session.audioUri)?.let { session.audioUri to it.sessionId }
             }.toMap()
             val localIds = localMetadata.values.toSet()
+            val deletedSessionIds = DeletedSessionStore.deletedSessionIds(app)
             var imported = 0
             var alreadyPresent = 0
             var conflicts = 0
