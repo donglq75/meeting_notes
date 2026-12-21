@@ -68,7 +68,9 @@ internal class VaultSessionSync(
             }
             val fingerprint = sessionFingerprint(audio, workspace, transcript)
             if (localMeta?.fingerprint == fingerprint) return@withContext "unchanged"
+            val deletedIds = DeletedSessionStore.deletedSessionIds(app)
             val remoteManifests = findRemoteManifests(provider, key)
+                .filterNot { it.sessionId in deletedIds }
             val sessionId: String
             val nextRevision: Long
             if (localMeta == null) {
