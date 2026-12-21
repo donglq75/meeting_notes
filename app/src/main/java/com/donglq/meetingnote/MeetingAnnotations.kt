@@ -37,6 +37,7 @@ internal data class SavedMeetingSession(
     val title: String,
     val noteCount: Int,
     val hasTranscript: Boolean,
+    val createdAt: Long,
     val updatedAt: Long
 )
 
@@ -50,6 +51,23 @@ internal data class MeetingWorkspace(
     val transcriptHighlights: List<TranscriptHighlight> = emptyList(),
     val hiddenTranscriptRanges: List<TranscriptHiddenRange> = emptyList()
 )
+
+internal fun meetingCreatedAt(audioName: String, audioUri: String): Long {
+    val candidates = listOf(audioName, runCatching { Uri.parse(audioUri).lastPathSegment.orEmpty() }.getOrDefault(""))
+    for (candidate in candidates) {
+        val stamp = Regex("(\\d{8}_\\d{6})").find(candidate)?.groupValues?.getOrNull(1) ?: continue
+        val parsed = runCatching {
+            SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply { isLenient = false }.parse(stamp)?.time
+        }.getOrNull()
+        if (parsed != null && parsed > 0L) return parsed
+    }
+    val uri = runCatching { Uri.parse(audioUri) }.getOrNull()
+    if (uri?.scheme == "file") {
+        val modified = runCatching { File(uri.path.orEmpty()).lastModified() }.getOrDefault(0L)
+        if (modified > 0L) return modified
+    }
+    return 0L
+}
 
 private fun workspaceFile(context: Context, audioUri: String): File {
     val key = MessageDigest.getInstance("SHA-256")
@@ -78,6 +96,9 @@ internal fun listSavedMeetingSessions(context: Context): List<SavedMeetingSessio
                     title = root.optString("title"),
                     noteCount = notes.lineSequence().count { it.isNotBlank() },
                     hasTranscript = false,
+                    createdAt = root.optLong("createdAt", 0L).takeIf { it > 0L }
+                        ?: meetingCreatedAt(audioName, audioUri).takeIf { it > 0L }
+                        ?: file.lastModified(),
                     updatedAt = file.lastModified()
                 )
             }
@@ -106,6 +127,10 @@ internal fun listSavedMeetingSessions(context: Context): List<SavedMeetingSessio
                     title = previous?.title.orEmpty(),
                     noteCount = previous?.noteCount ?: 0,
                     hasTranscript = previous?.hasTranscript == true || hasTranscript,
+                    createdAt = root.optLong("createdAt", 0L).takeIf { it > 0L }
+                        ?: previous?.createdAt?.takeIf { it > 0L }
+                        ?: meetingCreatedAt(audioName, audioUri).takeIf { it > 0L }
+                        ?: file.lastModified(),
                     updatedAt = maxOf(previous?.updatedAt ?: 0L, file.lastModified())
                 )
             }
@@ -124,6 +149,7 @@ internal fun listSavedMeetingSessions(context: Context): List<SavedMeetingSessio
                     title = "",
                     noteCount = 0,
                     hasTranscript = false,
+                    createdAt = meetingCreatedAt(file.name, audioUri).takeIf { it > 0L } ?: file.lastModified(),
                     updatedAt = file.lastModified()
                 )
             }
@@ -203,9 +229,24 @@ internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWo
     }.getOrDefault(MeetingWorkspace())
 }
 
-internal fun saveMeetingWorkspace(context: Context, audioUri: String, workspace: MeetingWorkspace) {
+internal fun saveMeetingWorkspace(
+    context: Context,
+    audioUri: String,
+    workspace: MeetingWorkspace,
+    createdAt: Long? = null
+) {
+    val file = workspaceFile(context, audioUri)
+    val existingCreatedAt = runCatching {
+        if (file.isFile) JSONObject(file.readText(Charsets.UTF_8)).optLong("createdAt", 0L) else 0L
+    }.getOrDefault(0L)
+    val audioName = Uri.parse(audioUri).lastPathSegment.orEmpty()
+    val stableCreatedAt = createdAt?.takeIf { it > 0L }
+        ?: existingCreatedAt.takeIf { it > 0L }
+        ?: meetingCreatedAt(audioName, audioUri).takeIf { it > 0L }
+        ?: System.currentTimeMillis()
     val root = JSONObject()
         .put("audioUri", audioUri)
+        .put("createdAt", stableCreatedAt)
         .put("title", workspace.title)
         .put("notes", workspace.notes)
         .put("keywords", workspace.keywords)
