@@ -317,12 +317,13 @@ internal class VaultSessionSync(
             // Older AutoSync builds could publish the same local meeting under
             // multiple session IDs. Collapse byte-for-byte identical encrypted
             // payloads during import, without deleting any remote or local copy.
-            val remoteHeads = groupedRemote.mapNotNull { (sessionId, versions) ->
-                val highest = versions.maxOfOrNull { it.revision } ?: return@mapNotNull null
+            val remoteHeads = linkedMapOf<String, RemoteManifest>()
+            for ((sessionId, versions) in groupedRemote) {
+                val highest = versions.maxOfOrNull { it.revision } ?: continue
                 val heads = versions.filter { it.revision == highest }
                 val selected = runCatching { resolveEquivalentHead(heads, key, provider) }.getOrNull()
-                selected?.let { sessionId to it }
-            }.toMap()
+                if (selected == null) conflicts++ else remoteHeads[sessionId] = selected
+            }
             val fingerprintGroups = remoteHeads.entries.groupBy { entry ->
                 runCatching { inspectManifestPayload(entry.value, key, provider) }.getOrNull()
                     ?: ("unverified:" + entry.key)
