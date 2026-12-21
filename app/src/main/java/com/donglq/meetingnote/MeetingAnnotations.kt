@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import java.io.File
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -281,7 +283,6 @@ internal fun saveMeetingWorkspace(
                     .put("hashtags", value.hashtags))
             }
         })
-    val file = workspaceFile(context, audioUri)
     val serialized = root.toString()
     // Reopening an unchanged meeting must not touch its modified time.
     if (!file.isFile || file.readText(Charsets.UTF_8) != serialized) {
