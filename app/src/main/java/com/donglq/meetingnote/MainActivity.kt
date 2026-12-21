@@ -576,10 +576,10 @@ private fun MeetingNoteHome(
             context.packageManager.getPackageInfo(context.packageName, 0)
         }.getOrNull()
         val version = packageInfo?.let { info ->
-            val versionCode = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+            @Suppress("DEPRECATION") val versionCode = info.versionCode
             "${info.versionName ?: "unknown"} ($versionCode)"
         } ?: "unknown"
-        val trace = error.stackTraceToString().lineSequence().take(45).joinToString("\\n")
+        val trace = error.stackTraceToString().lineSequence().take(45).joinToString("\n")
         syncErrorDetails = buildString {
             appendLine("MEETINGNOTE SYNC DIAGNOSTIC")
             appendLine("Thời điểm: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.US).format(java.util.Date())}")
@@ -597,7 +597,7 @@ private fun MeetingNoteHome(
             }
             appendLine("--- Stack trace (tối đa 45 dòng) ---")
             append(trace)
-        }.replace(Regex("(?i)Bearer\\\\s+[A-Za-z0-9._~+/-]+=*"), "Bearer [REDACTED]")
+        }.replace(Regex("(?i)Bearer\\s+[A-Za-z0-9._~+/-]+=*"), "Bearer [REDACTED]")
     }
     var vaultInventorySummary by remember { mutableStateOf<com.donglq.meetingnote.sync.VaultImportSummary?>(null) }
     var vaultLinkDiagnostics by remember { mutableStateOf<List<com.donglq.meetingnote.sync.VaultLinkGroup>?>(null) }
@@ -1835,7 +1835,7 @@ private fun MeetingNoteHome(
                                 }
                                 SelectionContainer {
                                     Text(
-                                        syncErrorDetails?.let { "$status\\n\\n$it" } ?: status,
+                                        syncErrorDetails?.let { "$status\n\n$it" } ?: status,
                                         modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = if (status.startsWith("Đã") || status.startsWith("Tự đồng bộ lên") || status.startsWith("Thành công")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
