@@ -74,7 +74,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                 // Read fixed-size PCM windows from disk. Memory use stays bounded
                 // regardless of source recording length or compressed file size.
                 val chunkSamples = TARGET_SAMPLE_RATE * CHUNK_SECONDS
-                val segments = ArrayList<TranscriptSegment>()
+                val rawChunks = ArrayList<TranscriptSegment>()
                 var samplesRead = 0L
                 DataInputStream(BufferedInputStream(FileInputStream(temporaryPcm))).use { pcm ->
                     while (samplesRead < sampleCount) {
@@ -85,16 +85,14 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                             stream.acceptWaveform(chunk, TARGET_SAMPLE_RATE)
                             activeRecognizer.decode(stream)
                             val rawText = activeRecognizer.getResult(stream).text.trim()
-                            // Format the recognizer output first, then apply confirmed local
-                            // corrections so a mixed-case replacement cannot disable sentence casing.
-                            // The immutable raw ASR text is still stored separately for review.
-                            val formattedText = TranscriptTextFormatter.format(rawText)
-                            val text = AsrLearningStore.apply(appContext, formattedText)
-                            if (text.isNotEmpty()) {
-                                segments += TranscriptSegment(
+                            // Keep each recognizer chunk unchanged first. Normalization runs
+                            // after decoding with short neighboring context, so phrases split at
+                            // a 10-second boundary (for example "nhịp tim ở John" + "hai") survive.
+                            if (rawText.isNotEmpty()) {
+                                rawChunks += TranscriptSegment(
                                     startMs = samplesRead * 1000L / TARGET_SAMPLE_RATE,
                                     endMs = (samplesRead + count) * 1000L / TARGET_SAMPLE_RATE,
-                                    text = text,
+                                    text = rawText,
                                     rawText = rawText
                                 )
                             }
@@ -104,6 +102,10 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                         samplesRead += count
                         onProgress(0.36f + 0.62f * samplesRead.toFloat() / sampleCount.toFloat())
                     }
+                }
+
+                val segments = AsrChunkNormalizer.normalize(rawChunks).map { segment ->
+                    segment.copy(text = AsrLearningStore.apply(appContext, segment.text))
                 }
 
                 AsrResult(
