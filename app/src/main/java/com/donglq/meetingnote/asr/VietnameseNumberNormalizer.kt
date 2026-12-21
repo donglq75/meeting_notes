@@ -10,12 +10,12 @@ import java.util.Locale
  */
 internal object VietnameseNumberNormalizer {
     private val words = setOf(
-        "không", "mot", "một", "hai", "ba", "bốn", "tư", "năm", "lăm", "sáu", "bảy",
+        "không", "mot", "một", "mốt", "hai", "ba", "bốn", "tư", "năm", "lăm", "sáu", "bảy",
         "tám", "chín", "mười", "mươi", "trăm", "nghìn", "ngàn", "triệu", "tỷ",
         "tỉ", "linh", "lẻ", "phẩy", "âm"
     )
-    private val numberWord = Regex("(?i)^(không|một|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|trăm|nghìn|ngàn|triệu|tỷ|tỉ|linh|lẻ|phẩy|âm)$")
-    private val phrase = "(?:không|một|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|trăm|nghìn|ngàn|triệu|tỷ|tỉ|linh|lẻ|phẩy|âm)(?:\\s+(?:không|một|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|trăm|nghìn|ngàn|triệu|tỷ|tỉ|linh|lẻ|phẩy|âm)){0,18}"
+    private val numberWord = Regex("(?i)^(không|một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|trăm|nghìn|ngàn|triệu|tỷ|tỉ|linh|lẻ|phẩy|âm)$")
+    private val phrase = "(?:không|một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|trăm|nghìn|ngàn|triệu|tỷ|tỉ|linh|lẻ|phẩy|âm)(?:\\s+(?:không|một|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|trăm|nghìn|ngàn|triệu|tỷ|tỉ|linh|lẻ|phẩy|âm)){0,18}"
 
     fun normalize(input: String): String {
         if (input.isBlank()) return input
@@ -173,6 +173,7 @@ internal object VietnameseNumberNormalizer {
             when (token) {
                 "không" -> current = 0
                 "một" -> current = if (current == 20L) 21 else current + 1
+                "mốt" -> current = if (current == 20L) 21 else return null
                 "hai" -> current += 2
                 "ba" -> current += 3
                 "bốn", "tư" -> current += 4
