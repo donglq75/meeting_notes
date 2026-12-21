@@ -127,10 +127,27 @@ internal object VietnameseNumberNormalizer {
 
     private fun parseInteger(tokens: List<String>): Long? {
         if (tokens.isEmpty()) return null
+        // In conversational Vietnamese, speakers often omit "mươi" after
+        // "trăm" (for example, "một trăm hai chín" = 129). Restore it only
+        // when two digit words follow "trăm" directly, and avoid swallowing
+        // the start of a following "trăm/nghìn/triệu" group.
+        val expandedTokens = buildList {
+            tokens.forEachIndexed { index, token ->
+                add(token)
+                if (token == "trăm" && index + 2 < tokens.size) {
+                    val tens = tokens[index + 1]
+                    val ones = tokens[index + 2]
+                    val nextScale = tokens.getOrNull(index + 3)
+                    if (tens != "không" && smallDigit(tens) != null &&
+                        smallDigit(ones) != null && nextScale !in setOf("trăm", "nghìn", "ngàn", "triệu", "tỷ", "tỉ")
+                    ) add("mươi")
+                }
+            }
+        }
         var total = 0L
         var group = 0L
         var current = 0L
-        for (token in tokens) {
+        for (token in expandedTokens) {
             when (token) {
                 "không" -> current = 0
                 "một" -> current = if (current == 20L) 21 else current + 1
