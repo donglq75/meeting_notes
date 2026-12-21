@@ -49,6 +49,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
@@ -98,6 +99,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clipToBounds
@@ -426,6 +428,7 @@ private fun MeetingNoteHome(
     onAutoSyncCheck: (Uri, (Result<AudioSelection?>) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val asrEngine = remember(context) { GipformerAsrEngine(context.applicationContext) }
 
@@ -994,6 +997,9 @@ private fun MeetingNoteHome(
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("NỘI DUNG GỐC", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { clipboardManager.setText(AnnotatedString(transcriptText)) }, enabled = transcriptText.isNotBlank(), modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép nội dung gốc", modifier = Modifier.size(20.dp))
+                    }
                     if (transcriptSegments.any { !it.rawText.isNullOrBlank() }) {
                         TextButton(onClick = { showRawAsrDialog = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
                             Text("ASR thô", style = MaterialTheme.typography.labelSmall)
@@ -1072,6 +1078,9 @@ private fun MeetingNoteHome(
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("NỘI DUNG QUAN TRỌNG", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { clipboardManager.setText(AnnotatedString(meetingNotes)) }, enabled = meetingNotes.isNotBlank(), modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép nội dung quan trọng", modifier = Modifier.size(20.dp))
+                    }
                     TextButton(onClick = { showSavedNotesDialog = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
                         Text("Note ${personalReviewNotes.size}", style = MaterialTheme.typography.labelSmall)
                     }
@@ -1153,7 +1162,12 @@ private fun MeetingNoteHome(
 
         if (activeWorkspacePage == "hashtags") Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("KEYWORDS / HASHTAGS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("KEYWORDS / HASHTAGS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { clipboardManager.setText(AnnotatedString(meetingKeywords)) }, enabled = meetingKeywords.isNotBlank(), modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép hashtags", modifier = Modifier.size(20.dp))
+                    }
+                }
                 val importantItems = meetingNotes.split("\n").filter { it.isNotBlank() }
                 val hashtagItems = meetingKeywords.split(Regex("\\s+")).filter { it.isNotBlank() }
                 if (hashtagItems.isNotEmpty()) {
@@ -1211,7 +1225,26 @@ private fun MeetingNoteHome(
     if (activeWorkspacePage == "review") {
         Card(modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("ĐỐI CHIẾU ASR", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("ĐỐI CHIẾU ASR", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    IconButton(
+                        onClick = {
+                            val comparison = transcriptSegments.mapIndexed { index, segment ->
+                                buildString {
+                                    append("Đoạn ").append(index + 1).append(" (")
+                                        .append(segment.startMs / 1000).append("s–").append(segment.endMs / 1000).append("s)")
+                                    append("\nĐã chuẩn hóa: ").append(segment.text)
+                                    segment.rawText?.takeIf { it.isNotBlank() }?.let { append("\nASR thô: ").append(it) }
+                                }
+                            }.joinToString("\n\n")
+                            clipboardManager.setText(AnnotatedString(comparison))
+                        },
+                        enabled = transcriptSegments.isNotEmpty(),
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép đối chiếu ASR", modifier = Modifier.size(20.dp))
+                    }
+                }
                 Text("ASR thô được giữ riêng; transcript chuẩn hóa không bị ghi đè khi xem đối chiếu.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (transcriptSegments.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Chưa có kết quả ASR. Hãy chạy nhận dạng trước.", style = MaterialTheme.typography.bodySmall) }
@@ -1334,7 +1367,15 @@ private fun MeetingNoteHome(
                     Text("Nội dung này chỉ dùng để kiểm tra lỗi nhận dạng trên thiết bị; bản transcript đã chuẩn hóa không bị thay đổi.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
-            confirmButton = { TextButton(onClick = { showRawAsrDialog = false }) { Text("Đóng") } }
+            confirmButton = {
+                Row {
+                    TextButton(onClick = {
+                        val raw = transcriptSegments.mapNotNull { it.rawText?.takeIf(String::isNotBlank) }.joinToString(" ")
+                        if (raw.isNotBlank()) clipboardManager.setText(AnnotatedString(raw))
+                    }) { Text("Sao chép") }
+                    TextButton(onClick = { showRawAsrDialog = false }) { Text("Đóng") }
+                }
+            }
         )
     }
 
