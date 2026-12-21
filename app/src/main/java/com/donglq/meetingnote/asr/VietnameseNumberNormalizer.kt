@@ -116,8 +116,17 @@ internal object VietnameseNumberNormalizer {
         if (decimalAt >= 0) {
             if (decimalAt == 0 || decimalAt == tokens.lastIndex) return null
             val whole = parseInteger(tokens.take(decimalAt)) ?: return null
-            val fractionalDigits = tokens.drop(decimalAt + 1).map { smallDigit(it) ?: return null }
-            return (whole.toString() + "." + fractionalDigits.joinToString("")).toDoubleOrNull()
+            val fractionalTokens = tokens.drop(decimalAt + 1)
+            // Speakers may read decimal digits individually ("hai lăm" = 25),
+            // or as a grouped number ("hai mươi lăm" = 25). Preserve both forms.
+            val fractionalText = if ("mươi" in fractionalTokens) {
+                val grouped = parseInteger(fractionalTokens) ?: return null
+                if (grouped !in 0L..99L) return null
+                grouped.toString()
+            } else {
+                fractionalTokens.map { smallDigit(it) ?: return null }.joinToString("")
+            }
+            return (whole.toString() + "." + fractionalText).toDoubleOrNull()
         }
         val negative = tokens.firstOrNull() == "âm"
         val body = if (negative) tokens.drop(1) else tokens
