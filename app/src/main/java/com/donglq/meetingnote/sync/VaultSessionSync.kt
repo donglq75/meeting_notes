@@ -130,6 +130,9 @@ internal class VaultSessionSync(
                 .put("updatedAt", System.currentTimeMillis())
                 .put("audioName", safeName(audioName))
                 .put("audioLength", audio.size)
+                // Stable content identity lets deletion markers cover legacy duplicate
+                // Vault session IDs created for the same local meeting on older builds.
+                .put("contentFingerprint", fingerprint)
                 .put("chunkIds", JSONArray(chunkIds))
                 .put("workspace", workspaceToJson(workspace))
                 .put("transcript", JSONArray().apply {
@@ -457,7 +460,8 @@ internal class VaultSessionSync(
                     DeletedSessionStore.add(app, DeletedSessionStore.Tombstone(
                         sessionId = sessionId,
                         uriHash = marker.optString("uriHash"),
-                        deletedAt = marker.optLong("deletedAt", remote.modifiedAtEpochMillis ?: System.currentTimeMillis())
+                        deletedAt = marker.optLong("deletedAt", remote.modifiedAtEpochMillis ?: System.currentTimeMillis()),
+                        fingerprint = marker.optString("fingerprint")
                     ))
                 } catch (_: Exception) {
                     // Ignore unrelated or malformed encrypted objects.
@@ -467,6 +471,30 @@ internal class VaultSessionSync(
             }
             pageToken = page.continuationToken
         } while (pageToken != null)
+
+        // Match content fingerprints as well as session IDs. Older releases could
+        // create multiple Vault IDs for the same recording on different devices.
+        // A deletion must cover those aliases, otherwise the "other" copy resurrects.
+        val tombstones = DeletedSessionStore.all(app)
+        val deletedFingerprints = tombstones.mapNotNull { it.fingerprint.takeIf(String::isNotBlank) }.toSet()
+        if (deletedFingerprints.isNotEmpty()) {
+            val manifests = findRemoteManifests(provider, key)
+            for (manifest in manifests) {
+                if (manifest.sessionId in remoteDeletedIds) continue
+                val storedFingerprint = manifest.manifest.optString("contentFingerprint")
+                val fingerprint = if (storedFingerprint.isNotBlank()) storedFingerprint
+                    else runCatching { inspectManifestPayload(manifest, key, provider) }.getOrNull()
+                if (fingerprint != null && fingerprint in deletedFingerprints) {
+                    remoteDeletedIds += manifest.sessionId
+                    DeletedSessionStore.add(app, DeletedSessionStore.Tombstone(
+                        sessionId = manifest.sessionId,
+                        uriHash = "",
+                        deletedAt = System.currentTimeMillis(),
+                        fingerprint = fingerprint
+                    ))
+                }
+            }
+        }
 
         // Publish locally known tombstones not already represented in the Vault.
         // IDs are random and each marker is immutable; retries after interruption are safe.
@@ -478,6 +506,7 @@ internal class VaultSessionSync(
                 .put("sessionId", sessionId)
                 .put("uriHash", tombstone.uriHash)
                 .put("deletedAt", tombstone.deletedAt)
+                .put("fingerprint", tombstone.fingerprint)
             val plain = MANIFEST_MAGIC + marker.toString().toByteArray(Charsets.UTF_8)
             val encrypted = try {
                 VaultCrypto.encryptObject(key, plain, MANIFEST_AAD)
