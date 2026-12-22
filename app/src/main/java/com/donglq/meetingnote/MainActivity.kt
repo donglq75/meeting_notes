@@ -256,7 +256,17 @@ class MainActivity : ComponentActivity() {
      * publish every local session. VaultSessionSync keeps unchanged sessions as
      * no-ops and refuses to overwrite a newer remote revision.
      */
+    private fun isAutoSyncEnabledNow(): Boolean =
+        applicationContext.getSharedPreferences("meetingnote_sync", android.content.Context.MODE_PRIVATE)
+            .getBoolean("auto_sync_enabled", false)
+
     private fun autoSyncAllSessions(onProgress: (String) -> Unit, onComplete: (Result<String>) -> Unit) {
+        // Re-read the persisted kill switch: callbacks may arrive after the user
+        // switched Auto Sync off, so Compose state alone is not sufficient.
+        if (!isAutoSyncEnabledNow()) {
+            onProgress("Tự đồng bộ đang tắt; bỏ qua lượt quét OneDrive.")
+            return
+        }
         onProgress("Đang yêu cầu quyền truy cập Microsoft / OneDrive…")
         if (!autoSyncInFlight.compareAndSet(false, true)) {
             // A previous catalog pass is still running. Do not publish a fake
@@ -290,14 +300,21 @@ class MainActivity : ComponentActivity() {
                 mainHandler.removeCallbacks(tokenTimeout)
 
                 tokenResult.onSuccess { token ->
+                    if (!isAutoSyncEnabledNow()) {
+                        autoSyncInFlight.set(false)
+                        onProgress("Tự đồng bộ đã được tắt trong lúc chờ token; không truy cập OneDrive.")
+                        return@onSuccess
+                    }
                     runOnUiThread { onProgress("Đã lấy token. Đang đọc danh mục và tìm phiên mới trên OneDrive…") }
                     CoroutineScope(Dispatchers.IO).launch {
                         val result = runCatching {
+                            if (!isAutoSyncEnabledNow()) return@runCatching "Đã dừng đồng bộ vì Auto Sync đang tắt."
                             val sync = VaultSessionSync(applicationContext, { token }) { message ->
                                 runOnUiThread { onProgress("Vault: $message") }
                             }
                             val imported = sync.importMissingRemoteSessions()
                             runOnUiThread { onProgress("Đã đọc danh mục OneDrive: ${imported.remoteSessions} phiên. Đang đối chiếu dữ liệu cục bộ…") }
+                            if (!isAutoSyncEnabledNow()) return@runCatching "Đã dừng sau bước kiểm tra Vault vì Auto Sync đã tắt."
                             val sessions = listSavedMeetingSessions(applicationContext)
                             var uploaded = 0
                             var unchanged = 0
@@ -305,6 +322,10 @@ class MainActivity : ComponentActivity() {
                             var conflicts = imported.conflicts
                             var failed = imported.failed
                             for ((index, session) in sessions.withIndex()) {
+                                if (!isAutoSyncEnabledNow()) {
+                                    runOnUiThread { onProgress("Đã dừng trước khi xử lý phiên tiếp theo vì Auto Sync đã tắt.") }
+                                    break
+                                }
                                 runOnUiThread { onProgress("Đang kiểm tra / tải phiên cục bộ ${index + 1}/${sessions.size} lên Vault…") }
                                 val uri = Uri.parse(session.audioUri)
                                 val audio = AudioSelection(uri, session.audioName, null)
@@ -456,6 +477,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun checkAndRestoreRemoteUpdate(uri: Uri, onComplete: (Result<AudioSelection?>) -> Unit) {
+        if (!isAutoSyncEnabledNow()) {
+            onComplete(Result.success(null))
+            return
+        }
         // The revision poll and full-catalog pass share one process-wide gate.
         // A read-only poll must not race a catalog pass or queue behind another poll.
         if (!autoSyncInFlight.compareAndSet(false, true)) {
@@ -467,8 +492,14 @@ class MainActivity : ComponentActivity() {
             oneDriveAuthManager.acquireTokenSilently { tokenResult ->
                 if (!callbackResolved.compareAndSet(false, true)) return@acquireTokenSilently
                 tokenResult.onSuccess { token ->
+                    if (!isAutoSyncEnabledNow()) {
+                        autoSyncInFlight.set(false)
+                        onComplete(Result.success(null))
+                        return@onSuccess
+                    }
                     CoroutineScope(Dispatchers.IO).launch {
                         val result = runCatching {
+                            if (!isAutoSyncEnabledNow()) return@runCatching null
                             val sync = VaultSessionSync(applicationContext, { token })
                             if (!sync.hasRemoteUpdate(uri.toString())) null
                             else {
