@@ -44,6 +44,11 @@ internal class VaultSessionSync(
     private val app = context.applicationContext
     private val vault = LocalVaultStore(app)
     private val random = SecureRandom()
+    // One AutoSync instance handles the import pass and every local upload. Reuse its
+    // read-only cloud snapshot so each local note does not trigger another full Vault scan.
+    private var remoteObjectSnapshot: List<com.donglq.meetingnote.sync.provider.RemoteObject>? = null
+    private var remoteManifestSnapshot: List<RemoteManifest>? = null
+    private var deletionTombstonesSynchronized = false
     // Fingerprints verify payload consistency; they are never used as meeting identity.
 
     suspend fun upload(
@@ -65,6 +70,7 @@ internal class VaultSessionSync(
         )
         val chunkIds = mutableListOf<String>()
         var manifestCommitted = false
+        var committedRemoteManifest: com.donglq.meetingnote.sync.provider.RemoteObject? = null
         try {
             // Pull remote deletion markers before any upload/link decision. This prevents
             // an old local copy from being re-linked or re-published after another device deleted it.
@@ -150,7 +156,7 @@ internal class VaultSessionSync(
             val encryptedManifest = VaultCrypto.encryptObject(key, manifestBytes, MANIFEST_AAD)
             val manifestId = newObjectId("m")
             try {
-                provider.uploadObject(manifestId, encryptedManifest)
+                committedRemoteManifest = provider.uploadObject(manifestId, encryptedManifest)
                 manifestCommitted = true
             } finally {
                 encryptedManifest.fill(0)
@@ -158,6 +164,15 @@ internal class VaultSessionSync(
             }
             val committedMetadata = SyncMetadata(sessionId, nextRevision, fingerprint, createdAt)
             writeSyncMetadata(audioUri.toString(), committedMetadata)
+            committedRemoteManifest?.let { remote ->
+                val cached = remoteManifestSnapshot
+                if (cached != null) {
+                    remoteManifestSnapshot = cached + RemoteManifest(
+                        remote, JSONObject(manifest.toString()), sessionId, nextRevision,
+                        maxOf(manifest.optLong("updatedAt"), remote.modifiedAtEpochMillis ?: 0L)
+                    )
+                }
+            }
             manifestId
         } finally {
             if (!manifestCommitted) {
@@ -497,51 +512,48 @@ internal class VaultSessionSync(
         provider: OneDriveGraphStorageProvider,
         key: ByteArray
     ) {
+        if (deletionTombstonesSynchronized) return
         val remoteDeletedIds = mutableSetOf<String>()
-        var pageToken: String? = null
-        do {
-            val page = provider.listObjects(pageToken)
-            for (remote in page.objects) {
-                // Typed IDs let us skip audio chunks and session manifests here.
-                // Legacy untyped IDs can also be 2 MiB audio chunks. Deletion markers
-                // are tiny metadata objects, so never download large untyped objects
-                // during tombstone discovery.
-                if (remote.objectId.startsWith("c_") || remote.objectId.startsWith("m_")) continue
-                if (!remote.objectId.startsWith("d_") && remote.sizeBytes > LEGACY_MANIFEST_PROBE_LIMIT_BYTES) {
-                    continue
-                }
-                val encrypted = provider.downloadObject(remote.objectId)
-                val plain = try {
-                    VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
-                } catch (_: Exception) {
-                    encrypted.fill(0)
-                    continue
-                }
-                encrypted.fill(0)
-                try {
-                    if (plain.size <= MANIFEST_MAGIC.size ||
-                        !plain.copyOfRange(0, MANIFEST_MAGIC.size).contentEquals(MANIFEST_MAGIC)
-                    ) continue
-                    val marker = JSONObject(
-                        String(plain, MANIFEST_MAGIC.size, plain.size - MANIFEST_MAGIC.size, Charsets.UTF_8)
-                    )
-                    if (marker.optString("format") != "MN-DELETE-1") continue
-                    val sessionId = marker.optString("sessionId").takeIf { it.isNotBlank() } ?: continue
-                    remoteDeletedIds += sessionId
-                    DeletedSessionStore.add(app, DeletedSessionStore.Tombstone(
-                        sessionId = sessionId,
-                        uriHash = marker.optString("uriHash"),
-                        deletedAt = marker.optLong("deletedAt", remote.modifiedAtEpochMillis ?: System.currentTimeMillis()),
-                        fingerprint = marker.optString("fingerprint")
-                    ))
-                } catch (_: Exception) {
-                    // Ignore unrelated or malformed encrypted objects.
-                } finally {
-                    plain.fill(0)
-                }
+        val remoteObjects = getRemoteObjectSnapshot(provider)
+        for (remote in remoteObjects) {
+            // Typed IDs let us skip audio chunks and session manifests here.
+            // Legacy untyped IDs can also be 2 MiB audio chunks. Deletion markers
+            // are tiny metadata objects, so never download large untyped objects
+            // during tombstone discovery.
+            if (remote.objectId.startsWith("c_") || remote.objectId.startsWith("m_")) continue
+            if (!remote.objectId.startsWith("d_") && remote.sizeBytes > LEGACY_MANIFEST_PROBE_LIMIT_BYTES) {
+                continue
             }
-            pageToken = page.continuationToken
-        } while (pageToken != null)
+            val encrypted = provider.downloadObject(remote.objectId)
+            val plain = try {
+                VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
+            } catch (_: Exception) {
+                encrypted.fill(0)
+                continue
+            }
+            encrypted.fill(0)
+            try {
+                if (plain.size <= MANIFEST_MAGIC.size ||
+                    !plain.copyOfRange(0, MANIFEST_MAGIC.size).contentEquals(MANIFEST_MAGIC)
+                ) continue
+                val marker = JSONObject(
+                    String(plain, MANIFEST_MAGIC.size, plain.size - MANIFEST_MAGIC.size, Charsets.UTF_8)
+                )
+                if (marker.optString("format") != "MN-DELETE-1") continue
+                val sessionId = marker.optString("sessionId").takeIf { it.isNotBlank() } ?: continue
+                remoteDeletedIds += sessionId
+                DeletedSessionStore.add(app, DeletedSessionStore.Tombstone(
+                    sessionId = sessionId,
+                    uriHash = marker.optString("uriHash"),
+                    deletedAt = marker.optLong("deletedAt", remote.modifiedAtEpochMillis ?: System.currentTimeMillis()),
+                    fingerprint = marker.optString("fingerprint")
+                ))
+            } catch (_: Exception) {
+                // Ignore unrelated or malformed encrypted objects.
+            } finally {
+                plain.fill(0)
+            }
+        }
 
         // Match content fingerprints as well as session IDs. Older releases could
         // create multiple Vault IDs for the same recording on different devices.
@@ -591,80 +603,83 @@ internal class VaultSessionSync(
                 encrypted.fill(0)
             }
         }
+        deletionTombstonesSynchronized = true
+    }
+
+    private suspend fun getRemoteObjectSnapshot(
+        provider: OneDriveGraphStorageProvider
+    ): List<com.donglq.meetingnote.sync.provider.RemoteObject> {
+        remoteObjectSnapshot?.let { return it }
+        val objects = mutableListOf<com.donglq.meetingnote.sync.provider.RemoteObject>()
+        var continuation: String? = null
+        var pageNumber = 0
+        do {
+            if (!shouldContinueAutoSync()) throw kotlinx.coroutines.CancellationException("Auto Sync đã tắt.")
+            onDiagnostic("Đang yêu cầu OneDrive trả về trang danh mục ${pageNumber + 1}…")
+            val page = provider.listObjects(continuation)
+            pageNumber++
+            objects += page.objects
+            onDiagnostic("OneDrive đã trả trang $pageNumber: ${page.objects.size} object; đã quét ${objects.size}.")
+            continuation = page.continuationToken
+        } while (continuation != null)
+        return objects.toList().also { remoteObjectSnapshot = it }
     }
 
     private suspend fun findRemoteManifests(
         provider: OneDriveGraphStorageProvider,
         key: ByteArray
     ): List<RemoteManifest> {
+        remoteManifestSnapshot?.let { return it }
         val found = mutableListOf<RemoteManifest>()
-        var pageToken: String? = null
-        var pageNumber = 0
-        var scannedObjects = 0
         var skippedLargeLegacyObjects = 0
-        do {
-            onDiagnostic("Đang yêu cầu OneDrive trả về trang danh mục ${pageNumber + 1}…")
-            val page = provider.listObjects(pageToken)
-            pageNumber++
-            scannedObjects += page.objects.size
-            onDiagnostic("OneDrive đã trả trang $pageNumber: ${page.objects.size} object; đã quét $scannedObjects.")
-            for (remote in page.objects) {
-                // New-format chunks and deletion markers are never manifests.
-                if (remote.objectId.startsWith("c_") || remote.objectId.startsWith("d_")) continue
-                // New manifests are explicitly tagged with m_. Older Vaults used opaque,
-                // untyped IDs for both manifests and 2 MiB audio chunks. Only probe small
-                // legacy objects during routine sync; downloading every untyped object
-                // caused multi-gigabyte scans. Large legacy manifests are left untouched
-                // for an explicit migration/restore path, never background auto-sync.
-                if (!remote.objectId.startsWith("m_") && remote.sizeBytes > LEGACY_MANIFEST_PROBE_LIMIT_BYTES) {
-                    skippedLargeLegacyObjects++
-                    continue
-                }
-                val encrypted = provider.downloadObject(remote.objectId)
-                val plain = try {
-                    VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
-                } catch (_: Exception) {
-                    encrypted.fill(0)
-                    continue
-                }
-                encrypted.fill(0)
-                try {
-                    if (plain.size <= MANIFEST_MAGIC.size ||
-                        !plain.copyOfRange(0, MANIFEST_MAGIC.size).contentEquals(MANIFEST_MAGIC)
-                    ) continue
-                    val manifest = JSONObject(
-                        String(plain, MANIFEST_MAGIC.size, plain.size - MANIFEST_MAGIC.size, Charsets.UTF_8)
-                    )
-                    val format = manifest.optString("format")
-                    if (format != "MN-SESSION-1" && format != "MN-SESSION-2") continue
-                    val sessionId = manifest.optString("sessionId").takeIf { it.isNotBlank() }
-                        ?: remote.objectId
-                    val revision = manifest.optLong("revision", 1L).coerceAtLeast(1L)
-                    val updatedAt = maxOf(
-                        manifest.optLong("updatedAt", 0L),
-                        remote.modifiedAtEpochMillis ?: 0L
-                    )
-                    found += RemoteManifest(remote, manifest, sessionId, revision, updatedAt)
-                } catch (_: Exception) {
-                    // Ignore malformed or unrelated encrypted objects without exposing their contents.
-                } finally {
-                    plain.fill(0)
-                }
+        val objects = getRemoteObjectSnapshot(provider)
+        for (remote in objects) {
+            if (!shouldContinueAutoSync()) throw kotlinx.coroutines.CancellationException("Auto Sync đã tắt.")
+            // New-format chunks and deletion markers are never manifests.
+            if (remote.objectId.startsWith("c_") || remote.objectId.startsWith("d_")) continue
+            // Probe only small legacy objects during routine background sync.
+            if (!remote.objectId.startsWith("m_") && remote.sizeBytes > LEGACY_MANIFEST_PROBE_LIMIT_BYTES) {
+                skippedLargeLegacyObjects++
+                continue
             }
-            pageToken = page.continuationToken
-        } while (pageToken != null)
+            val encrypted = provider.downloadObject(remote.objectId)
+            val plain = try {
+                VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
+            } catch (_: Exception) {
+                encrypted.fill(0)
+                continue
+            }
+            encrypted.fill(0)
+            try {
+                if (plain.size <= MANIFEST_MAGIC.size ||
+                    !plain.copyOfRange(0, MANIFEST_MAGIC.size).contentEquals(MANIFEST_MAGIC)
+                ) continue
+                val manifest = JSONObject(
+                    String(plain, MANIFEST_MAGIC.size, plain.size - MANIFEST_MAGIC.size, Charsets.UTF_8)
+                )
+                val format = manifest.optString("format")
+                if (format != "MN-SESSION-1" && format != "MN-SESSION-2") continue
+                val sessionId = manifest.optString("sessionId").takeIf { it.isNotBlank() }
+                    ?: remote.objectId
+                val revision = manifest.optLong("revision", 1L).coerceAtLeast(1L)
+                val updatedAt = maxOf(
+                    manifest.optLong("updatedAt", 0L),
+                    remote.modifiedAtEpochMillis ?: 0L
+                )
+                found += RemoteManifest(remote, manifest, sessionId, revision, updatedAt)
+            } catch (_: Exception) {
+                // Ignore malformed or unrelated encrypted objects without exposing contents.
+            } finally {
+                plain.fill(0)
+            }
+        }
         if (skippedLargeLegacyObjects > 0) {
-            onDiagnostic("Vault: Bỏ qua $skippedLargeLegacyObjects object Vault đời cũ dung lượng lớn trong quét nền để tránh tải audio hàng loạt.")
+            onDiagnostic("Vault: Bỏ qua $skippedLargeLegacyObjects object Vault đời cũ dung lượng lớn trong quét nền.")
         }
         onDiagnostic("Vault: Đã nhận diện ${found.size} manifest; bỏ qua $skippedLargeLegacyObjects object legacy lớn.")
-        return found
+        return found.toList().also { remoteManifestSnapshot = it }
     }
 
-    /**
-     * Treat concurrent manifests at the same revision as one logical head only
-     * after decrypting and verifying their complete audio/workspace/transcript payloads.
-     * This is read-only: duplicate cloud objects are deliberately retained.
-     */
     private suspend fun resolveEquivalentHead(
         heads: List<RemoteManifest>,
         key: ByteArray,
