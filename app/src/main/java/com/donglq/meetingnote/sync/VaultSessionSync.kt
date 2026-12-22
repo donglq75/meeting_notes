@@ -41,9 +41,7 @@ internal class VaultSessionSync(
     private val app = context.applicationContext
     private val vault = LocalVaultStore(app)
     private val random = SecureRandom()
-    // Built once per AutoSync pass so unlinked local copies do not repeatedly
-    // download and decrypt every remote audio payload.
-    private var remoteFingerprintIndex: MutableMap<String, SyncMetadata>? = null
+    // Fingerprints verify payload consistency; they are never used as meeting identity.
 
     suspend fun upload(
         audioUri: Uri,
@@ -76,15 +74,8 @@ internal class VaultSessionSync(
             val sessionId: String
             val nextRevision: Long
             if (localMeta == null) {
-                // A local copy may already exist in Vault under a different local URI.
-                // Link exact-content matches instead of creating another remote session.
-                val index = remoteFingerprintIndex ?: buildRemoteFingerprintIndex(remoteManifests, key, provider)
-                    .also { remoteFingerprintIndex = it }
-                val match = index[fingerprint]
-                if (match != null) {
-                    writeSyncMetadata(audioUri.toString(), match.copy(fingerprint = fingerprint))
-                    return@withContext "linked-existing"
-                }
+                // A new local meeting is always a new logical session, even when its
+                // audio and notes are byte-for-byte identical to another meeting.
                 sessionId = newObjectId()
                 nextRevision = 1L
             } else {
@@ -160,7 +151,6 @@ internal class VaultSessionSync(
             }
             val committedMetadata = SyncMetadata(sessionId, nextRevision, fingerprint, createdAt)
             writeSyncMetadata(audioUri.toString(), committedMetadata)
-            remoteFingerprintIndex?.set(fingerprint, committedMetadata)
             manifestId
         } finally {
             if (!manifestCommitted) {
@@ -269,7 +259,8 @@ internal class VaultSessionSync(
 
         val directory = File(app.filesDir, "recordings").apply { mkdirs() }
         val name = safeName(manifest.optString("audioName"))
-        val preferredFile = preferredAudioUri?.let { Uri.parse(it) }?.takeIf { it.scheme == "file" }
+        val preferredUri = preferredAudioUri?.let(Uri::parse)
+        val preferredFile = preferredUri?.takeIf { it.scheme == "file" }
             ?.path?.let { File(it) }?.takeIf { it.isFile }
         val existingFile = preferredFile ?: directory.listFiles()
             ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
@@ -278,7 +269,10 @@ internal class VaultSessionSync(
             }
         val stableRestoredFile = File(directory, "Restored_${sessionId.takeLast(8)}_$name")
         val outputFile = existingFile ?: stableRestoredFile
-        val audioUri = Uri.fromFile(outputFile)
+        // Preserve a selected SAF/MediaStore URI as the logical record key. Creating
+        // another app-owned audio file here would duplicate the same meeting locally.
+        val keepOriginalContentUri = preferredUri?.scheme == "content"
+        val audioUri = if (keepOriginalContentUri) preferredUri!! else Uri.fromFile(outputFile)
         val workspace = workspaceFromJson(manifest.optJSONObject("workspace") ?: JSONObject())
         val segments = buildList {
             val array = manifest.optJSONArray("transcript") ?: JSONArray()
@@ -292,12 +286,12 @@ internal class VaultSessionSync(
         val createdAt = manifest.optLong("createdAt", 0L).takeIf { it > 0L }
             ?: com.donglq.meetingnote.meetingCreatedAt(name, audioUri.toString()).takeIf { it > 0L }
             ?: selected.updatedAt
-        outputFile.writeBytes(audio)
+        if (!keepOriginalContentUri) outputFile.writeBytes(audio)
         saveMeetingWorkspace(app, audioUri.toString(), workspace, createdAt)
         saveTranscriptDraft(audioUri.toString(), name, segments, createdAt)
         writeSyncMetadata(audioUri.toString(), SyncMetadata(sessionId, revision, restoredFingerprint, createdAt, System.currentTimeMillis()))
         audio.fill(0)
-        return RestoredSession(outputFile, workspace, segments)
+        return RestoredSession(audioUri, name, audio.size.toLong(), outputFile, workspace, segments)
     }
 
     /**
@@ -360,46 +354,23 @@ internal class VaultSessionSync(
                 val selected = resolveEquivalentHead(heads, key, provider)
                 remoteHeads[sessionId] = selected
             }
-            onDiagnostic("Đang đối chiếu dấu vân tay nội dung của ${remoteHeads.size} phiên…")
-            var fingerprintChecked = 0
-            val fingerprintGroups = remoteHeads.entries.groupBy { entry ->
-                fingerprintChecked++
-                if (fingerprintChecked == 1 || fingerprintChecked % 5 == 0 || fingerprintChecked == remoteHeads.size) {
-                    onDiagnostic("Đang xác minh nội dung $fingerprintChecked/${remoteHeads.size}…")
-                }
-                val embedded = entry.value.manifest.optString("contentFingerprint")
-                if (embedded.isNotBlank()) embedded else "unverified:${entry.key}"
-            }
-            remoteFingerprintIndex = mutableMapOf<String, SyncMetadata>().apply {
-                for ((fingerprint, entries) in fingerprintGroups) {
-                    if (fingerprint.startsWith("unverified:")) continue
-                    val preferred = entries.firstOrNull { it.key in localIds }
-                        ?: entries.minByOrNull { it.key }
-                        ?: continue
-                    val manifest = preferred.value
-                    val createdAt = manifest.manifest.optLong("createdAt", 0L).takeIf { it > 0L }
-                        ?: com.donglq.meetingnote.meetingCreatedAt(manifest.manifest.optString("audioName"), "")
-                            .takeIf { it > 0L }
-                        ?: manifest.updatedAt
-                    put(fingerprint, SyncMetadata(preferred.key, manifest.revision, fingerprint, createdAt))
-                }
-            }
+            // Session IDs, not fingerprints, define distinct meetings. Never collapse
+            // two independently-created meetings merely because their payloads match.
+            val sessionEntries = remoteHeads.entries.map { entry -> entry.key to listOf(entry) }
             var remoteOnly = 0
             var restoreChecked = 0
-            for ((_, entries) in fingerprintGroups) {
+            for ((sessionId, entries) in sessionEntries) {
                 restoreChecked++
-                onDiagnostic("Đang đối chiếu phiên cục bộ/OneDrive $restoreChecked/${fingerprintGroups.size}…")
+                onDiagnostic("Đang đối chiếu phiên cục bộ/OneDrive $restoreChecked/${sessionEntries.size}…")
                 val alreadyLinked = entries.firstOrNull { it.key in localIds }
                 if (alreadyLinked != null) {
                     alreadyPresent += entries.size
                     continue
                 }
-                // Pick one deterministic representative for identical remote copies.
-                // Other cloud objects remain untouched and can still be inspected later.
-                val selectedEntry = entries.minByOrNull { it.key } ?: continue
+                val selectedEntry = entries.single()
                 remoteOnly++
                 runCatching { restoreSelected(selectedEntry.value, null, key, provider) }
-                    .onSuccess { imported++; alreadyPresent += (entries.size - 1) }
+                    .onSuccess { imported++ }
                     .onFailure { failed++ }
             }
             onDiagnostic("Đã quét xong danh mục: $remoteSessions phiên; nhận mới $imported; lỗi $failed.")
@@ -848,27 +819,6 @@ internal class VaultSessionSync(
         }
     }
 
-    private suspend fun buildRemoteFingerprintIndex(
-        manifests: List<RemoteManifest>,
-        key: ByteArray,
-        provider: OneDriveGraphStorageProvider
-    ): MutableMap<String, SyncMetadata> {
-        val index = mutableMapOf<String, SyncMetadata>()
-        for ((sessionId, versions) in manifests.groupBy { it.sessionId }) {
-            val highest = versions.maxOfOrNull { it.revision } ?: continue
-            val heads = versions.filter { it.revision == highest }
-            val selected = resolveEquivalentHead(heads, key, provider)
-            val fingerprint = selected.manifest.optString("contentFingerprint")
-            if (fingerprint.isBlank()) continue
-            val createdAt = selected.manifest.optLong("createdAt", 0L).takeIf { it > 0L }
-                ?: com.donglq.meetingnote.meetingCreatedAt(selected.manifest.optString("audioName"), "") .takeIf { it > 0L }
-                ?: selected.updatedAt
-            val candidate = SyncMetadata(sessionId, selected.revision, fingerprint, createdAt)
-            val existing = index[fingerprint]
-            if (existing == null || candidate.sessionId < existing.sessionId) index[fingerprint] = candidate
-        }
-        return index
-    }
 
     private suspend fun inspectManifestPayload(
         item: RemoteManifest,
@@ -1179,6 +1129,9 @@ internal data class VaultLinkGroup(
 )
 
 internal data class RestoredSession(
+    val audioUri: Uri,
+    val audioName: String,
+    val audioSize: Long,
     val audioFile: File,
     val workspace: MeetingWorkspace,
     val transcript: List<TranscriptSegment>
