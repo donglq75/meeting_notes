@@ -147,7 +147,7 @@ class OneDriveGraphStorageProvider(
             method == "GET" && url.endsWith(":/content") -> "tải object mã hóa"
             method == "GET" && url.contains("/children?") -> "đọc trang danh mục object"
             method == "GET" && url.contains("/drive/root:/") -> "kiểm tra thư mục Vault"
-            method == "PUT" -> "tải dấu xóa lên OneDrive"
+            method == "PUT" -> "tải object mã hóa lên OneDrive"
             method == "POST" -> "tạo thư mục Vault"
             else -> "yêu cầu OneDrive"
         }
