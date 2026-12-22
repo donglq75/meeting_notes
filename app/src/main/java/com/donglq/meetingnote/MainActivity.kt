@@ -309,7 +309,10 @@ class MainActivity : ComponentActivity() {
                     CoroutineScope(Dispatchers.IO).launch {
                         val result = runCatching {
                             if (!isAutoSyncEnabledNow()) return@runCatching "Đã dừng đồng bộ vì Auto Sync đang tắt."
-                            val sync = VaultSessionSync(applicationContext, { token }) { message ->
+                            val sync = VaultSessionSync(
+                                applicationContext, { token },
+                                shouldContinueAutoSync = ::isAutoSyncEnabledNow
+                            ) { message ->
                                 runOnUiThread { onProgress("Vault: $message") }
                             }
                             val imported = sync.importMissingRemoteSessions()
@@ -500,7 +503,10 @@ class MainActivity : ComponentActivity() {
                     CoroutineScope(Dispatchers.IO).launch {
                         val result = runCatching {
                             if (!isAutoSyncEnabledNow()) return@runCatching null
-                            val sync = VaultSessionSync(applicationContext, { token })
+                            val sync = VaultSessionSync(
+                                applicationContext, { token },
+                                shouldContinueAutoSync = ::isAutoSyncEnabledNow
+                            )
                             if (!sync.hasRemoteUpdate(uri.toString())) null
                             else {
                                 val restored = sync.restore(uri.toString())
@@ -1004,34 +1010,16 @@ private fun MeetingNoteHome(
                     savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
                 }
             }
-            delay(30_000)
+            // Avoid repeatedly enumerating the full Vault. A single foreground
+            // catalog pass is followed by a long quiet window before the next pass.
+            delay(15 * 60 * 1000L)
         }
     }
 
-    // The catalog worker owns uploads. A lightweight remote-head check remains for
-    // the open meeting, but it skips while the catalog worker is active so it never
-    // builds a second waiting queue behind the same Vault mutex.
-    LaunchedEffect(syncAutoEnabled, selectedAudio?.uri) {
-        val audio = selectedAudio ?: return@LaunchedEffect
-        if (!syncAutoEnabled) return@LaunchedEffect
-        while (syncAutoEnabled && selectedAudio?.uri == audio.uri) {
-            delay(15_000)
-            onAutoSyncCheck(audio.uri) { result ->
-                result.onSuccess { restored ->
-                    if (restored != null && syncAutoEnabled && selectedAudio?.uri == audio.uri) {
-                        suppressAutoUploadForUri = restored.uri.toString()
-                        workspaceLoadedFor = null
-                        selectedAudio = restored
-                        remoteRefreshVersion += 1
-                        syncTestStatus = "Đã nhận phiên bản mới từ thiết bị còn lại."
-                    }
-                }.onFailure { error ->
-                    recordSyncFailure("Kiểm tra phiên bản mới từ thiết bị còn lại", error)
-                    syncTestStatus = "Kiểm tra đồng bộ: ${error.localizedMessage ?: "Chưa kết nối được."}"
-                }
-            }
-        }
-    }
+    // The catalog pass is the only automatic remote refresh path. The former
+    // 15-second open-note poll duplicated Graph traffic and queued behind the
+    // full-catalog scan; remote changes are picked up by the next catalog pass.
+
 
     LaunchedEffect(selectedAudio?.uri, transcriptSegments) {
         val audio = selectedAudio
