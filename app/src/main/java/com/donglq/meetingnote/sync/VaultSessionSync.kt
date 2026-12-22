@@ -1049,18 +1049,21 @@ internal class VaultSessionSync(
         return removed
     }
 
-    private fun audioDigest(uri: Uri): ByteArray? = runCatching {
-        val digest = MessageDigest.getInstance("SHA-256")
-        app.contentResolver.openInputStream(uri)?.use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                if (count > 0) digest.update(buffer, 0, count)
+    private fun audioDigest(uri: Uri): ByteArray? {
+        return runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val stream = app.contentResolver.openInputStream(uri) ?: error("Không đọc được audio.")
+            stream.use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (count > 0) digest.update(buffer, 0, count)
+                }
             }
-        } ?: return null
-        digest.digest()
-    }.getOrNull()
+            digest.digest()
+        }.getOrNull()
+    }
 
     private fun mergeWorkspaces(primary: MeetingWorkspace, secondary: MeetingWorkspace): MeetingWorkspace {
         fun mergeText(a: String, b: String, separator: String = "\\n"): String =
@@ -1095,22 +1098,24 @@ internal class VaultSessionSync(
         )
     }
 
-    private fun readTranscriptDraft(audioUri: String): List<TranscriptSegment> = runCatching {
-        val key = MessageDigest.getInstance("SHA-256").digest(audioUri.toByteArray(Charsets.UTF_8))
-            .take(12).joinToString("") { "%02x".format(it) }
-        val file = File(File(app.filesDir, "transcripts"), "draft_$key.json")
-        if (!file.isFile) return emptyList()
-        val root = JSONObject(file.readText(Charsets.UTF_8))
-        if (root.optString("audioUri") != audioUri) return emptyList()
-        val array = root.optJSONArray("segments") ?: JSONArray()
-        buildList {
-            for (i in 0 until array.length()) {
-                val item = array.optJSONObject(i) ?: continue
-                add(TranscriptSegment(item.optLong("startMs"), item.optLong("endMs"),
-                    item.optString("text"), item.optString("speakerId").takeIf { it.isNotBlank() && it != "null" }))
+    private fun readTranscriptDraft(audioUri: String): List<TranscriptSegment> {
+        return runCatching {
+            val key = MessageDigest.getInstance("SHA-256").digest(audioUri.toByteArray(Charsets.UTF_8))
+                .take(12).joinToString("") { "%02x".format(it) }
+            val file = File(File(app.filesDir, "transcripts"), "draft_$key.json")
+            if (!file.isFile) return@runCatching emptyList()
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+            if (root.optString("audioUri") != audioUri) return@runCatching emptyList()
+            val array = root.optJSONArray("segments") ?: JSONArray()
+            buildList {
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    add(TranscriptSegment(item.optLong("startMs"), item.optLong("endMs"),
+                        item.optString("text"), item.optString("speakerId").takeIf { it.isNotBlank() && it != "null" }))
+                }
             }
-        }
-    }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList())
+    }
 
     private fun saveTranscriptDraft(audioUri: String, audioName: String, segments: List<TranscriptSegment>, createdAt: Long) {
         val key = MessageDigest.getInstance("SHA-256").digest(audioUri.toByteArray(Charsets.UTF_8))
