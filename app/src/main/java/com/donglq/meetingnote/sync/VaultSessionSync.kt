@@ -271,7 +271,11 @@ internal class VaultSessionSync(
         val outputFile = existingFile ?: stableRestoredFile
         // Preserve a selected SAF/MediaStore URI as the logical record key. Creating
         // another app-owned audio file here would duplicate the same meeting locally.
-        val keepOriginalContentUri = preferredUri?.scheme == "content"
+        val keepOriginalContentUri = preferredUri?.scheme == "content" && runCatching {
+            val localAudio = app.contentResolver.openInputStream(preferredUri)?.use { it.readBytes() }
+                ?: return@runCatching false
+            try { MessageDigest.isEqual(localAudio, audio) } finally { localAudio.fill(0) }
+        }.getOrDefault(false)
         val audioUri = if (keepOriginalContentUri) preferredUri!! else Uri.fromFile(outputFile)
         val workspace = workspaceFromJson(manifest.optJSONObject("workspace") ?: JSONObject())
         val segments = buildList {
