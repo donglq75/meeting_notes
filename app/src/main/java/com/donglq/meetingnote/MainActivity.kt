@@ -1968,12 +1968,12 @@ private fun MeetingNoteHome(
                             syncAutoEnabled = enabled
                             context.getSharedPreferences("meetingnote_sync", android.content.Context.MODE_PRIVATE)
                                 .edit().putBoolean("auto_sync_enabled", enabled).apply()
-                            syncTestStatus = if (enabled) "Đã bật tự đồng bộ toàn bộ danh mục; Mnote sẽ nhận phiên mới và tải thay đổi lên mỗi 30 giây khi ứng dụng mở."
+                            syncTestStatus = if (enabled) "Đã bật tự đồng bộ; Mnote kiểm tra thay đổi OneDrive khoảng mỗi 15 phút khi ứng dụng mở."
                                 else "Đã tắt tự đồng bộ. Dữ liệu cục bộ vẫn được lưu bình thường."
                         })
                         Column(Modifier.weight(1f)) {
                             Text("Tự động đồng bộ", fontWeight = FontWeight.SemiBold)
-                            Text("Tự nhận các cuộc họp mới từ OneDrive và tải lên mọi phiên cục bộ có thay đổi mỗi 30 giây khi Mnote đang mở. Xung đột được giữ nguyên, không ghi đè.", style = MaterialTheme.typography.bodySmall)
+                            Text("Tự nhận cuộc họp mới từ OneDrive và tải lên phiên cục bộ có thay đổi, khoảng mỗi 15 phút khi Mnote đang mở. Xung đột được giữ nguyên, không ghi đè.", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     syncTestStatus?.let { status ->
