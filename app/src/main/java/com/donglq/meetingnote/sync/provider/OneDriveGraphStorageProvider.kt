@@ -22,7 +22,8 @@ import kotlinx.coroutines.delay
 class OneDriveGraphStorageProvider(
     private val accessToken: suspend () -> String,
     private val http: GraphHttpClient = UrlConnectionGraphHttpClient(),
-    private val folderName: String = DEFAULT_FOLDER
+    private val folderName: String = DEFAULT_FOLDER,
+    private val onDiagnostic: (String) -> Unit = {}
 ) : CloudStorageProvider {
 
     override val providerId: String = "onedrive-business"
@@ -134,8 +135,25 @@ class OneDriveGraphStorageProvider(
         contentType: String = "application/octet-stream"
     ): GraphHttpResponse {
         requireGraphUrl(url)
-        val token = accessToken()
-        return http.execute(method, url, token, body, contentType)
+        val operation = when {
+            method == "GET" && url.contains("/drive/root:/") -> "kiểm tra thư mục Vault"
+            method == "GET" && url.contains("/children?") -> "đọc trang danh mục object"
+            method == "GET" && url.endsWith(":/content") -> "tải object mã hóa"
+            method == "PUT" -> "tải dấu xóa lên OneDrive"
+            method == "POST" -> "tạo thư mục Vault"
+            else -> "yêu cầu OneDrive"
+        }
+        onDiagnostic("Graph: Bắt đầu $operation…")
+        val startedAt = System.currentTimeMillis()
+        try {
+            val token = accessToken()
+            val response = http.execute(method, url, token, body, contentType)
+            onDiagnostic("Graph: $operation hoàn tất (HTTP ${response.status}, ${(System.currentTimeMillis() - startedAt) / 1000}s).")
+            response
+        } catch (failure: Exception) {
+            onDiagnostic("Graph: $operation lỗi sau ${(System.currentTimeMillis() - startedAt) / 1000}s: ${failure.javaClass.simpleName}.")
+            throw failure
+        }
     }
 
     private fun requireSuccess(response: GraphHttpResponse, message: String) {
