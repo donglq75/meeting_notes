@@ -566,8 +566,14 @@ internal class VaultSessionSync(
     ): List<RemoteManifest> {
         val found = mutableListOf<RemoteManifest>()
         var pageToken: String? = null
+        var pageNumber = 0
+        var scannedObjects = 0
         do {
+            onDiagnostic("Đang yêu cầu OneDrive trả về trang danh mục ${pageNumber + 1}…")
             val page = provider.listObjects(pageToken)
+            pageNumber++
+            scannedObjects += page.objects.size
+            onDiagnostic("OneDrive đã trả trang $pageNumber: ${page.objects.size} object; đã quét $scannedObjects.")
             for (remote in page.objects) {
                 // New-format audio chunks and deletion markers cannot be manifests.
                 // Legacy untyped objects remain supported by the fallback scan.
