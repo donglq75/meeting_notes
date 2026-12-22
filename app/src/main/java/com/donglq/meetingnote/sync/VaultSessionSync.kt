@@ -666,6 +666,102 @@ internal class VaultSessionSync(
     }
 
     /**
+     * Bounded, read-only inventory. Never downloads audio chunks or large legacy objects.
+     * Candidate metadata probing has a strict aggregate 16 MiB budget.
+     */
+    suspend fun inspectVaultInventory(): VaultInventoryReport = withContext(Dispatchers.IO) {
+        check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
+        val key = vault.unlockOnThisDevice()
+        val provider = OneDriveGraphStorageProvider(accessToken, onDiagnostic = onDiagnostic)
+        try {
+            val objects = mutableListOf<com.donglq.meetingnote.sync.provider.RemoteObject>()
+            var token: String? = null
+            do {
+                val page = provider.listObjects(token)
+                objects += page.objects
+                token = page.continuationToken
+                onDiagnostic("Kiểm kê Vault: đã đọc ${objects.size} object metadata…")
+            } while (token != null)
+
+            var probeBudget = 16L * 1024L * 1024L
+            var probedBytes = 0L
+            val manifests = mutableListOf<RemoteManifest>()
+            for (remote in objects) {
+                if (remote.objectId.startsWith("c_") || remote.objectId.startsWith("d_")) continue
+                if (remote.sizeBytes > LEGACY_MANIFEST_PROBE_LIMIT_BYTES) continue
+                val estimated = remote.sizeBytes.coerceAtLeast(0L)
+                if (estimated > probeBudget) continue
+                probeBudget -= estimated
+                probedBytes += estimated
+                val encrypted = runCatching { provider.downloadObject(remote.objectId) }.getOrNull() ?: continue
+                val plain = try {
+                    VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
+                } catch (_: Exception) {
+                    encrypted.fill(0)
+                    continue
+                }
+                encrypted.fill(0)
+                try {
+                    if (plain.size <= MANIFEST_MAGIC.size ||
+                        !plain.copyOfRange(0, MANIFEST_MAGIC.size).contentEquals(MANIFEST_MAGIC)) continue
+                    val manifest = JSONObject(String(plain, MANIFEST_MAGIC.size,
+                        plain.size - MANIFEST_MAGIC.size, Charsets.UTF_8))
+                    if (manifest.optString("format") !in setOf("MN-SESSION-1", "MN-SESSION-2")) continue
+                    val sessionId = manifest.optString("sessionId").takeIf { it.isNotBlank() } ?: continue
+                    manifests += RemoteManifest(
+                        remote, manifest, sessionId,
+                        manifest.optLong("revision", 1L).coerceAtLeast(1L),
+                        maxOf(manifest.optLong("updatedAt", 0L), remote.modifiedAtEpochMillis ?: 0L)
+                    )
+                } catch (_: Exception) {
+                    // Unknown/legacy ciphertext remains classified as unknown.
+                } finally {
+                    plain.fill(0)
+                }
+            }
+
+            val referencedChunks = manifests.flatMap { item ->
+                val ids = item.manifest.optJSONArray("chunkIds") ?: JSONArray()
+                (0 until ids.length()).mapNotNull { index -> ids.optString(index).takeIf { it.isNotBlank() } }
+            }.toSet()
+            val manifestIds = manifests.map { it.remote.objectId }.toSet()
+            val typedChunks = objects.filter { it.objectId.startsWith("c_") }
+            val typedDeletes = objects.filter { it.objectId.startsWith("d_") }
+            val typedManifests = objects.filter { it.objectId.startsWith("m_") }
+            val legacyUnknown = objects.filter {
+                !it.objectId.startsWith("c_") && !it.objectId.startsWith("m_") &&
+                    !it.objectId.startsWith("d_") && it.objectId !in manifestIds
+            }
+            val grouped = manifests.groupBy { it.sessionId }
+            val latestCount = grouped.values.sumOf { versions ->
+                val maxRevision = versions.maxOfOrNull { it.revision } ?: return@sumOf 0
+                versions.count { it.revision == maxRevision }
+            }
+            val oldRevisionCount = (manifests.size - latestCount).coerceAtLeast(0)
+            fun bytes(items: List<com.donglq.meetingnote.sync.provider.RemoteObject>) = items.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            VaultInventoryReport(
+                totalObjects = objects.size,
+                totalBytes = bytes(objects),
+                manifestObjects = manifests.size,
+                typedManifestObjects = typedManifests.size,
+                typedChunkObjects = typedChunks.size,
+                referencedChunkObjects = typedChunks.count { it.objectId in referencedChunks },
+                unreferencedTypedChunkObjects = typedChunks.count { it.objectId !in referencedChunks },
+                deletionMarkerObjects = typedDeletes.size,
+                legacyUnknownObjects = legacyUnknown.size,
+                legacyUnknownBytes = bytes(legacyUnknown),
+                oldRevisionManifests = oldRevisionCount,
+                duplicateHeadManifests = (latestCount - grouped.size).coerceAtLeast(0),
+                metadataProbeBytes = probedBytes,
+                metadataProbeBudgetBytes = 16L * 1024L * 1024L
+            )
+        } finally {
+            key.fill(0)
+            provider.close()
+        }
+    }
+
+    /**
      * Read-only inspection of duplicate highest-revision manifests.
      * Compares decrypted audio bytes plus encrypted workspace/transcript payloads;
      * no plaintext leaves this device and no cloud object is modified.
@@ -963,6 +1059,23 @@ internal class VaultSessionSync(
         private val MANIFEST_AAD = "MeetingNote:SessionManifest:v1".toByteArray(Charsets.US_ASCII)
     }
 }
+
+internal data class VaultInventoryReport(
+    val totalObjects: Int,
+    val totalBytes: Long,
+    val manifestObjects: Int,
+    val typedManifestObjects: Int,
+    val typedChunkObjects: Int,
+    val referencedChunkObjects: Int,
+    val unreferencedTypedChunkObjects: Int,
+    val deletionMarkerObjects: Int,
+    val legacyUnknownObjects: Int,
+    val legacyUnknownBytes: Long,
+    val oldRevisionManifests: Int,
+    val duplicateHeadManifests: Int,
+    val metadataProbeBytes: Long,
+    val metadataProbeBudgetBytes: Long
+)
 
 internal data class VaultConflictManifest(
     val objectHint: String,
