@@ -215,7 +215,7 @@ class MainActivity : ComponentActivity() {
                         onUploadSyncTest = ::uploadSyncTestRecording,
                         onRestoreSyncTest = ::restoreSyncTestRecording,
                         onImportRemoteSessions = ::importRemoteSessions,
-                        onInspectVaultLinks = ::inspectVaultLinks,
+                        onInspectVaultLinks = ::inspectVaultLinks,\n                        onInspectVaultInventory = ::inspectVaultInventory,
                         onInspectVaultConflicts = ::inspectVaultConflicts,
                         onNetworkDiagnostic = ::runNetworkDiagnostic,
                         onAutoSyncCheck = ::checkAndRestoreRemoteUpdate,
@@ -347,6 +347,21 @@ class MainActivity : ComponentActivity() {
                 autoSyncInFlight.set(false)
                 runOnUiThread { onComplete(Result.failure(error)) }
             }
+        }
+    }
+
+    private fun inspectVaultInventory(onComplete: (Result<com.donglq.meetingnote.sync.VaultInventoryReport>) -> Unit) {
+        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
+            tokenResult.onSuccess { token ->
+                CoroutineScope(Dispatchers.IO).launch {
+                    val result = runCatching {
+                        VaultSessionSync(applicationContext, { token }) { message ->
+                            runOnUiThread { oneDriveStatus.value = message }
+                        }.inspectVaultInventory()
+                    }
+                    runOnUiThread { onComplete(result) }
+                }
+            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
         }
     }
 
@@ -543,7 +558,7 @@ private fun MeetingNoteHome(
     onUploadSyncTest: (Uri, (Result<String>) -> Unit) -> Unit,
     onRestoreSyncTest: (Uri?, (Result<AudioSelection>) -> Unit) -> Unit,
     onImportRemoteSessions: ((Result<com.donglq.meetingnote.sync.VaultImportSummary>) -> Unit) -> Unit,
-    onInspectVaultLinks: ((Result<List<com.donglq.meetingnote.sync.VaultLinkGroup>>) -> Unit) -> Unit,
+    onInspectVaultLinks: ((Result<List<com.donglq.meetingnote.sync.VaultLinkGroup>>) -> Unit) -> Unit,\n    onInspectVaultInventory: ((Result<com.donglq.meetingnote.sync.VaultInventoryReport>) -> Unit) -> Unit,
     onInspectVaultConflicts: ((Result<List<com.donglq.meetingnote.sync.VaultConflictReport>>) -> Unit) -> Unit,
     onNetworkDiagnostic: ((Result<String>) -> Unit) -> Unit,
     onAutoSyncCheck: (Uri, (Result<AudioSelection?>) -> Unit) -> Unit,
@@ -669,7 +684,7 @@ private fun MeetingNoteHome(
         }
     }
     var vaultInventorySummary by remember { mutableStateOf<com.donglq.meetingnote.sync.VaultImportSummary?>(null) }
-    var vaultLinkDiagnostics by remember { mutableStateOf<List<com.donglq.meetingnote.sync.VaultLinkGroup>?>(null) }
+    var vaultInventoryDiagnostics by remember { mutableStateOf<com.donglq.meetingnote.sync.VaultInventoryReport?>(null) }\n    var vaultInventoryDiagnosticStatus by remember { mutableStateOf<String?>(null) }\n    var vaultLinkDiagnostics by remember { mutableStateOf<List<com.donglq.meetingnote.sync.VaultLinkGroup>?>(null) }
     var vaultLinkDiagnosticStatus by remember { mutableStateOf<String?>(null) }
     var vaultConflictDiagnostics by remember { mutableStateOf<List<com.donglq.meetingnote.sync.VaultConflictReport>?>(null) }
     var vaultConflictDiagnosticStatus by remember { mutableStateOf<String?>(null) }
@@ -2007,6 +2022,39 @@ private fun MeetingNoteHome(
                             softWrap = true,
                             maxLines = 2
                         )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            vaultInventoryDiagnostics = null
+                            vaultInventoryDiagnosticStatus = "Đang kiểm kê Vault chỉ đọc; không tải audio và không xóa dữ liệu…"
+                            onInspectVaultInventory { result ->
+                                result.onSuccess { report ->
+                                    vaultInventoryDiagnostics = report
+                                    vaultInventoryDiagnosticStatus = "Kiểm kê hoàn tất. Chỉ đọc; không thay đổi dữ liệu OneDrive."
+                                }.onFailure { error ->
+                                    vaultInventoryDiagnosticStatus = "Kiểm kê chưa hoàn tất: ${error.localizedMessage ?: "Lỗi OneDrive."}"
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Kiểm kê dung lượng Vault (chỉ đọc)") }
+                    vaultInventoryDiagnosticStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    vaultInventoryDiagnostics?.let { report ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text("Báo cáo Vault", fontWeight = FontWeight.SemiBold)
+                                Text("Tổng: ${report.totalObjects} object · ${formatFileSize(report.totalBytes)}")
+                                Text("Manifest nhận diện: ${report.manifestObjects} · object m_: ${report.typedManifestObjects}")
+                                Text("Chunk c_: ${report.typedChunkObjects} · được tham chiếu: ${report.referencedChunkObjects} · chưa được tham chiếu: ${report.unreferencedTypedChunkObjects}")
+                                Text("Dấu xóa d_: ${report.deletionMarkerObjects}")
+                                Text("Revision cũ: ${report.oldRevisionManifests} · manifest trùng ở revision cao nhất: ${report.duplicateHeadManifests}")
+                                Text("Object legacy chưa phân loại: ${report.legacyUnknownObjects} · ${formatFileSize(report.legacyUnknownBytes)}")
+                                Text("Tải metadata để nhận diện: ${formatFileSize(report.metadataProbeBytes)} / 16 MB tối đa")
+                                Text("Không tải audio chunk. Không xóa hoặc sửa bất kỳ object nào.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
                     }
                     OutlinedButton(
                         onClick = {
