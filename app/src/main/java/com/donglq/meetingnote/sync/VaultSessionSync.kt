@@ -569,6 +569,7 @@ internal class VaultSessionSync(
         var pageToken: String? = null
         var pageNumber = 0
         var scannedObjects = 0
+        var skippedLargeLegacyObjects = 0
         do {
             onDiagnostic("Đang yêu cầu OneDrive trả về trang danh mục ${pageNumber + 1}…")
             val page = provider.listObjects(pageToken)
@@ -576,9 +577,17 @@ internal class VaultSessionSync(
             scannedObjects += page.objects.size
             onDiagnostic("OneDrive đã trả trang $pageNumber: ${page.objects.size} object; đã quét $scannedObjects.")
             for (remote in page.objects) {
-                // New-format audio chunks and deletion markers cannot be manifests.
-                // Legacy untyped objects remain supported by the fallback scan.
+                // New-format chunks and deletion markers are never manifests.
                 if (remote.objectId.startsWith("c_") || remote.objectId.startsWith("d_")) continue
+                // New manifests are explicitly tagged with m_. Older Vaults used opaque,
+                // untyped IDs for both manifests and 2 MiB audio chunks. Only probe small
+                // legacy objects during routine sync; downloading every untyped object
+                // caused multi-gigabyte scans. Large legacy manifests are left untouched
+                // for an explicit migration/restore path, never background auto-sync.
+                if (!remote.objectId.startsWith("m_") && remote.size > LEGACY_MANIFEST_PROBE_LIMIT_BYTES) {
+                    skippedLargeLegacyObjects++
+                    continue
+                }
                 val encrypted = provider.downloadObject(remote.objectId)
                 val plain = try {
                     VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
@@ -612,6 +621,10 @@ internal class VaultSessionSync(
             }
             pageToken = page.continuationToken
         } while (pageToken != null)
+        if (skippedLargeLegacyObjects > 0) {
+            onDiagnostic("Vault: Bỏ qua $skippedLargeLegacyObjects object Vault đời cũ dung lượng lớn trong quét nền để tránh tải audio hàng loạt.")
+        }
+        onDiagnostic("Vault: Đã nhận diện ${found.size} manifest; bỏ qua $skippedLargeLegacyObjects object legacy lớn.")
         return found
     }
 
@@ -938,6 +951,7 @@ internal class VaultSessionSync(
         // remote-update checks and uploads must not scan or mutate the catalog concurrently.
         private val VAULT_MUTEX = Mutex()
         private const val CHUNK_BYTES = 2 * 1024 * 1024
+        private const val LEGACY_MANIFEST_PROBE_LIMIT_BYTES = 1024 * 1024L
         private val CHUNK_MAGIC = "MNCHUNK1".toByteArray(Charsets.US_ASCII)
         private val MANIFEST_MAGIC = "MNMANIFEST1".toByteArray(Charsets.US_ASCII)
         private val CHUNK_AAD = "MeetingNote:SessionAudioChunk:v1".toByteArray(Charsets.US_ASCII)
