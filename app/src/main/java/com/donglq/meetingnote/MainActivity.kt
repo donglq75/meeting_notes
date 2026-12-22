@@ -150,7 +150,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var oneDriveAuthManager: OneDriveAuthManager
     private val oneDriveStatus = androidx.compose.runtime.mutableStateOf("Đang khởi tạo đăng nhập Microsoft…")
     private val lastUserInteractionElapsed = androidx.compose.runtime.mutableStateOf(0L)
-    private val autoSyncInFlight = AtomicBoolean(false)
+    // Process-wide gate: Activity recreation must not create a second owner while
+    // an IO coroutine from the previous Activity is still running.
+    companion object {
+        private val autoSyncInFlight = AtomicBoolean(false)
+    }
 
     override fun onUserInteraction() {
         super.onUserInteraction()
@@ -452,25 +456,49 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun checkAndRestoreRemoteUpdate(uri: Uri, onComplete: (Result<AudioSelection?>) -> Unit) {
-        // Do not enqueue a periodic revision check behind the full-catalog worker.
-        if (autoSyncInFlight.get()) {
+        // The revision poll and full-catalog pass share one process-wide gate.
+        // A read-only poll must not race a catalog pass or queue behind another poll.
+        if (!autoSyncInFlight.compareAndSet(false, true)) {
             onComplete(Result.success(null))
             return
         }
-        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
-            tokenResult.onSuccess { token ->
-                CoroutineScope(Dispatchers.IO).launch {
-                    val result = runCatching {
-                        val sync = VaultSessionSync(applicationContext, { token })
-                        if (!sync.hasRemoteUpdate(uri.toString())) null
-                        else {
-                            val restored = sync.restore(uri.toString())
-                            AudioSelection(restored.audioUri, restored.audioName, restored.audioSize)
+        val callbackResolved = AtomicBoolean(false)
+        try {
+            oneDriveAuthManager.acquireTokenSilently { tokenResult ->
+                if (!callbackResolved.compareAndSet(false, true)) return@acquireTokenSilently
+                tokenResult.onSuccess { token ->
+                    CoroutineScope(Dispatchers.IO).launch {
+                        val result = runCatching {
+                            val sync = VaultSessionSync(applicationContext, { token })
+                            if (!sync.hasRemoteUpdate(uri.toString())) null
+                            else {
+                                val restored = sync.restore(uri.toString())
+                                AudioSelection(restored.audioUri, restored.audioName, restored.audioSize)
+                            }
+                        }
+                        runOnUiThread {
+                            try {
+                                onComplete(result)
+                            } finally {
+                                autoSyncInFlight.set(false)
+                            }
                         }
                     }
-                    runOnUiThread { onComplete(result) }
+                }.onFailure { error ->
+                    runOnUiThread {
+                        try {
+                            onComplete(Result.failure(error))
+                        } finally {
+                            autoSyncInFlight.set(false)
+                        }
+                    }
                 }
-            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
+            }
+        } catch (error: Throwable) {
+            if (callbackResolved.compareAndSet(false, true)) {
+                autoSyncInFlight.set(false)
+                runOnUiThread { onComplete(Result.failure(error)) }
+            }
         }
     }
 
