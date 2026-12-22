@@ -381,7 +381,7 @@ internal class VaultSessionSync(
                             .onSuccess { restored ->
                                 refreshed++
                                 consolidated += consolidateExactAudioDuplicates(
-                                    canonical.audioUri, restored, localSessions
+                                    canonical.audioUri, restored
                                 )
                             }
                             .onFailure { error ->
