@@ -112,7 +112,7 @@ internal class VaultSessionSync(
                 }.toByteArray()
                 val encrypted = VaultCrypto.encryptObject(key, plain, CHUNK_AAD)
                 plain.fill(0)
-                val id = newObjectId()
+                val id = newObjectId("c")
                 try {
                     provider.uploadObject(id, encrypted)
                     chunkIds += id
@@ -148,7 +148,7 @@ internal class VaultSessionSync(
                 })
             val manifestBytes = (MANIFEST_MAGIC + manifest.toString().toByteArray(Charsets.UTF_8))
             val encryptedManifest = VaultCrypto.encryptObject(key, manifestBytes, MANIFEST_AAD)
-            val manifestId = newObjectId()
+            val manifestId = newObjectId("m")
             try {
                 provider.uploadObject(manifestId, encryptedManifest)
                 manifestCommitted = true
@@ -440,6 +440,9 @@ internal class VaultSessionSync(
         do {
             val page = provider.listObjects(pageToken)
             for (remote in page.objects) {
+                // Typed IDs let us skip audio chunks and session manifests here.
+                // Legacy untyped objects are still inspected for compatibility.
+                if (remote.objectId.startsWith("c_") || remote.objectId.startsWith("m_")) continue
                 val encrypted = provider.downloadObject(remote.objectId)
                 val plain = try {
                     VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
@@ -515,7 +518,7 @@ internal class VaultSessionSync(
                 plain.fill(0)
             }
             try {
-                provider.uploadObject(newObjectId(), encrypted)
+                provider.uploadObject(newObjectId("d"), encrypted)
                 remoteDeletedIds += sessionId
             } finally {
                 encrypted.fill(0)
@@ -532,6 +535,9 @@ internal class VaultSessionSync(
         do {
             val page = provider.listObjects(pageToken)
             for (remote in page.objects) {
+                // New-format audio chunks and deletion markers cannot be manifests.
+                // Legacy untyped objects remain supported by the fallback scan.
+                if (remote.objectId.startsWith("c_") || remote.objectId.startsWith("d_")) continue
                 val encrypted = provider.downloadObject(remote.objectId)
                 val plain = try {
                     VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
@@ -658,6 +664,10 @@ internal class VaultSessionSync(
         key: ByteArray,
         provider: OneDriveGraphStorageProvider
     ): String {
+        // MN-SESSION-2 stores this fingerprint inside the authenticated encrypted
+        // manifest. Reuse it instead of downloading all audio chunks on each scan.
+        // Legacy manifests without the field retain full payload verification.
+        item.manifest.optString("contentFingerprint").takeIf { it.isNotBlank() }?.let { return it }
         val ids = item.manifest.optJSONArray("chunkIds") ?: error("Missing chunks")
         require(ids.length() > 0) { "Empty audio" }
         val seen = BooleanArray(ids.length())
@@ -863,8 +873,8 @@ internal class VaultSessionSync(
             timed, annotations, reviews, highlights, hidden)
     }
 
-    private fun newObjectId(): String = ByteArray(24).also(random::nextBytes)
-        .let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
+    private fun newObjectId(type: String = ""): String = ByteArray(24).also(random::nextBytes)
+        .let { (if (type.isBlank()) "" else "${type}_") + Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
 
     private fun safeName(value: String): String {
         val name = value.substringAfterLast('/').substringAfterLast('\\')
