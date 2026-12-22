@@ -12,6 +12,7 @@ import java.net.URLEncoder
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 
 /**
  * Microsoft Graph transport for already-encrypted MeetingNote objects.
@@ -24,7 +25,8 @@ class OneDriveGraphStorageProvider(
     private val accessToken: suspend () -> String,
     private val http: GraphHttpClient = UrlConnectionGraphHttpClient(),
     private val folderName: String = DEFAULT_FOLDER,
-    private val onDiagnostic: (String) -> Unit = {}
+    private val onDiagnostic: (String) -> Unit = {},
+    private val allowRequest: suspend () -> Boolean = { true }
 ) : CloudStorageProvider {
 
     override val providerId: String = "onedrive-business"
@@ -151,10 +153,15 @@ class OneDriveGraphStorageProvider(
             method == "POST" -> "tạo thư mục Vault"
             else -> "yêu cầu OneDrive"
         }
+        // Auto Sync can be disabled while a previous request is in flight.
+        // Do not start another Graph request after the persisted switch is OFF.
+        if (!allowRequest()) throw CancellationException("Auto Sync đã tắt; dừng trước yêu cầu Graph tiếp theo.")
         onDiagnostic("Graph: Bắt đầu $operation…")
         val startedAt = System.currentTimeMillis()
         return try {
+            if (!allowRequest()) throw CancellationException("Auto Sync đã tắt; dừng trước yêu cầu Graph tiếp theo.")
             val token = accessToken()
+            if (!allowRequest()) throw CancellationException("Auto Sync đã tắt; dừng trước yêu cầu Graph tiếp theo.")
             val response = http.execute(method, url, token, body, contentType)
             requestCount.incrementAndGet()
             downloadedBytes.addAndGet(response.body.size.toLong())
