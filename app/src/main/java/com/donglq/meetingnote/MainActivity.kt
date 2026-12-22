@@ -460,7 +460,7 @@ class MainActivity : ComponentActivity() {
                         if (!sync.hasRemoteUpdate(uri.toString())) null
                         else {
                             val restored = sync.restore(uri.toString())
-                            AudioSelection(Uri.fromFile(restored.audioFile), restored.audioFile.name, restored.audioFile.length())
+                            AudioSelection(restored.audioUri, restored.audioName, restored.audioSize)
                         }
                     }
                     runOnUiThread { onComplete(result) }
@@ -475,7 +475,7 @@ class MainActivity : ComponentActivity() {
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
                         val restored = VaultSessionSync(applicationContext, { token }).restore(preferredAudioUri?.toString())
-                        AudioSelection(Uri.fromFile(restored.audioFile), restored.audioFile.name, restored.audioFile.length())
+                        AudioSelection(restored.audioUri, restored.audioName, restored.audioSize)
                     }
                     runOnUiThread { onComplete(result) }
                 }
@@ -944,47 +944,9 @@ private fun MeetingNoteHome(
         }
     }
 
-    LaunchedEffect(syncAutoEnabled, selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords,
-        timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges,
-        transcriptSegments, workspaceLoadedFor, isRecording, isRecordingPaused) {
-        val audio = selectedAudio
-        if (!syncAutoEnabled || suppressAutoUploadForUri == audio?.uri?.toString() || audio == null ||
-            workspaceLoadedFor != audio.uri.toString() || isRecording || isRecordingPaused) return@LaunchedEffect
-        delay(2500)
-        onUploadSyncTest(audio.uri) { result ->
-            syncTestStatus = result.fold(
-                onSuccess = { "Tự đồng bộ lên OneDrive xong." },
-                onFailure = {
-                    recordSyncFailure("Tự đồng bộ phiên đang mở", it)
-                    "Tự đồng bộ chưa xong: ${it.localizedMessage ?: "Lỗi OneDrive."}"
-                }
-            )
-        }
-    }
-
-    LaunchedEffect(syncAutoEnabled, selectedAudio?.uri) {
-        val audio = selectedAudio ?: return@LaunchedEffect
-        if (!syncAutoEnabled) return@LaunchedEffect
-        while (syncAutoEnabled && selectedAudio?.uri == audio.uri) {
-            delay(15000)
-            onAutoSyncCheck(audio.uri) { result ->
-                result.onSuccess { restored ->
-                    if (restored != null && syncAutoEnabled && selectedAudio?.uri == audio.uri) {
-                        suppressAutoUploadForUri = restored.uri.toString()
-                        // The restored audio keeps the same local URI; bump a refresh key
-                        // so the open editor reloads workspace/transcript from disk.
-                        workspaceLoadedFor = null
-                        selectedAudio = restored
-                        remoteRefreshVersion += 1
-                        syncTestStatus = "Đã nhận phiên bản mới từ thiết bị còn lại."
-                    }
-                }.onFailure { error ->
-                    recordSyncFailure("Kiểm tra phiên bản mới từ thiết bị còn lại", error)
-                    syncTestStatus = "Kiểm tra đồng bộ: ${error.localizedMessage ?: "Chưa kết nối được."}"
-                }
-            }
-        }
-    }
+    // Vault traffic is intentionally centralized in the full-catalog sync loop above.
+    // Per-edit uploads and 15-second remote polling created competing jobs that queued
+    // behind the same Vault mutex and produced misleading completion messages.
 
     LaunchedEffect(selectedAudio?.uri, transcriptSegments) {
         val audio = selectedAudio
