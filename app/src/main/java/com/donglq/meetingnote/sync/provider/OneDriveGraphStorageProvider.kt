@@ -144,9 +144,9 @@ class OneDriveGraphStorageProvider(
     ): GraphHttpResponse {
         requireGraphUrl(url)
         val operation = when {
-            method == "GET" && url.contains("/drive/root:/") -> "kiểm tra thư mục Vault"
-            method == "GET" && url.contains("/children?") -> "đọc trang danh mục object"
             method == "GET" && url.endsWith(":/content") -> "tải object mã hóa"
+            method == "GET" && url.contains("/children?") -> "đọc trang danh mục object"
+            method == "GET" && url.contains("/drive/root:/") -> "kiểm tra thư mục Vault"
             method == "PUT" -> "tải dấu xóa lên OneDrive"
             method == "POST" -> "tạo thư mục Vault"
             else -> "yêu cầu OneDrive"
