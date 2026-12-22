@@ -452,6 +452,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun checkAndRestoreRemoteUpdate(uri: Uri, onComplete: (Result<AudioSelection?>) -> Unit) {
+        // Do not enqueue a periodic revision check behind the full-catalog worker.
+        if (autoSyncInFlight.get()) {
+            onComplete(Result.success(null))
+            return
+        }
         oneDriveAuthManager.acquireTokenSilently { tokenResult ->
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
@@ -944,9 +949,30 @@ private fun MeetingNoteHome(
         }
     }
 
-    // Vault traffic is intentionally centralized in the full-catalog sync loop above.
-    // Per-edit uploads and 15-second remote polling created competing jobs that queued
-    // behind the same Vault mutex and produced misleading completion messages.
+    // The catalog worker owns uploads. A lightweight remote-head check remains for
+    // the open meeting, but it skips while the catalog worker is active so it never
+    // builds a second waiting queue behind the same Vault mutex.
+    LaunchedEffect(syncAutoEnabled, selectedAudio?.uri) {
+        val audio = selectedAudio ?: return@LaunchedEffect
+        if (!syncAutoEnabled) return@LaunchedEffect
+        while (syncAutoEnabled && selectedAudio?.uri == audio.uri) {
+            delay(15_000)
+            onAutoSyncCheck(audio.uri) { result ->
+                result.onSuccess { restored ->
+                    if (restored != null && syncAutoEnabled && selectedAudio?.uri == audio.uri) {
+                        suppressAutoUploadForUri = restored.uri.toString()
+                        workspaceLoadedFor = null
+                        selectedAudio = restored
+                        remoteRefreshVersion += 1
+                        syncTestStatus = "Đã nhận phiên bản mới từ thiết bị còn lại."
+                    }
+                }.onFailure { error ->
+                    recordSyncFailure("Kiểm tra phiên bản mới từ thiết bị còn lại", error)
+                    syncTestStatus = "Kiểm tra đồng bộ: ${error.localizedMessage ?: "Chưa kết nối được."}"
+                }
+            }
+        }
+    }
 
     LaunchedEffect(selectedAudio?.uri, transcriptSegments) {
         val audio = selectedAudio
