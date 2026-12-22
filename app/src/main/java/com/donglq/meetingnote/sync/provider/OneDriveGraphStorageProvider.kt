@@ -10,6 +10,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.delay
 
 /**
@@ -29,6 +30,9 @@ class OneDriveGraphStorageProvider(
     override val providerId: String = "onedrive-business"
 
     @Volatile private var cachedFolderId: String? = null
+    private val requestCount = AtomicLong(0)
+    private val downloadedBytes = AtomicLong(0)
+    private val uploadedBytes = AtomicLong(0)
 
     override suspend fun listObjects(continuationToken: String?): ObjectPage = withContext(Dispatchers.IO) {
         val folderId = ensureFolder()
@@ -98,6 +102,10 @@ class OneDriveGraphStorageProvider(
 
     override suspend fun close() {
         cachedFolderId = null
+        onDiagnostic(
+            "Graph: Tổng lượt ${requestCount.get()}, tải xuống ${formatBytes(downloadedBytes.get())}, " +
+                "tải lên ${formatBytes(uploadedBytes.get())}."
+        )
     }
 
     private suspend fun ensureFolder(): String {
@@ -148,12 +156,26 @@ class OneDriveGraphStorageProvider(
         return try {
             val token = accessToken()
             val response = http.execute(method, url, token, body, contentType)
-            onDiagnostic("Graph: $operation hoàn tất (HTTP ${response.status}, ${(System.currentTimeMillis() - startedAt) / 1000}s).")
+            requestCount.incrementAndGet()
+            downloadedBytes.addAndGet(response.body.size.toLong())
+            if (body != null) uploadedBytes.addAndGet(body.size.toLong())
+            val transfer = if (method.equals("GET", true)) {
+                ", nhận ${formatBytes(response.body.size.toLong())}"
+            } else if (body != null) {
+                ", gửi ${formatBytes(body.size.toLong())}, nhận ${formatBytes(response.body.size.toLong())}"
+            } else ""
+            onDiagnostic("Graph: $operation hoàn tất (HTTP ${response.status}, ${(System.currentTimeMillis() - startedAt) / 1000}s$transfer).")
             response
         } catch (failure: Exception) {
             onDiagnostic("Graph: $operation lỗi sau ${(System.currentTimeMillis() - startedAt) / 1000}s: ${failure.javaClass.simpleName}.")
             throw failure
         }
+    }
+
+    private fun formatBytes(bytes: Long): String = when {
+        bytes < 1024 -> "$bytes B"
+        bytes < 1024 * 1024 -> "${"%.1f".format(java.util.Locale.US, bytes / 1024.0)} KB"
+        else -> "${"%.2f".format(java.util.Locale.US, bytes / (1024.0 * 1024.0))} MB"
     }
 
     private fun requireSuccess(response: GraphHttpResponse, message: String) {
