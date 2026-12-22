@@ -145,7 +145,7 @@ class OneDriveGraphStorageProvider(
         }
         onDiagnostic("Graph: Bắt đầu $operation…")
         val startedAt = System.currentTimeMillis()
-        try {
+        return try {
             val token = accessToken()
             val response = http.execute(method, url, token, body, contentType)
             onDiagnostic("Graph: $operation hoàn tất (HTTP ${response.status}, ${(System.currentTimeMillis() - startedAt) / 1000}s).")
