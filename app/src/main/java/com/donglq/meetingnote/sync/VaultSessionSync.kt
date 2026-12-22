@@ -376,18 +376,26 @@ internal class VaultSessionSync(
                 if (canonical != null) {
                     alreadyPresent++
                     val localMeta = readSyncMetadata(canonical.audioUri)
+                    var canonicalTranscript = readTranscriptDraft(canonical.audioUri)
+                    var safeToConsolidate = true
                     if (localMeta != null && selected.revision > localMeta.revision) {
                         runCatching { restoreSelected(selected, canonical.audioUri, key, provider) }
                             .onSuccess { restored ->
                                 refreshed++
-                                consolidated += consolidateExactAudioDuplicates(
-                                    canonical.audioUri, restored
-                                )
+                                canonicalTranscript = restored.transcript
                             }
                             .onFailure { error ->
+                                safeToConsolidate = false
                                 failed++
                                 onDiagnostic("Không cập nhật được phiên đã liên kết: ${error.localizedMessage ?: "lỗi không xác định"}.")
                             }
+                    }
+                    // Run local duplicate detection on every pass, not only after a newer
+                    // remote revision. Equal revisions must not suppress local cleanup.
+                    if (safeToConsolidate) {
+                        consolidated += consolidateExactAudioDuplicates(
+                            canonical.audioUri, canonicalTranscript
+                        )
                     }
                     continue
                 }
@@ -396,7 +404,7 @@ internal class VaultSessionSync(
                     .onSuccess { restored ->
                         imported++
                         consolidated += consolidateExactAudioDuplicates(
-                            restored.audioUri.toString(), restored
+                            restored.audioUri.toString(), restored.transcript
                         )
                     }
                     .onFailure { failed++ }
@@ -404,7 +412,7 @@ internal class VaultSessionSync(
             if (refreshed > 0 || consolidated > 0) {
                 onDiagnostic("Đã cập nhật $refreshed phiên từ bản OneDrive mới hơn; hợp nhất an toàn $consolidated bản ghi trùng audio.")
             }
-            onDiagnostic("Đã quét xong danh mục: $remoteSessions phiên; nhận mới $imported; cập nhật $refreshed; hợp nhất $consolidated; lỗi $failed.")
+            onDiagnostic("Đã quét xong danh mục: $remoteSessions phiên; nhận mới $imported; cập nhật $refreshed; hợp nhất $consolidated; bản ghi liên kết trùng trước xử lý $localDuplicateLinks; lỗi $failed.")
             VaultImportSummary(imported, alreadyPresent, conflicts, failed, remoteSessions, localLinked, remoteOnly,
                 localSessions.size, localUnlinked, localMissingRemote, localLinkedRecords, localDuplicateLinks)
         } finally {
@@ -1005,7 +1013,7 @@ internal class VaultSessionSync(
      */
     private fun consolidateExactAudioDuplicates(
         canonicalAudioUri: String,
-        restored: RestoredSession
+        canonicalTranscript: List<TranscriptSegment>
     ): Int {
         val canonicalUri = Uri.parse(canonicalAudioUri)
         val canonicalDigest = audioDigest(canonicalUri) ?: return 0
@@ -1039,7 +1047,7 @@ internal class VaultSessionSync(
             val secondary = loadMeetingWorkspace(app, candidate.audioUri)
             canonicalWorkspace = mergeWorkspaces(canonicalWorkspace, secondary)
             saveMeetingWorkspace(app, canonicalAudioUri, canonicalWorkspace, canonicalCreatedAt)
-            val mergedTranscript = (restored.transcript + readTranscriptDraft(candidate.audioUri))
+            val mergedTranscript = (canonicalTranscript + readTranscriptDraft(candidate.audioUri))
                 .distinct().sortedBy { it.startMs }
             if (mergedTranscript.isNotEmpty()) {
                 saveTranscriptDraft(canonicalAudioUri, canonicalName, mergedTranscript, canonicalCreatedAt)
