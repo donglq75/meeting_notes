@@ -286,7 +286,9 @@ class MainActivity : ComponentActivity() {
                     runOnUiThread { onProgress("Đã lấy token. Đang đọc danh mục và tìm phiên mới trên OneDrive…") }
                     CoroutineScope(Dispatchers.IO).launch {
                         val result = runCatching {
-                            val sync = VaultSessionSync(applicationContext) { token }
+                            val sync = VaultSessionSync(applicationContext, { token }) { message ->
+                                runOnUiThread { onProgress("Vault: $message") }
+                            }
                             val imported = sync.importMissingRemoteSessions()
                             runOnUiThread { onProgress("Đã đọc danh mục OneDrive: ${imported.remoteSessions} phiên. Đang đối chiếu dữ liệu cục bộ…") }
                             val sessions = listSavedMeetingSessions(applicationContext)
