@@ -215,7 +215,8 @@ class MainActivity : ComponentActivity() {
                         onUploadSyncTest = ::uploadSyncTestRecording,
                         onRestoreSyncTest = ::restoreSyncTestRecording,
                         onImportRemoteSessions = ::importRemoteSessions,
-                        onInspectVaultLinks = ::inspectVaultLinks,\n                        onInspectVaultInventory = ::inspectVaultInventory,
+                        onInspectVaultLinks = ::inspectVaultLinks,
+                        onInspectVaultInventory = ::inspectVaultInventory,
                         onInspectVaultConflicts = ::inspectVaultConflicts,
                         onNetworkDiagnostic = ::runNetworkDiagnostic,
                         onAutoSyncCheck = ::checkAndRestoreRemoteUpdate,
@@ -558,7 +559,8 @@ private fun MeetingNoteHome(
     onUploadSyncTest: (Uri, (Result<String>) -> Unit) -> Unit,
     onRestoreSyncTest: (Uri?, (Result<AudioSelection>) -> Unit) -> Unit,
     onImportRemoteSessions: ((Result<com.donglq.meetingnote.sync.VaultImportSummary>) -> Unit) -> Unit,
-    onInspectVaultLinks: ((Result<List<com.donglq.meetingnote.sync.VaultLinkGroup>>) -> Unit) -> Unit,\n    onInspectVaultInventory: ((Result<com.donglq.meetingnote.sync.VaultInventoryReport>) -> Unit) -> Unit,
+    onInspectVaultLinks: ((Result<List<com.donglq.meetingnote.sync.VaultLinkGroup>>) -> Unit) -> Unit,
+    onInspectVaultInventory: ((Result<com.donglq.meetingnote.sync.VaultInventoryReport>) -> Unit) -> Unit,
     onInspectVaultConflicts: ((Result<List<com.donglq.meetingnote.sync.VaultConflictReport>>) -> Unit) -> Unit,
     onNetworkDiagnostic: ((Result<String>) -> Unit) -> Unit,
     onAutoSyncCheck: (Uri, (Result<AudioSelection?>) -> Unit) -> Unit,
@@ -684,7 +686,9 @@ private fun MeetingNoteHome(
         }
     }
     var vaultInventorySummary by remember { mutableStateOf<com.donglq.meetingnote.sync.VaultImportSummary?>(null) }
-    var vaultInventoryDiagnostics by remember { mutableStateOf<com.donglq.meetingnote.sync.VaultInventoryReport?>(null) }\n    var vaultInventoryDiagnosticStatus by remember { mutableStateOf<String?>(null) }\n    var vaultLinkDiagnostics by remember { mutableStateOf<List<com.donglq.meetingnote.sync.VaultLinkGroup>?>(null) }
+    var vaultInventoryDiagnostics by remember { mutableStateOf<com.donglq.meetingnote.sync.VaultInventoryReport?>(null) }
+    var vaultInventoryDiagnosticStatus by remember { mutableStateOf<String?>(null) }
+    var vaultLinkDiagnostics by remember { mutableStateOf<List<com.donglq.meetingnote.sync.VaultLinkGroup>?>(null) }
     var vaultLinkDiagnosticStatus by remember { mutableStateOf<String?>(null) }
     var vaultConflictDiagnostics by remember { mutableStateOf<List<com.donglq.meetingnote.sync.VaultConflictReport>?>(null) }
     var vaultConflictDiagnosticStatus by remember { mutableStateOf<String?>(null) }
