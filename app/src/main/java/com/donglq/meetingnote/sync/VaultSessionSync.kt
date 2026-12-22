@@ -1071,7 +1071,7 @@ internal class VaultSessionSync(
     }
 
     private fun mergeWorkspaces(primary: MeetingWorkspace, secondary: MeetingWorkspace): MeetingWorkspace {
-        fun mergeText(a: String, b: String, separator: String = "\\n"): String =
+        fun mergeText(a: String, b: String, separator: String = "\n"): String =
             listOf(a.trim(), b.trim()).filter { it.isNotEmpty() }.distinct().joinToString(separator)
         fun <T> union(a: List<T>, b: List<T>): List<T> = (a + b).distinct()
         val annotations = linkedMapOf<String, SegmentAnnotation>()
