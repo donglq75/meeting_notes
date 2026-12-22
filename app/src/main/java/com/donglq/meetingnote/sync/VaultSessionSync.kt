@@ -1021,14 +1021,27 @@ internal class VaultSessionSync(
                 ?: candidate.createdAt
             if (canonicalCreatedAt <= 0L || candidateCreatedAt <= 0L ||
                 kotlin.math.abs(canonicalCreatedAt - candidateCreatedAt) > 5_000L) continue
+            fun normalizedName(value: String) = value
+                .replace(Regex("^Restored_[0-9a-fA-F]{8}_"), "")
+                .trim().lowercase()
+            val canonicalName = Uri.parse(canonicalAudioUri).lastPathSegment.orEmpty()
+            if (normalizedName(canonicalName) != normalizedName(candidate.audioName)) continue
             val otherDigest = audioDigest(Uri.parse(candidate.audioUri)) ?: continue
             if (!MessageDigest.isEqual(canonicalDigest, otherDigest)) continue
 
             // Keep the tablet/Vault workspace as primary, but preserve any distinct
-            // local notes, annotations, highlights and review notes before cleanup.
+            // local notes, annotations, highlights, review notes and transcript segments.
             val secondary = loadMeetingWorkspace(app, candidate.audioUri)
             canonicalWorkspace = mergeWorkspaces(canonicalWorkspace, secondary)
             saveMeetingWorkspace(app, canonicalAudioUri, canonicalWorkspace, canonicalCreatedAt)
+            val mergedTranscript = (restored.transcript + readTranscriptDraft(candidate.audioUri))
+                .distinct().sortedBy { it.startMs }
+            if (mergedTranscript.isNotEmpty()) {
+                saveTranscriptDraft(canonicalAudioUri, canonicalName, mergedTranscript, canonicalCreatedAt)
+            } else if (candidate.hasTranscript) {
+                // Do not discard a transcript that could not be read/merged.
+                continue
+            }
             deleteSavedMeetingSession(app, candidate.audioUri)
             removed++
             onDiagnostic("Đã hợp nhất bản ghi trùng audio vào phiên Vault …${readSyncMetadata(canonicalAudioUri)?.sessionId?.takeLast(8) ?: "?"}.")
@@ -1081,6 +1094,23 @@ internal class VaultSessionSync(
             hiddenTranscriptRanges = union(primary.hiddenTranscriptRanges, secondary.hiddenTranscriptRanges)
         )
     }
+
+    private fun readTranscriptDraft(audioUri: String): List<TranscriptSegment> = runCatching {
+        val key = MessageDigest.getInstance("SHA-256").digest(audioUri.toByteArray(Charsets.UTF_8))
+            .take(12).joinToString("") { "%02x".format(it) }
+        val file = File(File(app.filesDir, "transcripts"), "draft_$key.json")
+        if (!file.isFile) return emptyList()
+        val root = JSONObject(file.readText(Charsets.UTF_8))
+        if (root.optString("audioUri") != audioUri) return emptyList()
+        val array = root.optJSONArray("segments") ?: JSONArray()
+        buildList {
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                add(TranscriptSegment(item.optLong("startMs"), item.optLong("endMs"),
+                    item.optString("text"), item.optString("speakerId").takeIf { it.isNotBlank() && it != "null" }))
+            }
+        }
+    }.getOrDefault(emptyList())
 
     private fun saveTranscriptDraft(audioUri: String, audioName: String, segments: List<TranscriptSegment>, createdAt: Long) {
         val key = MessageDigest.getInstance("SHA-256").digest(audioUri.toByteArray(Charsets.UTF_8))
