@@ -217,6 +217,7 @@ class MainActivity : ComponentActivity() {
                         onImportRemoteSessions = ::importRemoteSessions,
                         onInspectVaultLinks = ::inspectVaultLinks,
                         onInspectVaultInventory = ::inspectVaultInventory,
+                        onResetAllData = ::resetAllMeetingData,
                         onInspectVaultConflicts = ::inspectVaultConflicts,
                         onNetworkDiagnostic = ::runNetworkDiagnostic,
                         onAutoSyncCheck = ::checkAndRestoreRemoteUpdate,
@@ -348,6 +349,27 @@ class MainActivity : ComponentActivity() {
                 autoSyncInFlight.set(false)
                 runOnUiThread { onComplete(Result.failure(error)) }
             }
+        }
+    }
+
+
+    private fun resetAllMeetingData(onComplete: (Result<String>) -> Unit) {
+        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
+            tokenResult.onSuccess { token ->
+                CoroutineScope(Dispatchers.IO).launch {
+                    val result = runCatching {
+                        val report = VaultSessionSync(applicationContext, { token }) { message ->
+                            runOnUiThread { oneDriveStatus.value = message }
+                        }.resetAllMeetingData()
+                        "Đã reset xong: xóa ${report.remoteObjectsDeleted} object OneDrive, ${report.localFilesDeleted} nhóm tệp cục bộ. " +
+                            if (report.exportedNotesDirectoryDeleted) "Đã xóa cả bản xuất Music/mnote." else "Không tìm thấy hoặc không có quyền thư mục Music/mnote; bản xuất ngoài app (nếu có) vẫn còn."
+                    }
+                    runOnUiThread {
+                        onComplete(result)
+                        if (result.isSuccess) recreate()
+                    }
+                }
+            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
         }
     }
 
@@ -561,6 +583,7 @@ private fun MeetingNoteHome(
     onImportRemoteSessions: ((Result<com.donglq.meetingnote.sync.VaultImportSummary>) -> Unit) -> Unit,
     onInspectVaultLinks: ((Result<List<com.donglq.meetingnote.sync.VaultLinkGroup>>) -> Unit) -> Unit,
     onInspectVaultInventory: ((Result<com.donglq.meetingnote.sync.VaultInventoryReport>) -> Unit) -> Unit,
+    onResetAllData: ((Result<String>) -> Unit) -> Unit,
     onInspectVaultConflicts: ((Result<List<com.donglq.meetingnote.sync.VaultConflictReport>>) -> Unit) -> Unit,
     onNetworkDiagnostic: ((Result<String>) -> Unit) -> Unit,
     onAutoSyncCheck: (Uri, (Result<AudioSelection?>) -> Unit) -> Unit,
@@ -688,6 +711,8 @@ private fun MeetingNoteHome(
     var vaultInventorySummary by remember { mutableStateOf<com.donglq.meetingnote.sync.VaultImportSummary?>(null) }
     var vaultInventoryDiagnostics by remember { mutableStateOf<com.donglq.meetingnote.sync.VaultInventoryReport?>(null) }
     var vaultInventoryDiagnosticStatus by remember { mutableStateOf<String?>(null) }
+    var showVaultResetDialog by remember { mutableStateOf(false) }
+    var vaultResetStatus by remember { mutableStateOf<String?>(null) }
     var vaultLinkDiagnostics by remember { mutableStateOf<List<com.donglq.meetingnote.sync.VaultLinkGroup>?>(null) }
     var vaultLinkDiagnosticStatus by remember { mutableStateOf<String?>(null) }
     var vaultConflictDiagnostics by remember { mutableStateOf<List<com.donglq.meetingnote.sync.VaultConflictReport>?>(null) }
@@ -2059,6 +2084,36 @@ private fun MeetingNoteHome(
                                     color = MaterialTheme.colorScheme.primary)
                             }
                         }
+                    }
+                    OutlinedButton(
+                        onClick = { showVaultResetDialog = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    ) { Text("XÓA TOÀN BỘ NOTE + VAULT") }
+                    vaultResetStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    if (showVaultResetDialog) {
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { showVaultResetDialog = false },
+                            title = { Text("Xóa toàn bộ note và Vault?") },
+                            text = {
+                                Text("Thao tác không thể hoàn tác. Ứng dụng sẽ xóa toàn bộ object trong MeetingNoteVault trên OneDrive, bản ghi âm và ghi chú cục bộ, transcript, dữ liệu đồng bộ và thư mục Music/mnote đã xuất (nếu có quyền truy cập). Vault sẽ được để trống để bạn bắt đầu tạo note mới. Hãy thực hiện trên cả điện thoại và tablet; Auto Sync sẽ được tắt.")
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    showVaultResetDialog = false
+                                    vaultResetStatus = "Đang xóa Vault và toàn bộ dữ liệu cuộc họp…"
+                                    onResetAllData { result ->
+                                        vaultResetStatus = result.fold(
+                                            onSuccess = { it },
+                                            onFailure = { "Reset chưa hoàn tất: ${it.localizedMessage ?: "Lỗi OneDrive."}" }
+                                        )
+                                    }
+                                }) { Text("XÓA TOÀN BỘ", color = MaterialTheme.colorScheme.error) }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showVaultResetDialog = false }) { Text("Hủy") }
+                            }
+                        )
                     }
                     OutlinedButton(
                         onClick = {
