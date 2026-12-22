@@ -584,7 +584,7 @@ internal class VaultSessionSync(
                 // legacy objects during routine sync; downloading every untyped object
                 // caused multi-gigabyte scans. Large legacy manifests are left untouched
                 // for an explicit migration/restore path, never background auto-sync.
-                if (!remote.objectId.startsWith("m_") && remote.size > LEGACY_MANIFEST_PROBE_LIMIT_BYTES) {
+                if (!remote.objectId.startsWith("m_") && remote.sizeBytes > LEGACY_MANIFEST_PROBE_LIMIT_BYTES) {
                     skippedLargeLegacyObjects++
                     continue
                 }
