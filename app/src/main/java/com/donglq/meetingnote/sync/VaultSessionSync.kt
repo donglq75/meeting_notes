@@ -10,6 +10,8 @@ import com.donglq.meetingnote.TimedMeetingNote
 import com.donglq.meetingnote.TranscriptHighlight
 import com.donglq.meetingnote.TranscriptHiddenRange
 import com.donglq.meetingnote.saveMeetingWorkspace
+import com.donglq.meetingnote.deleteSavedMeetingSession
+import com.donglq.meetingnote.loadMeetingWorkspace
 import com.donglq.meetingnote.core.asr.TranscriptSegment
 import com.donglq.meetingnote.security.LocalVaultStore
 import com.donglq.meetingnote.security.VaultCrypto
@@ -358,26 +360,51 @@ internal class VaultSessionSync(
                 val selected = resolveEquivalentHead(heads, key, provider)
                 remoteHeads[sessionId] = selected
             }
-            // Session IDs, not fingerprints, define distinct meetings. Never collapse
-            // two independently-created meetings merely because their payloads match.
-            val sessionEntries = remoteHeads.entries.map { entry -> entry.key to listOf(entry) }
+            // Refresh a linked local record when OneDrive has a newer revision.
+            // Previously, "already linked" skipped restore entirely, leaving a device's
+            // older workspace in place even after another device added notes/highlights.
+            val sessionEntries = remoteHeads.entries.map { entry -> entry.key to entry.value }
             var remoteOnly = 0
+            var refreshed = 0
+            var consolidated = 0
             var restoreChecked = 0
-            for ((sessionId, entries) in sessionEntries) {
+            for ((sessionId, selected) in sessionEntries) {
                 restoreChecked++
                 onDiagnostic("Đang đối chiếu phiên cục bộ/OneDrive $restoreChecked/${sessionEntries.size}…")
-                val alreadyLinked = entries.firstOrNull { it.key in localIds }
-                if (alreadyLinked != null) {
-                    alreadyPresent += entries.size
+                val linkedLocals = localSessions.filter { localMetadata[it.audioUri] == sessionId }
+                val canonical = linkedLocals.maxByOrNull { it.updatedAt }
+                if (canonical != null) {
+                    alreadyPresent++
+                    val localMeta = readSyncMetadata(canonical.audioUri)
+                    if (localMeta != null && selected.revision > localMeta.revision) {
+                        runCatching { restoreSelected(selected, canonical.audioUri, key, provider) }
+                            .onSuccess { restored ->
+                                refreshed++
+                                consolidated += consolidateExactAudioDuplicates(
+                                    canonical.audioUri, restored, localSessions
+                                )
+                            }
+                            .onFailure { error ->
+                                failed++
+                                onDiagnostic("Không cập nhật được phiên đã liên kết: ${error.localizedMessage ?: "lỗi không xác định"}.")
+                            }
+                    }
                     continue
                 }
-                val selectedEntry = entries.single()
                 remoteOnly++
-                runCatching { restoreSelected(selectedEntry.value, null, key, provider) }
-                    .onSuccess { imported++ }
+                runCatching { restoreSelected(selected, null, key, provider) }
+                    .onSuccess { restored ->
+                        imported++
+                        consolidated += consolidateExactAudioDuplicates(
+                            restored.audioUri.toString(), restored, localSessions
+                        )
+                    }
                     .onFailure { failed++ }
             }
-            onDiagnostic("Đã quét xong danh mục: $remoteSessions phiên; nhận mới $imported; lỗi $failed.")
+            if (refreshed > 0 || consolidated > 0) {
+                onDiagnostic("Đã cập nhật $refreshed phiên từ bản OneDrive mới hơn; hợp nhất an toàn $consolidated bản ghi trùng audio.")
+            }
+            onDiagnostic("Đã quét xong danh mục: $remoteSessions phiên; nhận mới $imported; cập nhật $refreshed; hợp nhất $consolidated; lỗi $failed.")
             VaultImportSummary(imported, alreadyPresent, conflicts, failed, remoteSessions, localLinked, remoteOnly,
                 localSessions.size, localUnlinked, localMissingRemote, localLinkedRecords, localDuplicateLinks)
         } finally {
@@ -969,6 +996,92 @@ internal class VaultSessionSync(
         val revision: Long,
         val updatedAt: Long
     )
+
+    /**
+     * When two local records contain byte-identical audio from the same meeting,
+     * keep the record linked to the selected Vault session and merge the other
+     * workspace into it before removing the duplicate local record. No tombstone
+     * is written: this is a local deduplication, not a user-requested cloud delete.
+     */
+    private fun consolidateExactAudioDuplicates(
+        canonicalAudioUri: String,
+        restored: RestoredSession,
+        originalSnapshot: List<com.donglq.meetingnote.SavedMeetingSession>
+    ): Int {
+        val canonicalUri = Uri.parse(canonicalAudioUri)
+        val canonicalDigest = audioDigest(canonicalUri) ?: return 0
+        val canonicalCreatedAt = restored.workspace.let {
+            readSyncMetadata(canonicalAudioUri)?.createdAt ?: 0L
+        }
+        var canonicalWorkspace = loadMeetingWorkspace(app, canonicalAudioUri)
+        var removed = 0
+        val current = com.donglq.meetingnote.listSavedMeetingSessions(app)
+        for (candidate in current) {
+            if (candidate.audioUri == canonicalAudioUri) continue
+            val candidateCreatedAt = readSyncMetadata(candidate.audioUri)?.createdAt
+                ?: candidate.createdAt
+            if (canonicalCreatedAt > 0L && candidateCreatedAt > 0L &&
+                kotlin.math.abs(canonicalCreatedAt - candidateCreatedAt) > 5_000L) continue
+            val otherDigest = audioDigest(Uri.parse(candidate.audioUri)) ?: continue
+            if (!MessageDigest.isEqual(canonicalDigest, otherDigest)) continue
+
+            // Keep the tablet/Vault workspace as primary, but preserve any distinct
+            // local notes, annotations, highlights and review notes before cleanup.
+            val secondary = loadMeetingWorkspace(app, candidate.audioUri)
+            canonicalWorkspace = mergeWorkspaces(canonicalWorkspace, secondary)
+            saveMeetingWorkspace(app, canonicalAudioUri, canonicalWorkspace, canonicalCreatedAt)
+            deleteSavedMeetingSession(app, candidate.audioUri)
+            removed++
+            onDiagnostic("Đã hợp nhất bản ghi trùng audio vào phiên Vault …${readSyncMetadata(canonicalAudioUri)?.sessionId?.takeLast(8) ?: "?"}.")
+        }
+        return removed
+    }
+
+    private fun audioDigest(uri: Uri): ByteArray? = runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        app.contentResolver.openInputStream(uri)?.use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (count > 0) digest.update(buffer, 0, count)
+            }
+        } ?: return null
+        digest.digest()
+    }.getOrNull()
+
+    private fun mergeWorkspaces(primary: MeetingWorkspace, secondary: MeetingWorkspace): MeetingWorkspace {
+        fun mergeText(a: String, b: String, separator: String = "\\n"): String =
+            listOf(a.trim(), b.trim()).filter { it.isNotEmpty() }.distinct().joinToString(separator)
+        fun <T> union(a: List<T>, b: List<T>): List<T> = (a + b).distinct()
+        val annotations = linkedMapOf<String, SegmentAnnotation>()
+        (secondary.segmentAnnotations.keys + primary.segmentAnnotations.keys).forEach { key ->
+            val preferred = primary.segmentAnnotations[key]
+            val extra = secondary.segmentAnnotations[key]
+            annotations[key] = when {
+                preferred == null -> extra!!
+                extra == null -> preferred
+                else -> SegmentAnnotation(
+                    note = mergeText(preferred.note, extra.note),
+                    category = preferred.category.ifBlank { extra.category },
+                    highlighted = preferred.highlighted || extra.highlighted,
+                    hashtags = (preferred.hashtags.split(Regex("[,\\s]+")) + extra.hashtags.split(Regex("[,\\s]+")))
+                        .filter { it.isNotBlank() }.distinct().joinToString(" ")
+                )
+            }
+        }
+        return MeetingWorkspace(
+            title = primary.title.ifBlank { secondary.title },
+            notes = mergeText(primary.notes, secondary.notes),
+            keywords = (primary.keywords.split(Regex("[,\\s]+")) + secondary.keywords.split(Regex("[,\\s]+")))
+                .filter { it.isNotBlank() }.distinct().joinToString(", "),
+            timedNotes = union(primary.timedNotes, secondary.timedNotes),
+            segmentAnnotations = annotations,
+            personalReviewNotes = union(primary.personalReviewNotes, secondary.personalReviewNotes),
+            transcriptHighlights = union(primary.transcriptHighlights, secondary.transcriptHighlights),
+            hiddenTranscriptRanges = union(primary.hiddenTranscriptRanges, secondary.hiddenTranscriptRanges)
+        )
+    }
 
     private fun saveTranscriptDraft(audioUri: String, audioName: String, segments: List<TranscriptSegment>, createdAt: Long) {
         val key = MessageDigest.getInstance("SHA-256").digest(audioUri.toByteArray(Charsets.UTF_8))
