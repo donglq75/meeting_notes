@@ -669,6 +669,52 @@ internal class VaultSessionSync(
      * Bounded, read-only inventory. Never downloads audio chunks or large legacy objects.
      * Candidate metadata probing has a strict aggregate 16 MiB budget.
      */
+    /** Full destructive reset: delete every remote Vault object, then app-owned local meeting data. */
+    suspend fun resetAllMeetingData(): VaultResetReport = VAULT_MUTEX.withLock {
+        withContext(Dispatchers.IO) {
+            val provider = OneDriveGraphStorageProvider(accessToken, onDiagnostic = onDiagnostic)
+            var remoteDeleted = 0
+            try {
+                onDiagnostic("Đang đọc toàn bộ danh mục Vault trước khi xóa…")
+                val remoteObjects = mutableListOf<com.donglq.meetingnote.sync.provider.RemoteObject>()
+                var continuation: String? = null
+                do {
+                    val page = provider.listObjects(continuation)
+                    remoteObjects += page.objects
+                    continuation = page.continuationToken
+                    onDiagnostic("Đã lập danh sách ${remoteObjects.size} object Vault…")
+                } while (continuation != null)
+
+                // Delete the complete snapshot. If any remote deletion fails, keep local notes intact.
+                remoteObjects.distinctBy { it.objectId }.forEachIndexed { index, item ->
+                    provider.deleteObject(item.objectId)
+                    remoteDeleted++
+                    if (remoteDeleted == 1 || remoteDeleted % 20 == 0 || remoteDeleted == remoteObjects.size) {
+                        onDiagnostic("Đã xóa $remoteDeleted/${remoteObjects.size} object trên OneDrive…")
+                    }
+                }
+
+                val directories = listOf("recordings", "workspaces", "transcripts", "session_sync", "deleted_sessions")
+                var localFilesDeleted = 0
+                directories.forEach { name ->
+                    val directory = File(app.filesDir, name)
+                    directory.listFiles()?.forEach { child ->
+                        if (child.isDirectory) child.deleteRecursively() else child.delete()
+                        localFilesDeleted++
+                    }
+                }
+                val exportedNotesDeleted = runCatching { com.donglq.meetingnote.deleteAllPublicSessionFiles(app) }
+                    .getOrElse { throw IllegalStateException("Vault OneDrive đã xóa, nhưng không dọn được bản xuất Music/mnote: ${it.localizedMessage}", it) }
+                app.getSharedPreferences("meetingnote_sync", Context.MODE_PRIVATE).edit()
+                    .putBoolean("auto_sync_enabled", false).apply()
+                onDiagnostic("Đã xóa Vault từ xa và dữ liệu cuộc họp cục bộ.")
+                VaultResetReport(remoteDeleted, localFilesDeleted, exportedNotesDeleted)
+            } finally {
+                provider.close()
+            }
+        }
+    }
+
     suspend fun inspectVaultInventory(): VaultInventoryReport = withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
@@ -1060,7 +1106,14 @@ internal class VaultSessionSync(
     }
 }
 
-internal data class VaultInventoryReport(
+internal 
+data class VaultResetReport(
+    val remoteObjectsDeleted: Int,
+    val localFilesDeleted: Int,
+    val exportedNotesDirectoryDeleted: Boolean
+)
+
+data class VaultInventoryReport(
     val totalObjects: Int,
     val totalBytes: Long,
     val manifestObjects: Int,
