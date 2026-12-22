@@ -234,7 +234,7 @@ class MainActivity : ComponentActivity() {
                         val audio = describeAudio(uri)
                         val workspace = loadMeetingWorkspace(applicationContext, uri.toString())
                         val transcript = loadTranscriptDraft(applicationContext, audio).orEmpty()
-                        VaultSessionSync(applicationContext) { token }.upload(
+                        VaultSessionSync(applicationContext, { token }).upload(
                             uri, audio.name, workspace, transcript
                         )
                     }
@@ -355,7 +355,7 @@ class MainActivity : ComponentActivity() {
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
-                        VaultSessionSync(applicationContext) { token }.inspectVaultLinks()
+                        VaultSessionSync(applicationContext, { token }).inspectVaultLinks()
                     }
                     runOnUiThread { onComplete(result) }
                 }
@@ -368,7 +368,7 @@ class MainActivity : ComponentActivity() {
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
-                        VaultSessionSync(applicationContext) { token }.inspectVaultConflicts()
+                        VaultSessionSync(applicationContext, { token }).inspectVaultConflicts()
                     }
                     runOnUiThread { onComplete(result) }
                 }
@@ -417,7 +417,7 @@ class MainActivity : ComponentActivity() {
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
-                        val sync = VaultSessionSync(applicationContext) { token }
+                        val sync = VaultSessionSync(applicationContext, { token })
                         if (!sync.hasRemoteUpdate(uri.toString())) null
                         else {
                             val restored = sync.restore(uri.toString())
@@ -435,7 +435,7 @@ class MainActivity : ComponentActivity() {
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
-                        val restored = VaultSessionSync(applicationContext) { token }.restore(preferredAudioUri?.toString())
+                        val restored = VaultSessionSync(applicationContext, { token }).restore(preferredAudioUri?.toString())
                         AudioSelection(Uri.fromFile(restored.audioFile), restored.audioFile.name, restored.audioFile.length())
                     }
                     runOnUiThread { onComplete(result) }
@@ -449,7 +449,7 @@ class MainActivity : ComponentActivity() {
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
-                        VaultSessionSync(applicationContext) { token }.importMissingRemoteSessions()
+                        VaultSessionSync(applicationContext, { token }).importMissingRemoteSessions()
                     }
                     runOnUiThread { onComplete(result) }
                 }
