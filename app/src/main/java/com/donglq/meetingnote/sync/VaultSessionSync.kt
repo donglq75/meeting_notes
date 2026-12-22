@@ -1009,15 +1009,20 @@ internal class VaultSessionSync(
     ): Int {
         val canonicalUri = Uri.parse(canonicalAudioUri)
         val canonicalDigest = audioDigest(canonicalUri) ?: return 0
-        val canonicalCreatedAt = restored.workspace.let {
-            readSyncMetadata(canonicalAudioUri)?.createdAt ?: 0L
-        }
+        val canonicalMetadata = readSyncMetadata(canonicalAudioUri) ?: return 0
+        val canonicalCreatedAt = canonicalMetadata.createdAt
+        if (canonicalMetadata.sessionId.isBlank()) return 0
         var canonicalWorkspace = loadMeetingWorkspace(app, canonicalAudioUri)
         var removed = 0
         val current = com.donglq.meetingnote.listSavedMeetingSessions(app)
         for (candidate in current) {
             if (candidate.audioUri == canonicalAudioUri) continue
-            val candidateCreatedAt = readSyncMetadata(candidate.audioUri)?.createdAt
+            val candidateMetadata = readSyncMetadata(candidate.audioUri) ?: continue
+            // Do not collapse two distinct Vault sessions even if their audio happens
+            // to be identical. Only duplicate local URIs linked to the same session ID
+            // are eligible for cleanup.
+            if (candidateMetadata.sessionId != canonicalMetadata.sessionId) continue
+            val candidateCreatedAt = candidateMetadata.createdAt.takeIf { it > 0L }
                 ?: candidate.createdAt
             if (canonicalCreatedAt <= 0L || candidateCreatedAt <= 0L ||
                 kotlin.math.abs(canonicalCreatedAt - candidateCreatedAt) > 5_000L) continue
