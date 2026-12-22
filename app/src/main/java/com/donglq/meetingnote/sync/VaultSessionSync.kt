@@ -15,6 +15,7 @@ import com.donglq.meetingnote.security.LocalVaultStore
 import com.donglq.meetingnote.security.VaultCrypto
 import com.donglq.meetingnote.sync.provider.OneDriveGraphStorageProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -34,7 +35,8 @@ import java.util.Base64
  */
 internal class VaultSessionSync(
     context: Context,
-    private val accessToken: suspend () -> String
+    private val accessToken: suspend () -> String,
+    private val onDiagnostic: (String) -> Unit = {}
 ) {
     private val app = context.applicationContext
     private val vault = LocalVaultStore(app)
@@ -302,13 +304,25 @@ internal class VaultSessionSync(
      * Imports every remote-only session into the local recordings/workspace catalog.
      * It never deletes local or cloud data. Duplicate heads are reported as conflicts.
      */
-    suspend fun importMissingRemoteSessions(): VaultImportSummary = VAULT_MUTEX.withLock { withContext(Dispatchers.IO) {
+    suspend fun importMissingRemoteSessions(): VaultImportSummary {
+        val waitingSince = System.currentTimeMillis()
+        while (!VAULT_MUTEX.tryLock()) {
+            val waitedSeconds = (System.currentTimeMillis() - waitingSince) / 1000
+            onDiagnostic("Đang chờ khóa Vault: tác vụ khác chưa nhả khóa (${waitedSeconds}s).")
+            delay(5000)
+        }
+        onDiagnostic("Đã lấy khóa Vault sau ${((System.currentTimeMillis() - waitingSince) / 1000)}s. Kiểm tra kho mã hóa…")
+        return try {
+            withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
+        onDiagnostic("Đang mở khóa Vault trên thiết bị…")
         val key = vault.unlockOnThisDevice()
         val provider = OneDriveGraphStorageProvider(accessToken)
         try {
+            onDiagnostic("Đang đọc dấu xóa từ OneDrive…")
             // Apply cloud tombstones locally before taking the meeting snapshot.
             syncDeletionTombstones(provider, key)
+            onDiagnostic("Đang quét danh mục manifest trên OneDrive…")
             val remote = findRemoteManifests(provider, key)
             // Compare the actual local meeting list with Vault-linked session IDs.
             // A local-only session has no sync metadata and is never uploaded or deleted by this scan.
@@ -333,14 +347,26 @@ internal class VaultSessionSync(
             // Older AutoSync builds could publish the same local meeting under
             // multiple session IDs. Collapse byte-for-byte identical encrypted
             // payloads during import, without deleting any remote or local copy.
+            onDiagnostic("Đã tìm thấy $remoteSessions phiên. Đang kiểm tra các phiên bản…")
             val remoteHeads = linkedMapOf<String, RemoteManifest>()
+            var checkedHeads = 0
             for ((sessionId, versions) in groupedRemote) {
+                checkedHeads++
+                if (checkedHeads == 1 || checkedHeads % 10 == 0 || checkedHeads == remoteSessions) {
+                    onDiagnostic("Đang kiểm tra manifest $checkedHeads/$remoteSessions…")
+                }
                 val highest = versions.maxOfOrNull { it.revision } ?: continue
                 val heads = versions.filter { it.revision == highest }
                 val selected = resolveEquivalentHead(heads, key, provider)
                 remoteHeads[sessionId] = selected
             }
+            onDiagnostic("Đang đối chiếu dấu vân tay nội dung của ${remoteHeads.size} phiên…")
+            var fingerprintChecked = 0
             val fingerprintGroups = remoteHeads.entries.groupBy { entry ->
+                fingerprintChecked++
+                if (fingerprintChecked == 1 || fingerprintChecked % 5 == 0 || fingerprintChecked == remoteHeads.size) {
+                    onDiagnostic("Đang xác minh nội dung $fingerprintChecked/${remoteHeads.size}…")
+                }
                 inspectManifestPayload(entry.value, key, provider)
             }
             remoteFingerprintIndex = mutableMapOf<String, SyncMetadata>().apply {
@@ -358,7 +384,10 @@ internal class VaultSessionSync(
                 }
             }
             var remoteOnly = 0
+            var restoreChecked = 0
             for ((_, entries) in fingerprintGroups) {
+                restoreChecked++
+                onDiagnostic("Đang đối chiếu phiên cục bộ/OneDrive $restoreChecked/${fingerprintGroups.size}…")
                 val alreadyLinked = entries.firstOrNull { it.key in localIds }
                 if (alreadyLinked != null) {
                     alreadyPresent += entries.size
@@ -372,13 +401,18 @@ internal class VaultSessionSync(
                     .onSuccess { imported++; alreadyPresent += (entries.size - 1) }
                     .onFailure { failed++ }
             }
+            onDiagnostic("Đã quét xong danh mục: $remoteSessions phiên; nhận mới $imported; lỗi $failed.")
             VaultImportSummary(imported, alreadyPresent, conflicts, failed, remoteSessions, localLinked, remoteOnly,
                 localSessions.size, localUnlinked, localMissingRemote, localLinkedRecords, localDuplicateLinks)
         } finally {
             key.fill(0)
             provider.close()
         }
-    } }
+            }
+        } finally {
+            VAULT_MUTEX.unlock()
+        }
+    }
 
     /**
      * Read-only local-to-Vault link diagnostics. Meeting titles and filenames stay on device.
