@@ -57,7 +57,7 @@ internal class VaultSessionSync(
             ?: error("Không đọc được bản ghi.")
         require(audio.isNotEmpty()) { "Bản ghi âm đang rỗng." }
         val key = vault.unlockOnThisDevice()
-        val provider = OneDriveGraphStorageProvider(accessToken)
+        val provider = OneDriveGraphStorageProvider(accessToken, onDiagnostic = onDiagnostic)
         val chunkIds = mutableListOf<String>()
         var manifestCommitted = false
         try {
@@ -178,7 +178,7 @@ internal class VaultSessionSync(
         val localMetadata = preferredAudioUri?.let { readSyncMetadata(it)
             ?: error("Thiết bị chưa có định danh đồng bộ cho phiên họp này.") }
         val key = vault.unlockOnThisDevice()
-        val provider = OneDriveGraphStorageProvider(accessToken)
+        val provider = OneDriveGraphStorageProvider(accessToken, onDiagnostic = onDiagnostic)
         try {
             syncDeletionTombstones(provider, key)
             val deletedSessionIds = DeletedSessionStore.deletedSessionIds(app)
@@ -317,7 +317,7 @@ internal class VaultSessionSync(
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         onDiagnostic("Đang mở khóa Vault trên thiết bị…")
         val key = vault.unlockOnThisDevice()
-        val provider = OneDriveGraphStorageProvider(accessToken)
+        val provider = OneDriveGraphStorageProvider(accessToken, onDiagnostic = onDiagnostic)
         try {
             onDiagnostic("Đang đọc dấu xóa từ OneDrive…")
             // Apply cloud tombstones locally before taking the meeting snapshot.
@@ -420,7 +420,7 @@ internal class VaultSessionSync(
     suspend fun inspectVaultLinks(): List<VaultLinkGroup> = withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
-        val provider = OneDriveGraphStorageProvider(accessToken)
+        val provider = OneDriveGraphStorageProvider(accessToken, onDiagnostic = onDiagnostic)
         try {
             val remote = findRemoteManifests(provider, key).groupBy { it.sessionId }
             val localSessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
@@ -645,7 +645,7 @@ internal class VaultSessionSync(
     suspend fun inspectVaultConflicts(): List<VaultConflictReport> = withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
-        val provider = OneDriveGraphStorageProvider(accessToken)
+        val provider = OneDriveGraphStorageProvider(accessToken, onDiagnostic = onDiagnostic)
         try {
             findRemoteManifests(provider, key).groupBy { it.sessionId }.flatMap { (sessionId, versions) ->
                 val highest = versions.maxOfOrNull { it.revision } ?: return@flatMap emptyList()
@@ -763,7 +763,7 @@ internal class VaultSessionSync(
             val local = readSyncMetadata(audioUri) ?: return@withContext false
             check(vault.hasVault()) { "Thiết bị chưa thiết lập kho mã hóa." }
             val key = vault.unlockOnThisDevice()
-            val provider = OneDriveGraphStorageProvider(accessToken)
+            val provider = OneDriveGraphStorageProvider(accessToken, onDiagnostic = onDiagnostic)
             try {
                 syncDeletionTombstones(provider, key)
                 if (local.sessionId in DeletedSessionStore.deletedSessionIds(app)) return@withContext false
