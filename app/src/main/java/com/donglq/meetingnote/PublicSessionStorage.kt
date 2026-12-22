@@ -203,3 +203,22 @@ internal fun deletePublicSessionFiles(context: Context, musicTreeUri: Uri?, audi
     }
     preferences.edit().remove("session_date_$key").remove("session_folder_$key").apply()
 }
+
+
+/** Deletes only the app-owned Music/mnote export tree after an explicit full-reset confirmation. */
+internal fun deleteAllPublicSessionFiles(context: Context): Boolean {
+    val preferences = context.getSharedPreferences("meetingnote_storage", Context.MODE_PRIVATE)
+    val treeUri = preferences.getString("music_tree_uri", null)?.let(Uri::parse) ?: return false
+    val root = DocumentFile.fromTreeUri(context, treeUri) ?: return false
+    val mnote = root.findFile("mnote")?.takeIf { it.isDirectory } ?: return true
+    fun deleteRecursively(document: DocumentFile) {
+        if (document.isDirectory) document.listFiles().forEach(::deleteRecursively)
+        if (!document.delete()) error("Không xóa được thư mục xuất Music/mnote.")
+    }
+    deleteRecursively(mnote)
+    preferences.edit().apply {
+        preferences.all.keys.filter { it.startsWith("session_date_") || it.startsWith("session_folder_") }
+            .forEach(::remove)
+    }.apply()
+    return true
+}
