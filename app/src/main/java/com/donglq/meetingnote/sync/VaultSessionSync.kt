@@ -476,8 +476,13 @@ internal class VaultSessionSync(
             val page = provider.listObjects(pageToken)
             for (remote in page.objects) {
                 // Typed IDs let us skip audio chunks and session manifests here.
-                // Legacy untyped objects are still inspected for compatibility.
+                // Legacy untyped IDs can also be 2 MiB audio chunks. Deletion markers
+                // are tiny metadata objects, so never download large untyped objects
+                // during tombstone discovery.
                 if (remote.objectId.startsWith("c_") || remote.objectId.startsWith("m_")) continue
+                if (!remote.objectId.startsWith("d_") && remote.sizeBytes > LEGACY_MANIFEST_PROBE_LIMIT_BYTES) {
+                    continue
+                }
                 val encrypted = provider.downloadObject(remote.objectId)
                 val plain = try {
                     VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
