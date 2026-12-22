@@ -5,10 +5,12 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.time.Instant
+import kotlinx.coroutines.delay
 
 /**
  * Microsoft Graph transport for already-encrypted MeetingNote objects.
@@ -195,30 +197,45 @@ class UrlConnectionGraphHttpClient : GraphHttpClient {
         contentType: String
     ): GraphHttpResponse = withContext(Dispatchers.IO) {
         require(url.startsWith("https://graph.microsoft.com/")) { "Chỉ cho phép Microsoft Graph HTTPS." }
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = 20_000
-            readTimeout = 60_000
-            setRequestProperty("Authorization", "Bearer $bearerToken")
-            setRequestProperty("Accept", "application/json")
-            if (body != null) {
-                doOutput = true
-                setRequestProperty("Content-Type", contentType)
-                setFixedLengthStreamingMode(body.size)
+        // GET requests are safe to retry: mobile networks can reset TLS sockets
+        // while OneDrive streams an encrypted object. Never retry PUT/POST/DELETE
+        // here because their completion may be ambiguous after a connection loss.
+        val maxAttempts = if (method.equals("GET", ignoreCase = true)) 3 else 1
+        var lastFailure: IOException? = null
+        for (attempt in 0 until maxAttempts) {
+            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 20_000
+                readTimeout = 35_000
+                useCaches = false
+                setRequestProperty("Connection", "close")
+                setRequestProperty("Authorization", "Bearer $bearerToken")
+                setRequestProperty("Accept", "application/json")
+                if (body != null) {
+                    doOutput = true
+                    setRequestProperty("Content-Type", contentType)
+                    setFixedLengthStreamingMode(body.size)
+                }
+            }
+            try {
+                if (body != null) connection.outputStream.use { it.write(body) }
+                val status = connection.responseCode
+                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                val bytes = stream?.use { input ->
+                    val output = ByteArrayOutputStream()
+                    input.copyTo(output)
+                    output.toByteArray()
+                } ?: ByteArray(0)
+                return@withContext GraphHttpResponse(status, bytes)
+            } catch (failure: IOException) {
+                lastFailure = failure
+                if (attempt + 1 >= maxAttempts) throw failure
+                // Short bounded backoff; cancellation still propagates through delay.
+                delay(750L * (1L shl attempt))
+            } finally {
+                connection.disconnect()
             }
         }
-        try {
-            if (body != null) connection.outputStream.use { it.write(body) }
-            val status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val bytes = stream?.use { input ->
-                val output = ByteArrayOutputStream()
-                input.copyTo(output)
-                output.toByteArray()
-            } ?: ByteArray(0)
-            GraphHttpResponse(status, bytes)
-        } finally {
-            connection.disconnect()
-        }
+        throw lastFailure ?: IOException("Microsoft Graph request failed.")
     }
 }
