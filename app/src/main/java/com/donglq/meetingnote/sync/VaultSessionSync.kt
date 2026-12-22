@@ -367,7 +367,8 @@ internal class VaultSessionSync(
                 if (fingerprintChecked == 1 || fingerprintChecked % 5 == 0 || fingerprintChecked == remoteHeads.size) {
                     onDiagnostic("Đang xác minh nội dung $fingerprintChecked/${remoteHeads.size}…")
                 }
-                inspectManifestPayload(entry.value, key, provider)
+                val embedded = entry.value.manifest.optString("contentFingerprint")
+                if (embedded.isNotBlank()) embedded else "unverified:${entry.key}"
             }
             remoteFingerprintIndex = mutableMapOf<String, SyncMetadata>().apply {
                 for ((fingerprint, entries) in fingerprintGroups) {
@@ -519,10 +520,10 @@ internal class VaultSessionSync(
             val manifests = findRemoteManifests(provider, key)
             for (manifest in manifests) {
                 if (manifest.sessionId in remoteDeletedIds) continue
-                val storedFingerprint = manifest.manifest.optString("contentFingerprint")
-                val fingerprint = if (storedFingerprint.isNotBlank()) storedFingerprint
-                    else runCatching { inspectManifestPayload(manifest, key, provider) }.getOrNull()
-                if (fingerprint != null && fingerprint in deletedFingerprints) {
+                // Never download legacy audio merely to match a deletion fingerprint.
+                // Older manifests without an embedded fingerprint remain covered by their session ID.
+                val fingerprint = manifest.manifest.optString("contentFingerprint")
+                if (fingerprint.isNotBlank() && fingerprint in deletedFingerprints) {
                     remoteDeletedIds += manifest.sessionId
                     DeletedSessionStore.add(app, DeletedSessionStore.Tombstone(
                         sessionId = manifest.sessionId,
@@ -626,9 +627,18 @@ internal class VaultSessionSync(
     ): RemoteManifest {
         require(heads.isNotEmpty()) { "Không tìm thấy phiên bản Vault." }
         if (heads.size == 1) return heads.single()
-        val fingerprints = heads.map { item -> inspectManifestPayload(item, key, provider) }
-        check(fingerprints.distinct().size == 1) {
-            "Có nhiều nhánh cùng phiên bản với nội dung khác nhau; dữ liệu cục bộ được giữ nguyên."
+        val embeddedFingerprints = heads.map { it.manifest.optString("contentFingerprint") }
+        if (embeddedFingerprints.all { it.isNotBlank() }) {
+            check(embeddedFingerprints.distinct().size == 1) {
+                "Có nhiều nhánh cùng phiên bản với nội dung khác nhau; dữ liệu cục bộ được giữ nguyên."
+            }
+        } else {
+            // Legacy manifests have no authenticated content fingerprint. Compare their
+            // decrypted manifest payloads only; audio is fetched only if a restore is needed.
+            val manifestPayloads = heads.map { it.manifest.toString() }
+            check(manifestPayloads.distinct().size == 1) {
+                "Có nhiều nhánh Vault đời cũ cùng phiên bản với metadata khác nhau; không tự chọn để tránh nhầm dữ liệu."
+            }
         }
         // Stable winner: newest timestamp, then object ID. No cloud object is deleted.
         return heads.sortedWith(
@@ -688,7 +698,8 @@ internal class VaultSessionSync(
             val highest = versions.maxOfOrNull { it.revision } ?: continue
             val heads = versions.filter { it.revision == highest }
             val selected = resolveEquivalentHead(heads, key, provider)
-            val fingerprint = inspectManifestPayload(selected, key, provider)
+            val fingerprint = selected.manifest.optString("contentFingerprint")
+            if (fingerprint.isBlank()) continue
             val createdAt = selected.manifest.optLong("createdAt", 0L).takeIf { it > 0L }
                 ?: com.donglq.meetingnote.meetingCreatedAt(selected.manifest.optString("audioName"), "") .takeIf { it > 0L }
                 ?: selected.updatedAt
