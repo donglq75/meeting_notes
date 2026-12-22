@@ -396,7 +396,7 @@ internal class VaultSessionSync(
                     .onSuccess { restored ->
                         imported++
                         consolidated += consolidateExactAudioDuplicates(
-                            restored.audioUri.toString(), restored, localSessions
+                            restored.audioUri.toString(), restored
                         )
                     }
                     .onFailure { failed++ }
@@ -1005,8 +1005,7 @@ internal class VaultSessionSync(
      */
     private fun consolidateExactAudioDuplicates(
         canonicalAudioUri: String,
-        restored: RestoredSession,
-        originalSnapshot: List<com.donglq.meetingnote.SavedMeetingSession>
+        restored: RestoredSession
     ): Int {
         val canonicalUri = Uri.parse(canonicalAudioUri)
         val canonicalDigest = audioDigest(canonicalUri) ?: return 0
@@ -1020,7 +1019,7 @@ internal class VaultSessionSync(
             if (candidate.audioUri == canonicalAudioUri) continue
             val candidateCreatedAt = readSyncMetadata(candidate.audioUri)?.createdAt
                 ?: candidate.createdAt
-            if (canonicalCreatedAt > 0L && candidateCreatedAt > 0L &&
+            if (canonicalCreatedAt <= 0L || candidateCreatedAt <= 0L ||
                 kotlin.math.abs(canonicalCreatedAt - candidateCreatedAt) > 5_000L) continue
             val otherDigest = audioDigest(Uri.parse(candidate.audioUri)) ?: continue
             if (!MessageDigest.isEqual(canonicalDigest, otherDigest)) continue
