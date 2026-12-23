@@ -9,7 +9,7 @@ class ExactMeetingDuplicateTest {
     @Test
     fun sameTitleAndNoteContentProduceSameDuplicateKeyRegardlessOfAudio() {
         assertEquals(
-            exactMeetingDuplicateKey("Họp dự án A", "Chốt tiến độ", "#TienDo"),
+            exactMeetingDuplicateKey("Họp dự án A", "Chốt tiến độ"),
             exactMeetingDuplicateKey("Họp dự án A", "Chốt tiến độ", "#TienDo")
         )
     }
@@ -27,14 +27,6 @@ class ExactMeetingDuplicateTest {
         assertNotEquals(
             exactMeetingDuplicateKey("Họp dự án A", "Chốt tiến độ"),
             exactMeetingDuplicateKey("Họp dự án A", "Lùi tiến độ")
-        )
-    }
-
-    @Test
-    fun differentHashtagsAreNotConsideredDuplicate() {
-        assertNotEquals(
-            exactMeetingDuplicateKey("Họp dự án A", "Chốt tiến độ", "#TienDo"),
-            exactMeetingDuplicateKey("Họp dự án A", "Chốt tiến độ", "#ChiPhi")
         )
     }
 
