@@ -669,7 +669,11 @@ internal class VaultSessionSync(
             }
             try {
                 provider.uploadObject(newObjectId("d"), encrypted)
-                remoteDeletedIds += sessionId
+                if (sessionId.isBlank()) {
+                    onDiagnostic("Đã đồng bộ dấu xóa theo fingerprint; không có sessionId Vault.")
+                }
+                if (sessionId.isNotBlank()) remoteDeletedIds += sessionId
+                if (fingerprint.isNotBlank()) remoteDeletedFingerprints += fingerprint
             } finally {
                 encrypted.fill(0)
             }
