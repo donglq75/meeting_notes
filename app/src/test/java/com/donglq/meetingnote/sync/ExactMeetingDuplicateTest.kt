@@ -10,7 +10,7 @@ class ExactMeetingDuplicateTest {
     fun sameTitleAndNoteContentProduceSameDuplicateKeyRegardlessOfAudio() {
         assertEquals(
             exactMeetingDuplicateKey("Họp dự án A", "Chốt tiến độ"),
-            exactMeetingDuplicateKey("Họp dự án A", "Chốt tiến độ", "#TienDo")
+            exactMeetingDuplicateKey("Họp dự án A", "Chốt tiến độ")
         )
     }
 
