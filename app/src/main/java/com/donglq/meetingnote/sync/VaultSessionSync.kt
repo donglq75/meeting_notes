@@ -113,7 +113,7 @@ internal class VaultSessionSync(
             if (localMeta == null) {
                 // Exact duplicate identity is the pair (meeting title, complete
                 // authenticated payload fingerprint). The fingerprint covers audio,
-                // workspace and transcript; filename and timestamps are not identity.
+                // Workspace title and important-content text define the duplicate note.
                 val localNoteIdentity = exactMeetingDuplicateKey(
                     stableMeetingNoteTitle(workspace.title, audioName), workspace.notes
                 )
@@ -468,9 +468,8 @@ internal class VaultSessionSync(
             for ((sessionId, selected) in sessionEntries) {
                 val selectedWorkspace = selected.manifest.optJSONObject("workspace") ?: JSONObject()
                 val identity = exactMeetingDuplicateKey(
-                    selectedWorkspace.optString("title").ifBlank { selected.manifest.optString("audioName") },
-                    selectedWorkspace.optString("notes"),
-                    selectedWorkspace.optString("keywords")
+                    stableMeetingNoteTitle(selectedWorkspace.optString("title"), selected.manifest.optString("audioName")),
+                    selectedWorkspace.optString("notes")
                 )
                 if (identity != null && !processedRemoteExactContent.add(identity)) {
                     alreadyPresent++
