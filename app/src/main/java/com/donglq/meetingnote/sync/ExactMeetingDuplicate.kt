@@ -3,17 +3,20 @@ package com.donglq.meetingnote.sync
 import java.security.MessageDigest
 
 /**
- * Exact duplicate identity for a meeting note.
- *
- * The content fingerprint is generated from the complete audio payload, workspace
- * JSON (including its title) and transcript. Keeping title as a separate component
- * makes the product rule explicit: both title and complete content must match.
+ * Duplicate identity follows the user's note-level rule: exact same title,
+ * important-content text and hashtags. Audio bytes and ASR transcript are
+ * deliberately excluded because two recordings can differ while the note is
+ * still an accidental duplicate.
  */
-internal fun exactMeetingDuplicateKey(title: String, contentFingerprint: String): String? {
-    if (contentFingerprint.isBlank()) return null
+internal fun exactMeetingDuplicateKey(title: String, notes: String, keywords: String = ""): String? {
+    if (notes.isBlank()) return null
     val digest = MessageDigest.getInstance("SHA-256")
-    digest.update(title.toByteArray(Charsets.UTF_8))
-    digest.update(0.toByte())
-    digest.update(contentFingerprint.lowercase().toByteArray(Charsets.US_ASCII))
+    listOf(title, notes, keywords).forEach { value ->
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        digest.update(bytes.size.toString().toByteArray(Charsets.US_ASCII))
+        digest.update(0.toByte())
+        digest.update(bytes)
+        digest.update(0.toByte())
+    }
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
