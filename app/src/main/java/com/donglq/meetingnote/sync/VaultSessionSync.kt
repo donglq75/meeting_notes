@@ -96,7 +96,6 @@ internal class VaultSessionSync(
                 onDiagnostic("Đã tách liên kết Vault cũ bị trùng ID cho một note khác; sẽ tải note này lên như phiên riêng.")
             }
             val fingerprint = sessionFingerprint(audio, workspace, transcript)
-            val exactDuplicateKey = exactMeetingDuplicateKey(workspace.title, fingerprint)
             if (localMeta?.fingerprint == fingerprint) return@withContext "unchanged"
             if (localMeta != null) {
                 onDiagnostic("Phiên …${localMeta.sessionId.takeLast(8)} cần cập nhật revision ${localMeta.revision}: fingerprint nội dung note/transcript đã thay đổi.")
@@ -115,7 +114,8 @@ internal class VaultSessionSync(
                 // workspace and transcript; filename and timestamps are not identity.
                 val matchingRemote = remoteManifests.filter { remote ->
                     remote.manifest.optString("contentFingerprint") == fingerprint &&
-                        remote.manifest.optJSONObject("workspace")?.optString("title").orEmpty() == workspace.title
+                        remote.manifest.optJSONObject("workspace")?.optString("title").orEmpty()
+                            .ifBlank { remote.manifest.optString("audioName") } == workspace.title.ifBlank { audioName }
                 }
                 val existing = matchingRemote.maxByOrNull { it.updatedAt }
                 if (existing != null) {
@@ -405,7 +405,7 @@ internal class VaultSessionSync(
             fun duplicateIdentity(title: String, fingerprint: String): String? =
                 exactMeetingDuplicateKey(title, fingerprint)
             val localDuplicateIdentities = localSessions.mapNotNull { session ->
-                exactDuplicateKeyForLocal(session.audioUri)
+                exactDuplicateKeyForLocal(session)
             }.toMutableSet()
             val localIds = localMetadata.values.toSet()
             val deletedSessionIds = DeletedSessionStore.deletedSessionIds(app)
@@ -464,7 +464,8 @@ internal class VaultSessionSync(
             val processedRemoteExactContent = mutableSetOf<String>()
             for ((sessionId, selected) in sessionEntries) {
                 val identity = duplicateIdentity(
-                    selected.manifest.optJSONObject("workspace")?.optString("title").orEmpty(),
+                    selected.manifest.optJSONObject("workspace")?.optString("title").orEmpty()
+                        .ifBlank { selected.manifest.optString("audioName") },
                     selected.manifest.optString("contentFingerprint")
                 )
                 if (identity != null && !processedRemoteExactContent.add(identity)) {
@@ -1166,13 +1167,13 @@ internal class VaultSessionSync(
      * sync metadata. The title is kept as a separate identity dimension; the content
      * fingerprint covers audio bytes, all workspace fields and transcript segments.
      */
-    private fun exactDuplicateKeyForLocal(audioUri: String): String? = runCatching {
-        val audio = app.contentResolver.openInputStream(Uri.parse(audioUri))?.use { it.readBytes() }
+    private fun exactDuplicateKeyForLocal(session: com.donglq.meetingnote.SavedMeetingSession): String? = runCatching {
+        val audio = app.contentResolver.openInputStream(Uri.parse(session.audioUri))?.use { it.readBytes() }
             ?: return@runCatching null
         if (audio.isEmpty()) return@runCatching null
-        val workspace = loadMeetingWorkspace(app, audioUri)
-        val fingerprint = sessionFingerprint(audio, workspace, readTranscriptDraft(audioUri))
-        exactMeetingDuplicateKey(workspace.title, fingerprint)
+        val workspace = loadMeetingWorkspace(app, session.audioUri)
+        val fingerprint = sessionFingerprint(audio, workspace, readTranscriptDraft(session.audioUri))
+        exactMeetingDuplicateKey(workspace.title.ifBlank { session.audioName }, fingerprint)
     }.getOrNull()
 
     /**
