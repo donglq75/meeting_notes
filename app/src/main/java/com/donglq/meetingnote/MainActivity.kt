@@ -1375,7 +1375,10 @@ private fun MeetingNoteHome(
                                             awaitEachGesture {
                                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                                                 val isStylus = down.type == PointerType.Stylus
-                                                val isEnabledFinger = down.type == PointerType.Touch && fingerMarkupEnabled
+                                                // Personal-note selection is available with either S Pen or finger;
+                                                // the finger toggle continues to gate highlight/pencil gestures only.
+                                                val isEnabledFinger = down.type == PointerType.Touch &&
+                                                    (fingerMarkupEnabled || activeMarkupTool == "note")
                                                 if (!isStylus && !isEnabledFinger) return@awaitEachGesture
                                                 val layout = transcriptTextLayout ?: return@awaitEachGesture
                                                 val mapping = TranscriptNoteMarkerTransformation(personalReviewNotes, markerTransparent = true)
@@ -1412,14 +1415,6 @@ private fun MeetingNoteHome(
                                                         showReviewDialog = true
                                                     } else {
                                                         val erased = transcriptHighlights.filter { it.start < end && it.end > start }
-                                                        val retainedNotes = meetingNotes.split("\n").toMutableList()
-                                                        erased.filter { it.colorHex != "__STRIKE__" }.forEach { old ->
-                                                            if (old.start >= 0 && old.end <= transcriptText.length) {
-                                                                val oldQuote = transcriptText.substring(old.start, old.end).trim().replace(Regex("\\s+"), " ")
-                                                                val oldIndex = retainedNotes.indexOf(oldQuote)
-                                                                if (oldIndex >= 0) retainedNotes.removeAt(oldIndex)
-                                                            }
-                                                        }
                                                         transcriptHighlights = eraseMarkupRange(transcriptHighlights, start, end)
                                                         if (erased.isEmpty()) {
                                                             if (activeMarkupTool == "pencil") {
@@ -1427,28 +1422,21 @@ private fun MeetingNoteHome(
                                                                     transcriptHighlights, TranscriptHighlight(start, end, "__STRIKE__"), transcriptText
                                                                 )
                                                             } else {
-                                                                val sameColorNeighbors = transcriptHighlights.filter {
-                                                                    it.colorHex == selectedHighlightColor &&
-                                                                        rangesTouchAcrossWhitespace(it.start, it.end, start, end, transcriptText)
-                                                                }
-                                                                val mergedStart = (sameColorNeighbors.map { it.start } + start).minOrNull() ?: start
-                                                                val mergedEnd = (sameColorNeighbors.map { it.end } + end).maxOrNull() ?: end
-                                                                val mergedQuote = transcriptText.substring(mergedStart, mergedEnd).trim().replace(Regex("\\s+"), " ")
-                                                                val oldQuotes = sameColorNeighbors.mapNotNull {
-                                                                    if (it.start >= 0 && it.end <= transcriptText.length)
-                                                                        transcriptText.substring(it.start, it.end).trim().replace(Regex("\\s+"), " ") else null
-                                                                }.filter { it.isNotBlank() }
                                                                 transcriptHighlights = mergeAdjacentMarkupRanges(
                                                                     transcriptHighlights, TranscriptHighlight(start, end, selectedHighlightColor), transcriptText
                                                                 )
-                                                                oldQuotes.forEach { oldQuote ->
-                                                                    val oldIndex = retainedNotes.indexOf(oldQuote)
-                                                                    if (oldIndex >= 0) retainedNotes.removeAt(oldIndex)
-                                                                }
-                                                                if (mergedQuote.isNotBlank()) retainedNotes.add(mergedQuote)
                                                             }
                                                         }
-                                                        meetingNotes = retainedNotes.filter { it.isNotBlank() }.joinToString("\n")
+                                                        // NDQT is a projection of the surviving highlight ranges, not a list
+                                                        // of whole old quotes to delete. Rebuild it after a partial recolor/erase
+                                                        // so the uncovered fragments keep their own color and text.
+                                                        meetingNotes = transcriptHighlights
+                                                            .asSequence()
+                                                            .filter { it.colorHex != "__STRIKE__" && it.start >= 0 && it.end <= transcriptText.length && it.end > it.start }
+                                                            .sortedWith(compareBy<TranscriptHighlight> { it.start }.thenBy { it.end })
+                                                            .map { transcriptText.substring(it.start, it.end).trim().replace(Regex("\\s+"), " ") }
+                                                            .filter { it.isNotBlank() }
+                                                            .joinToString("\n")
                                                     }
                                                     if (activeMarkupTool != "note") {
                                                         selectedTranscriptText = ""
