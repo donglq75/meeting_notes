@@ -33,12 +33,15 @@ import java.security.SecureRandom
 import java.util.Base64
 
 
+internal fun sortedSegmentAnnotations(annotations: Map<String, SegmentAnnotation>): Map<String, SegmentAnnotation> =
+    annotations.toSortedMap()
+
 internal fun workspaceToJson(w: MeetingWorkspace) = JSONObject()
     .put("title", w.title).put("notes", w.notes).put("keywords", w.keywords)
     .put("timedNotes", JSONArray().apply { w.timedNotes.forEach {
         put(JSONObject().put("timestampMs", it.timestampMs).put("text", it.text))
     } })
-    .put("segmentAnnotations", JSONObject().apply { w.segmentAnnotations.toSortedMap().forEach { (k, v) ->
+    .put("segmentAnnotations", JSONObject().apply { sortedSegmentAnnotations(w.segmentAnnotations).forEach { (k, v) ->
         put(k, JSONObject().put("note", v.note).put("category", v.category)
             .put("highlighted", v.highlighted).put("hashtags", v.hashtags))
     } })
