@@ -408,11 +408,21 @@ internal class VaultSessionSync(
             }.toMutableSet()
             val localIds = localMetadata.values.toSet()
             val deletedSessionIds = DeletedSessionStore.deletedSessionIds(app)
+            // Session IDs alone are insufficient for older duplicate aliases: the
+            // deletion ledger may only know the content fingerprint when local
+            // sync metadata was incomplete. Filter every remote manifest by both.
+            val deletedFingerprints = DeletedSessionStore.all(app)
+                .mapNotNull { it.fingerprint.takeIf(String::isNotBlank) }
+                .toSet()
             var imported = 0
             var alreadyPresent = 0
             var conflicts = 0
             var failed = 0
-            val groupedRemote = remote.filterNot { it.sessionId in deletedSessionIds }.groupBy { it.sessionId }
+            val groupedRemote = remote.filterNot { manifest ->
+                manifest.sessionId in deletedSessionIds ||
+                    (manifest.manifest.optString("contentFingerprint").isNotBlank() &&
+                        manifest.manifest.optString("contentFingerprint") in deletedFingerprints)
+            }.groupBy { it.sessionId }
             val remoteSessions = groupedRemote.size
             val localLinkedRecords = localMetadata.values.count { it in groupedRemote }
             val localLinked = localMetadata.values.filter { it in groupedRemote }.toSet().size
