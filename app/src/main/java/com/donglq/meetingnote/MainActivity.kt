@@ -46,6 +46,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
@@ -679,6 +680,8 @@ private fun MeetingNoteHome(
     }
     var transcriptFieldValue by remember { mutableStateOf(TextFieldValue("")) }
     var selectedTranscriptText by remember { mutableStateOf("") }
+    var activeMarkupTool by rememberSaveable { mutableStateOf("highlight") }
+    var selectedHighlightColor by rememberSaveable { mutableStateOf("#3988E8") }
     var reviewNoteDraft by remember { mutableStateOf("") }
     var reviewNoteType by remember { mutableStateOf("Ý kiến cá nhân") }
     var personalReviewNotes by remember { mutableStateOf<List<PersonalReviewNote>>(emptyList()) }
@@ -1308,6 +1311,16 @@ private fun MeetingNoteHome(
                                 contentDescription = if (transcriptExpanded) "Thu nhỏ nội dung gốc" else "Phóng lớn nội dung gốc")
                         }
                     }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FilterChip(selected = activeMarkupTool == "highlight", onClick = { activeMarkupTool = "highlight" }, label = { Text("Highlight") })
+                        FilterChip(selected = activeMarkupTool == "pencil", onClick = { activeMarkupTool = "pencil" }, label = { Text("Bút chì") })
+                        listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
+                            val swatch = Color(android.graphics.Color.parseColor(hex))
+                            IconButton(onClick = { selectedHighlightColor = hex; activeMarkupTool = "highlight" }, modifier = Modifier.size(30.dp)) {
+                                Box(Modifier.size(if (selectedHighlightColor == hex && activeMarkupTool == "highlight") 23.dp else 18.dp).background(swatch, CircleShape))
+                            }
+                        }
+                    }
                     if (transcriptText.isBlank()) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("Ghi âm hoặc chọn file, sau đó nhấn ASR", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -1342,7 +1355,46 @@ private fun MeetingNoteHome(
                                     visualTransformation = TranscriptNoteMarkerTransformation(personalReviewNotes, markerTransparent = true),
                                     modifier = Modifier.fillMaxWidth().wrapContentHeight()
                                         .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
-                                        .padding(start = 8.dp, top = 6.dp, end = 6.dp, bottom = 6.dp),
+                                        .padding(start = 8.dp, top = 6.dp, end = 6.dp, bottom = 6.dp)
+                                        .pointerInput(activeMarkupTool, selectedHighlightColor, transcriptText, transcriptTextLayout) {
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                                if (down.type != PointerType.Stylus) return@awaitEachGesture
+                                                val layout = transcriptTextLayout ?: return@awaitEachGesture
+                                                val startOffset = layout.getOffsetForPosition(down.position).coerceIn(0, transcriptText.length)
+                                                var endOffset = startOffset
+                                                val pointerId = down.id
+                                                while (true) {
+                                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                                    endOffset = layout.getOffsetForPosition(change.position).coerceIn(0, transcriptText.length)
+                                                    change.consume()
+                                                    if (!change.pressed) break
+                                                }
+                                                val start = minOf(startOffset, endOffset)
+                                                val end = maxOf(startOffset, endOffset)
+                                                if (end > start) {
+                                                    markSessionEdited()
+                                                    if (activeMarkupTool == "pencil") {
+                                                        transcriptHighlights = transcriptHighlights.filterNot { it.start < end && it.end > start && it.colorHex == "__STRIKE__" } +
+                                                            TranscriptHighlight(start, end, "__STRIKE__")
+                                                    } else {
+                                                        val quote = transcriptText.substring(start, end).trim()
+                                                        if (quote.isNotBlank()) {
+                                                            transcriptHighlights = transcriptHighlights.filterNot { it.start < end && it.end > start && it.colorHex != "__STRIKE__" } +
+                                                                TranscriptHighlight(start, end, selectedHighlightColor)
+                                                            meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
+                                                        }
+                                                    }
+                                                    selectedTranscriptText = ""
+                                                    transcriptFieldValue = TextFieldValue(
+                                                        buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
+                                                            if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges),
+                                                        selection = TextRange(start)
+                                                    )
+                                                }
+                                            }
+                                        },
                                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                                     cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                                     onTextLayout = { transcriptTextLayout = it }
