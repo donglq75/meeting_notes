@@ -1166,25 +1166,18 @@ internal class VaultSessionSync(
         val updatedAt: Long
     )
 
-    /**
-     * Computes the exact duplicate key from the current on-device payload, not stale
-     * sync metadata. The title is kept as a separate identity dimension; the content
-     * fingerprint covers audio bytes, all workspace fields and transcript segments.
-     */
-    private fun exactDuplicateKeyForLocal(session: com.donglq.meetingnote.SavedMeetingSession): String? = runCatching {
-        val audio = app.contentResolver.openInputStream(Uri.parse(session.audioUri))?.use { it.readBytes() }
-            ?: return@runCatching null
-        if (audio.isEmpty()) return@runCatching null
+    /** Computes the note-level duplicate key from the current workspace, never stale sync metadata. */
+    private fun exactDuplicateKeyForLocal(session: com.donglq.meetingnote.SavedMeetingSession): String? {
         val workspace = loadMeetingWorkspace(app, session.audioUri)
-        exactMeetingDuplicateKey(
+        return exactMeetingDuplicateKey(
             workspace.title.ifBlank { session.audioName }, workspace.notes, workspace.keywords
         )
-    }.getOrNull()
+    }
 
     /**
-     * Removes only exact duplicates: identical title AND identical full payload.
-     * A linked record is preferred as canonical so we retain its Vault relationship.
-     * No deletion tombstone is written because this is duplicate cleanup, not a user delete.
+     * Removes only exact note duplicates: identical title, important content and hashtags.
+     * A Vault-linked record is preferred as canonical. No deletion tombstone is written
+     * because this is local duplicate cleanup, not a user-requested cloud deletion.
      */
     private fun consolidateExactLocalDuplicates(): Int = consolidateExactNoteDuplicates(app)
 
