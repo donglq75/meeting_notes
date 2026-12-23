@@ -1456,7 +1456,7 @@ private fun MeetingNoteHome(
                                 }
                                 Surface(color = linkedColor ?: MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().clickable {
                                     val matchingHighlights = transcriptHighlights.filter { highlight ->
-                                        highlight.start >= 0 && highlight.end <= transcriptText.length &&
+                                        highlight.colorHex != "__STRIKE__" && highlight.start >= 0 && highlight.end <= transcriptText.length &&
                                             transcriptText.substring(highlight.start, highlight.end).trim() == item
                                     }
                                     val occurrence = meetingNotes.split("\n").filter { it.isNotBlank() }
@@ -2640,7 +2640,11 @@ private fun buildTranscriptAnnotatedString(text: String, highlights: List<Transc
         val start = item.start.coerceIn(0, text.length)
         val end = item.end.coerceIn(start, text.length)
         if (end > start) {
-            runCatching { addStyle(SpanStyle(background = Color(android.graphics.Color.parseColor(item.colorHex))), start, end) }
+            if (item.colorHex == "__STRIKE__") {
+                addStyle(SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough), start, end)
+            } else {
+                runCatching { addStyle(SpanStyle(background = Color(android.graphics.Color.parseColor(item.colorHex))), start, end) }
+            }
         }
     }
     hiddenRanges.forEach { item ->
