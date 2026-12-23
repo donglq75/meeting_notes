@@ -1358,7 +1358,7 @@ private fun MeetingNoteHome(
                                     modifier = Modifier.fillMaxWidth().wrapContentHeight()
                                         .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
                                         .padding(start = 8.dp, top = 6.dp, end = 6.dp, bottom = 6.dp)
-                                        .pointerInput(activeMarkupTool, selectedHighlightColor, transcriptText, transcriptTextLayout) {
+                                        .pointerInput(activeMarkupTool, selectedHighlightColor, fingerMarkupEnabled, personalReviewNotes, transcriptText, transcriptTextLayout) {
                                             awaitEachGesture {
                                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                                                 val isStylus = down.type == PointerType.Stylus
