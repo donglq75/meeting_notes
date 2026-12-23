@@ -42,4 +42,20 @@ class ExactMeetingDuplicateTest {
     fun emptyImportantContentCannotIdentifyDuplicate() {
         assertNull(exactMeetingDuplicateKey("Họp dự án A", "   "))
     }
+
+    @Test
+    fun generatedRestorePrefixDoesNotChangeFallbackTitle() {
+        assertEquals(
+            stableMeetingNoteTitle("", "meeting_20261222.m4a"),
+            stableMeetingNoteTitle("", "Restored_12ab34cd_meeting_20261222.m4a")
+        )
+    }
+
+    @Test
+    fun explicitUserTitleIsNeverRewritten() {
+        assertEquals(
+            "Restored_12ab34cd_title",
+            stableMeetingNoteTitle("Restored_12ab34cd_title", "meeting.m4a")
+        )
+    }
 }
