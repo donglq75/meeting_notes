@@ -9,6 +9,7 @@ import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 import com.donglq.meetingnote.sync.exactMeetingDuplicateKey
+import com.donglq.meetingnote.sync.stableMeetingNoteTitle
 
 internal data class SegmentAnnotation(
     val note: String = "",
@@ -174,7 +175,7 @@ internal fun consolidateExactNoteDuplicates(context: Context): Int {
     val groups = sessions.mapNotNull { session ->
         val workspace = loadMeetingWorkspace(context, session.audioUri)
         exactMeetingDuplicateKey(
-            workspace.title.ifBlank { session.audioName }, workspace.notes, workspace.keywords
+            stableMeetingNoteTitle(workspace.title, session.audioName), workspace.notes, workspace.keywords
         )?.let { it to session }
     }.groupBy({ it.first }, { it.second })
     var removed = 0
