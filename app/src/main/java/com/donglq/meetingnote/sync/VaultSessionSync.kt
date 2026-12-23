@@ -1274,12 +1274,12 @@ internal class VaultSessionSync(
         File(directory, "draft_$key.json").writeText(json.toString(), Charsets.UTF_8)
     }
 
-    private fun workspaceToJson(w: MeetingWorkspace) = JSONObject()
+    internal fun workspaceToJson(w: MeetingWorkspace) = JSONObject()
         .put("title", w.title).put("notes", w.notes).put("keywords", w.keywords)
         .put("timedNotes", JSONArray().apply { w.timedNotes.forEach {
             put(JSONObject().put("timestampMs", it.timestampMs).put("text", it.text))
         } })
-        .put("segmentAnnotations", JSONObject().apply { w.segmentAnnotations.forEach { (k, v) ->
+        .put("segmentAnnotations", JSONObject().apply { w.segmentAnnotations.toSortedMap().forEach { (k, v) ->
             put(k, JSONObject().put("note", v.note).put("category", v.category)
                 .put("highlighted", v.highlighted).put("hashtags", v.hashtags))
         } })
