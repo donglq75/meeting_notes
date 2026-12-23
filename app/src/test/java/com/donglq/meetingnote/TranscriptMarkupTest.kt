@@ -49,4 +49,29 @@ class TranscriptMarkupTest {
             mergeAdjacentMarkupRanges(existing, TranscriptHighlight(3, 7, "__STRIKE__"))
         )
     }
+
+    @Test fun highlightsAcrossNewlineMergeIntoOneRange() {
+        val text = "ý kiến đầu\\ný kiến sau"
+        val existing = listOf(TranscriptHighlight(0, 9, "#3988E8"))
+        assertEquals(
+            listOf(TranscriptHighlight(0, text.length, "#3988E8")),
+            mergeAdjacentMarkupRanges(existing, TranscriptHighlight(10, text.length, "#3988E8"), text)
+        )
+    }
+
+    @Test fun erasingStrokeRemovesOnlyCoveredMarkupAndKeepsFragments() {
+        val existing = listOf(TranscriptHighlight(0, 10, "#3988E8"))
+        assertEquals(
+            listOf(TranscriptHighlight(0, 3, "#3988E8"), TranscriptHighlight(7, 10, "#3988E8")),
+            eraseMarkupRange(existing, 3, 7)
+        )
+    }
+
+    @Test fun erasingStrokeRemovesFullyCoveredPencilAndHighlight() {
+        val existing = listOf(
+            TranscriptHighlight(0, 5, "#3988E8"),
+            TranscriptHighlight(2, 8, "__STRIKE__")
+        )
+        assertEquals(emptyList<TranscriptHighlight>(), eraseMarkupRange(existing, 0, 10))
+    }
 }
