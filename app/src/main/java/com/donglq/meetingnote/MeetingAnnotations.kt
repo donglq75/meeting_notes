@@ -8,6 +8,7 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
+import com.donglq.meetingnote.sync.exactMeetingDuplicateKey
 
 internal data class SegmentAnnotation(
     val note: String = "",
@@ -79,7 +80,7 @@ private fun workspaceFile(context: Context, audioUri: String): File {
     return File(File(context.filesDir, "workspaces").apply { mkdirs() }, "meeting_" + key + ".json")
 }
 
-internal fun listSavedMeetingSessions(context: Context): List<SavedMeetingSession> {
+private fun listSavedMeetingSessionsRaw(context: Context): List<SavedMeetingSession> {
     val sessions = linkedMapOf<String, SavedMeetingSession>()
     val workspaceDirectory = File(context.filesDir, "workspaces")
     workspaceDirectory.listFiles()
@@ -160,6 +161,44 @@ internal fun listSavedMeetingSessions(context: Context): List<SavedMeetingSessio
     return sessions.values
         .filterNot { DeletedSessionStore.isDeletedUri(context, it.audioUri) }
         .sortedWith(compareByDescending<SavedMeetingSession> { it.createdAt }.thenByDescending { it.updatedAt })
+}
+
+/**
+ * Enforce the note-level duplicate rule whenever the local catalogue is read.
+ * The duplicate key is exact title + important-content text + hashtags; audio
+ * and ASR transcript are intentionally irrelevant. Prefer the Vault-linked
+ * record, then the oldest creation time, so cleanup preserves the stable link.
+ */
+internal fun consolidateExactNoteDuplicates(context: Context): Int {
+    val sessions = listSavedMeetingSessionsRaw(context)
+    val groups = sessions.mapNotNull { session ->
+        val workspace = loadMeetingWorkspace(context, session.audioUri)
+        exactMeetingDuplicateKey(
+            workspace.title.ifBlank { session.audioName }, workspace.notes, workspace.keywords
+        )?.let { it to session }
+    }.groupBy({ it.first }, { it.second })
+    var removed = 0
+    for (duplicates in groups.values) {
+        if (duplicates.size < 2) continue
+        val canonical = duplicates.sortedWith(
+            compareByDescending<SavedMeetingSession> {
+                val hash = MessageDigest.getInstance("SHA-256")
+                    .digest(it.audioUri.toByteArray(Charsets.UTF_8))
+                    .take(12).joinToString("") { byte -> "%02x".format(byte) }
+                File(File(context.filesDir, "session_sync"), "sync_$hash.json").isFile
+            }.thenBy { it.createdAt }.thenBy { it.audioUri }
+        ).first()
+        duplicates.filterNot { it.audioUri == canonical.audioUri }.forEach { duplicate ->
+            deleteSavedMeetingSession(context, duplicate.audioUri)
+            removed++
+        }
+    }
+    return removed
+}
+
+internal fun listSavedMeetingSessions(context: Context): List<SavedMeetingSession> {
+    consolidateExactNoteDuplicates(context)
+    return listSavedMeetingSessionsRaw(context)
 }
 
 internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWorkspace {
