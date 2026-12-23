@@ -1184,7 +1184,7 @@ internal class VaultSessionSync(
     private fun consolidateExactLocalDuplicates(): Int {
         val sessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
         val keyed = sessions.mapNotNull { session ->
-            exactDuplicateKeyForLocal(session.audioUri)?.let { it to session }
+            exactDuplicateKeyForLocal(session)?.let { it to session }
         }.groupBy({ it.first }, { it.second })
         var removed = 0
         for ((_, duplicates) in keyed) {
