@@ -12,6 +12,7 @@ import com.donglq.meetingnote.TranscriptHiddenRange
 import com.donglq.meetingnote.saveMeetingWorkspace
 import com.donglq.meetingnote.deleteSavedMeetingSession
 import com.donglq.meetingnote.consolidateExactNoteDuplicates
+import com.donglq.meetingnote.sync.stableMeetingNoteTitle
 import com.donglq.meetingnote.loadMeetingWorkspace
 import com.donglq.meetingnote.core.asr.TranscriptSegment
 import com.donglq.meetingnote.security.LocalVaultStore
@@ -114,12 +115,12 @@ internal class VaultSessionSync(
                 // authenticated payload fingerprint). The fingerprint covers audio,
                 // workspace and transcript; filename and timestamps are not identity.
                 val localNoteIdentity = exactMeetingDuplicateKey(
-                    workspace.title.ifBlank { audioName }, workspace.notes, workspace.keywords
+                    stableMeetingNoteTitle(workspace.title, audioName), workspace.notes, workspace.keywords
                 )
                 val matchingRemote = remoteManifests.filter { remote ->
                     val remoteWorkspace = remote.manifest.optJSONObject("workspace") ?: JSONObject()
                     exactMeetingDuplicateKey(
-                        remoteWorkspace.optString("title").ifBlank { remote.manifest.optString("audioName") },
+                        stableMeetingNoteTitle(remoteWorkspace.optString("title"), remote.manifest.optString("audioName")),
                         remoteWorkspace.optString("notes"),
                         remoteWorkspace.optString("keywords")
                     ) == localNoteIdentity && localNoteIdentity != null
@@ -1170,7 +1171,7 @@ internal class VaultSessionSync(
     private fun exactDuplicateKeyForLocal(session: com.donglq.meetingnote.SavedMeetingSession): String? {
         val workspace = loadMeetingWorkspace(app, session.audioUri)
         return exactMeetingDuplicateKey(
-            workspace.title.ifBlank { session.audioName }, workspace.notes, workspace.keywords
+            stableMeetingNoteTitle(workspace.title, session.audioName), workspace.notes, workspace.keywords
         )
     }
 
