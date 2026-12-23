@@ -97,6 +97,11 @@ internal class VaultSessionSync(
             }
             val fingerprint = sessionFingerprint(audio, workspace, transcript)
             if (localMeta?.fingerprint == fingerprint) return@withContext "unchanged"
+            if (localMeta != null) {
+                onDiagnostic("Phiên …${localMeta.sessionId.takeLast(8)} cần cập nhật revision ${localMeta.revision}: fingerprint nội dung note/transcript đã thay đổi.")
+            } else {
+                onDiagnostic("Bản ghi cục bộ chưa có metadata Vault; kiểm tra liên kết an toàn hoặc tạo session mới.")
+            }
             val deletedIds = DeletedSessionStore.deletedSessionIds(app)
             val remoteManifests = findRemoteManifests(provider, key)
                 .filterNot { it.sessionId in deletedIds }
@@ -418,11 +423,17 @@ internal class VaultSessionSync(
             var alreadyPresent = 0
             var conflicts = 0
             var failed = 0
+            val suppressedByDeletion = remote.count { manifest ->
+                manifest.sessionId in deletedSessionIds ||
+                    (manifest.manifest.optString("contentFingerprint").isNotBlank() &&
+                        manifest.manifest.optString("contentFingerprint") in deletedFingerprints)
+            }
             val groupedRemote = remote.filterNot { manifest ->
                 manifest.sessionId in deletedSessionIds ||
                     (manifest.manifest.optString("contentFingerprint").isNotBlank() &&
                         manifest.manifest.optString("contentFingerprint") in deletedFingerprints)
             }.groupBy { it.sessionId }
+            onDiagnostic("Lọc dấu xóa: chặn $suppressedByDeletion manifest từ ${remote.size} manifest; còn ${groupedRemote.size} session để đối chiếu.")
             val remoteSessions = groupedRemote.size
             val localLinkedRecords = localMetadata.values.count { it in groupedRemote }
             val localLinked = localMetadata.values.filter { it in groupedRemote }.toSet().size
@@ -584,6 +595,11 @@ internal class VaultSessionSync(
         if (deletionTombstonesSynchronized) return
         val remoteDeletedIds = mutableSetOf<String>()
         val remoteDeletedFingerprints = mutableSetOf<String>()
+        // Keep full identities: a legacy sessionId-only marker does not cover a
+        // richer local tombstone that also knows the content fingerprint.
+        val remoteMarkers = mutableListOf<DeletionMarkerIdentity>()
+        var remoteMarkerCount = 0
+        var publishedMarkerCount = 0
         val remoteObjects = getRemoteObjectSnapshot(provider)
         for (remote in remoteObjects) {
             // Typed IDs let us skip audio chunks and session manifests here.
@@ -616,11 +632,14 @@ internal class VaultSessionSync(
                 // (for example, after legacy metadata loss). Its fingerprint is still
                 // sufficient to suppress matching remote aliases on every other device.
                 if (sessionId.isBlank() && fingerprint.isBlank()) continue
+                val uriHash = marker.optString("uriHash")
+                remoteMarkers += DeletionMarkerIdentity(sessionId, uriHash, fingerprint)
+                remoteMarkerCount++
                 if (sessionId.isNotBlank()) remoteDeletedIds += sessionId
                 if (fingerprint.isNotBlank()) remoteDeletedFingerprints += fingerprint
                 DeletedSessionStore.add(app, DeletedSessionStore.Tombstone(
                     sessionId = sessionId,
-                    uriHash = marker.optString("uriHash"),
+                    uriHash = uriHash,
                     deletedAt = marker.optLong("deletedAt", remote.modifiedAtEpochMillis ?: System.currentTimeMillis()),
                     fingerprint = fingerprint
                 ))
@@ -661,10 +680,11 @@ internal class VaultSessionSync(
         for (tombstone in DeletedSessionStore.all(app)) {
             val sessionId = tombstone.sessionId
             val fingerprint = tombstone.fingerprint
-            if ((sessionId.isBlank() && fingerprint.isBlank()) ||
-                (sessionId.isNotBlank() && sessionId in remoteDeletedIds) ||
-                (fingerprint.isNotBlank() && fingerprint in remoteDeletedFingerprints)
-            ) continue
+            if (sessionId.isBlank() && fingerprint.isBlank() && tombstone.uriHash.isBlank()) continue
+            val requiredIdentity = DeletionMarkerIdentity(sessionId, tombstone.uriHash, fingerprint)
+            // Publish an enriched marker when an older marker has the same sessionId
+            // but is missing its fingerprint. That fingerprint is what blocks aliases.
+            if (remoteMarkers.any { existing -> DeletionMarkerCoverage.covers(existing, requiredIdentity) }) continue
             val marker = JSONObject()
                 .put("format", "MN-DELETE-1")
                 .put("sessionId", sessionId)
@@ -679,8 +699,10 @@ internal class VaultSessionSync(
             }
             try {
                 provider.uploadObject(newObjectId("d"), encrypted)
+                publishedMarkerCount++
+                remoteMarkers += requiredIdentity
                 if (sessionId.isBlank()) {
-                    onDiagnostic("Đã đồng bộ dấu xóa theo fingerprint; không có sessionId Vault.")
+                    onDiagnostic("Đã đồng bộ dấu xóa không có sessionId Vault; URI/fingerprint được giữ trong marker mã hóa.")
                 }
                 if (sessionId.isNotBlank()) remoteDeletedIds += sessionId
                 if (fingerprint.isNotBlank()) remoteDeletedFingerprints += fingerprint
@@ -688,6 +710,7 @@ internal class VaultSessionSync(
                 encrypted.fill(0)
             }
         }
+        onDiagnostic("Dấu xóa Vault: đọc $remoteMarkerCount marker từ OneDrive; phát hành $publishedMarkerCount marker mới/bổ sung; nhận diện ${remoteDeletedIds.size} sessionId và ${remoteDeletedFingerprints.size} fingerprint.")
         deletionTombstonesSynchronized = true
     }
 
