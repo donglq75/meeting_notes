@@ -1361,7 +1361,7 @@ private fun MeetingNoteHome(
                                         .pointerInput(activeMarkupTool, selectedHighlightColor, transcriptText, transcriptTextLayout) {
                                             awaitEachGesture {
                                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                                val isStylus = down.type == PointerType.Stylus || down.type == PointerType.Eraser
+                                                val isStylus = down.type == PointerType.Stylus
                                                 val isEnabledFinger = down.type == PointerType.Touch && fingerMarkupEnabled
                                                 if (!isStylus && !isEnabledFinger) return@awaitEachGesture
                                                 val layout = transcriptTextLayout ?: return@awaitEachGesture
@@ -1405,10 +1405,13 @@ private fun MeetingNoteHome(
                                                         transcriptHighlights = mergeAdjacentMarkupRanges(
                                                             transcriptHighlights, TranscriptHighlight(start, end, selectedHighlightColor)
                                                         )
-                                                        val retainedNotes = meetingNotes.split("\n").filter {
-                                                            it.isNotBlank() && it !in oldQuotes
+                                                        val retainedNotes = meetingNotes.split("\n").toMutableList()
+                                                        oldQuotes.forEach { oldQuote ->
+                                                            val oldIndex = retainedNotes.indexOf(oldQuote)
+                                                            if (oldIndex >= 0) retainedNotes.removeAt(oldIndex)
                                                         }
-                                                        meetingNotes = (retainedNotes + mergedQuote).filter { it.isNotBlank() }.distinct().joinToString("\n")
+                                                        if (mergedQuote.isNotBlank()) retainedNotes.add(mergedQuote)
+                                                        meetingNotes = retainedNotes.filter { it.isNotBlank() }.joinToString("\n")
                                                     }
                                                     selectedTranscriptText = ""
                                                     transcriptFieldValue = TextFieldValue(
@@ -2857,12 +2860,14 @@ private fun formatDuration(milliseconds: Long): String {
 }
 
 /** Expands a drag selection to complete Unicode words, including Vietnamese combining marks. */
-private fun snapTranscriptSelectionToWords(text: String, rawStart: Int, rawEnd: Int): IntRange? {
+internal fun snapTranscriptSelectionToWords(text: String, rawStart: Int, rawEnd: Int): IntRange? {
     if (text.isEmpty()) return null
     var start = rawStart.coerceIn(0, text.length)
     var end = rawEnd.coerceIn(0, text.length)
     if (end < start) { val swap = start; start = end; end = swap }
     if (end == start) return null
+    if (start > 0 && start < text.length && Character.isLowSurrogate(text[start]) && Character.isHighSurrogate(text[start - 1])) start--
+    if (end > 0 && end < text.length && Character.isHighSurrogate(text[end - 1]) && Character.isLowSurrogate(text[end])) end++
     fun isWordCodePoint(codePoint: Int): Boolean {
         val type = Character.getType(codePoint)
         return Character.isLetterOrDigit(codePoint) ||
@@ -2884,7 +2889,7 @@ private fun snapTranscriptSelectionToWords(text: String, rawStart: Int, rawEnd: 
 }
 
 /** Merges overlapping or directly adjacent ranges of the same markup kind/color only. */
-private fun mergeAdjacentMarkupRanges(
+internal fun mergeAdjacentMarkupRanges(
     existing: List<TranscriptHighlight>,
     incoming: TranscriptHighlight
 ): List<TranscriptHighlight> {
