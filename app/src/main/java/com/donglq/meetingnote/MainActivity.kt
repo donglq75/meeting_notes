@@ -683,6 +683,7 @@ private fun MeetingNoteHome(
     var selectedTranscriptText by remember { mutableStateOf("") }
     var activeMarkupTool by rememberSaveable { mutableStateOf("highlight") }
     var selectedHighlightColor by rememberSaveable { mutableStateOf("#3988E8") }
+    var fingerMarkupEnabled by rememberSaveable { mutableStateOf(false) }
     var reviewNoteDraft by remember { mutableStateOf("") }
     var reviewNoteType by remember { mutableStateOf("Ý kiến cá nhân") }
     var personalReviewNotes by remember { mutableStateOf<List<PersonalReviewNote>>(emptyList()) }
@@ -1301,11 +1302,9 @@ private fun MeetingNoteHome(
                         IconButton(onClick = { clipboardManager.setText(AnnotatedString(transcriptText)) }, enabled = transcriptText.isNotBlank(), modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép nội dung gốc", modifier = Modifier.size(20.dp))
                         }
-                        if (hiddenTranscriptRanges.isNotEmpty()) {
-                            IconButton(onClick = { showHiddenTranscript = !showHiddenTranscript }, modifier = Modifier.size(36.dp)) {
-                                Icon(if (showHiddenTranscript) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (showHiddenTranscript) "Ẩn lại các đoạn đã ẩn" else "Hiện các đoạn đã ẩn", modifier = Modifier.size(22.dp))
-                            }
+                        IconButton(onClick = { activeMarkupTool = "pencil" }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Default.Edit, contentDescription = "Chọn bút chì", modifier = Modifier.size(21.dp),
+                                tint = if (activeMarkupTool == "pencil") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         IconButton(onClick = { transcriptExpanded = !transcriptExpanded }) {
                             Icon(if (transcriptExpanded) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
@@ -1315,6 +1314,8 @@ private fun MeetingNoteHome(
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         FilterChip(selected = activeMarkupTool == "highlight", onClick = { activeMarkupTool = "highlight" }, label = { Text("Highlight") })
                         FilterChip(selected = activeMarkupTool == "pencil", onClick = { activeMarkupTool = "pencil" }, label = { Text("Bút chì") })
+                        FilterChip(selected = fingerMarkupEnabled, onClick = { fingerMarkupEnabled = !fingerMarkupEnabled },
+                            label = { Text(if (fingerMarkupEnabled) "Ngón tay: Bật" else "Ngón tay: Tắt") })
                         listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
                             val swatch = Color(android.graphics.Color.parseColor(hex))
                             IconButton(onClick = { selectedHighlightColor = hex; activeMarkupTool = "highlight" }, modifier = Modifier.size(30.dp)) {
@@ -1360,32 +1361,54 @@ private fun MeetingNoteHome(
                                         .pointerInput(activeMarkupTool, selectedHighlightColor, transcriptText, transcriptTextLayout) {
                                             awaitEachGesture {
                                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                                if (down.type != PointerType.Stylus) return@awaitEachGesture
+                                                val isStylus = down.type == PointerType.Stylus || down.type == PointerType.Eraser
+                                                val isEnabledFinger = down.type == PointerType.Touch && fingerMarkupEnabled
+                                                if (!isStylus && !isEnabledFinger) return@awaitEachGesture
                                                 val layout = transcriptTextLayout ?: return@awaitEachGesture
-                                                val startOffset = layout.getOffsetForPosition(down.position).coerceIn(0, transcriptText.length)
+                                                val mapping = TranscriptNoteMarkerTransformation(personalReviewNotes, markerTransparent = true)
+                                                    .filter(AnnotatedString(transcriptText)).offsetMapping
+                                                val startOffset = mapping.transformedToOriginal(
+                                                    layout.getOffsetForPosition(down.position).coerceIn(0, layout.layoutInput.text.length)
+                                                ).coerceIn(0, transcriptText.length)
                                                 var endOffset = startOffset
                                                 val pointerId = down.id
                                                 while (true) {
                                                     val event = awaitPointerEvent(PointerEventPass.Initial)
                                                     val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                                                    endOffset = layout.getOffsetForPosition(change.position).coerceIn(0, transcriptText.length)
+                                                    endOffset = mapping.transformedToOriginal(
+                                                        layout.getOffsetForPosition(change.position).coerceIn(0, layout.layoutInput.text.length)
+                                                    ).coerceIn(0, transcriptText.length)
                                                     change.consume()
                                                     if (!change.pressed) break
                                                 }
-                                                val start = minOf(startOffset, endOffset)
-                                                val end = maxOf(startOffset, endOffset)
-                                                if (end > start) {
+                                                val rawStart = minOf(startOffset, endOffset)
+                                                val rawEnd = maxOf(startOffset, endOffset)
+                                                val snapped = snapTranscriptSelectionToWords(transcriptText, rawStart, rawEnd)
+                                                if (snapped != null) {
+                                                    val start = snapped.first
+                                                    val end = snapped.last + 1
                                                     markSessionEdited()
                                                     if (activeMarkupTool == "pencil") {
-                                                        transcriptHighlights = transcriptHighlights.filterNot { it.start < end && it.end > start && it.colorHex == "__STRIKE__" } +
-                                                            TranscriptHighlight(start, end, "__STRIKE__")
+                                                        transcriptHighlights = mergeAdjacentMarkupRanges(
+                                                            transcriptHighlights, TranscriptHighlight(start, end, "__STRIKE__")
+                                                        )
                                                     } else {
-                                                        val quote = transcriptText.substring(start, end).trim()
-                                                        if (quote.isNotBlank()) {
-                                                            transcriptHighlights = transcriptHighlights.filterNot { it.start < end && it.end > start && it.colorHex != "__STRIKE__" } +
-                                                                TranscriptHighlight(start, end, selectedHighlightColor)
-                                                            meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
+                                                        val sameColorNeighbors = transcriptHighlights.filter {
+                                                            it.colorHex == selectedHighlightColor && it.start <= end && it.end >= start
                                                         }
+                                                        val mergedStart = (sameColorNeighbors.map { it.start } + start).minOrNull() ?: start
+                                                        val mergedEnd = (sameColorNeighbors.map { it.end } + end).maxOrNull() ?: end
+                                                        val mergedQuote = transcriptText.substring(mergedStart, mergedEnd).trim()
+                                                        val oldQuotes = sameColorNeighbors.mapNotNull {
+                                                            if (it.start >= 0 && it.end <= transcriptText.length) transcriptText.substring(it.start, it.end).trim() else null
+                                                        }.filter { it.isNotBlank() }.toSet()
+                                                        transcriptHighlights = mergeAdjacentMarkupRanges(
+                                                            transcriptHighlights, TranscriptHighlight(start, end, selectedHighlightColor)
+                                                        )
+                                                        val retainedNotes = meetingNotes.split("\n").filter {
+                                                            it.isNotBlank() && it !in oldQuotes
+                                                        }
+                                                        meetingNotes = (retainedNotes + mergedQuote).filter { it.isNotBlank() }.distinct().joinToString("\n")
                                                     }
                                                     selectedTranscriptText = ""
                                                     transcriptFieldValue = TextFieldValue(
@@ -1430,8 +1453,8 @@ private fun MeetingNoteHome(
                         IconButton(onClick = { clipboardManager.setText(AnnotatedString(meetingNotes)) }, enabled = meetingNotes.isNotBlank(), modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép nội dung quan trọng", modifier = Modifier.size(20.dp))
                         }
-                        TextButton(onClick = { showSavedNotesDialog = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
-                            Text("Note ${personalReviewNotes.size}", style = MaterialTheme.typography.labelSmall)
+                        TextButton(onClick = { showSavedNotesDialog = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                            Text("Ghi chú (${personalReviewNotes.size})", style = MaterialTheme.typography.labelSmall)
                         }
                         IconButton(onClick = { mainContentExpanded = !mainContentExpanded }) {
                             Icon(if (mainContentExpanded) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
@@ -2831,4 +2854,57 @@ private fun formatDuration(milliseconds: Long): String {
     } else {
         "%.1f giây".format(milliseconds / 1000.0)
     }
+}
+
+/** Expands a drag selection to complete Unicode words, including Vietnamese combining marks. */
+private fun snapTranscriptSelectionToWords(text: String, rawStart: Int, rawEnd: Int): IntRange? {
+    if (text.isEmpty()) return null
+    var start = rawStart.coerceIn(0, text.length)
+    var end = rawEnd.coerceIn(0, text.length)
+    if (end < start) { val swap = start; start = end; end = swap }
+    if (end == start) return null
+    fun isWordCodePoint(codePoint: Int): Boolean {
+        val type = Character.getType(codePoint)
+        return Character.isLetterOrDigit(codePoint) ||
+            type == Character.NON_SPACING_MARK.toInt() ||
+            type == Character.COMBINING_SPACING_MARK.toInt() ||
+            type == Character.ENCLOSING_MARK.toInt()
+    }
+    while (start > 0) {
+        val cp = text.codePointBefore(start)
+        if (!isWordCodePoint(cp)) break
+        start -= Character.charCount(cp)
+    }
+    while (end < text.length) {
+        val cp = text.codePointAt(end)
+        if (!isWordCodePoint(cp)) break
+        end += Character.charCount(cp)
+    }
+    return if (end > start) start until end else null
+}
+
+/** Merges overlapping or directly adjacent ranges of the same markup kind/color only. */
+private fun mergeAdjacentMarkupRanges(
+    existing: List<TranscriptHighlight>,
+    incoming: TranscriptHighlight
+): List<TranscriptHighlight> {
+    var start = incoming.start
+    var end = incoming.end
+    val mergeable = existing.filter { it.colorHex == incoming.colorHex }
+    var changed: Boolean
+    do {
+        changed = false
+        mergeable.forEach { item ->
+            if (item.start <= end && item.end >= start && (item.start < start || item.end > end)) {
+                start = minOf(start, item.start)
+                end = maxOf(end, item.end)
+                changed = true
+            }
+        }
+    } while (changed)
+    val retained = existing.filterNot {
+        it.colorHex == incoming.colorHex && it.start <= end && it.end >= start
+    }
+    return (retained + TranscriptHighlight(start, end, incoming.colorHex))
+        .sortedWith(compareBy<TranscriptHighlight> { it.start }.thenBy { it.end })
 }
