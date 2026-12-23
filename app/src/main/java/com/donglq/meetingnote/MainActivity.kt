@@ -147,6 +147,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
+private data class MarkupUndoSnapshot(
+    val highlights: List<TranscriptHighlight>,
+    val importantContent: String,
+    val hiddenRanges: List<TranscriptHiddenRange>
+)
+
 class MainActivity : ComponentActivity() {
     private var activeRecording: File? = null
     private lateinit var oneDriveAuthManager: OneDriveAuthManager
@@ -689,6 +695,10 @@ private fun MeetingNoteHome(
     var personalReviewNotes by remember { mutableStateOf<List<PersonalReviewNote>>(emptyList()) }
     var transcriptHighlights by remember { mutableStateOf<List<TranscriptHighlight>>(emptyList()) }
     var hiddenTranscriptRanges by remember { mutableStateOf<List<TranscriptHiddenRange>>(emptyList()) }
+    var markupUndoStack by remember { mutableStateOf<List<MarkupUndoSnapshot>>(emptyList()) }
+    val saveMarkupUndo: () -> Unit = {
+        markupUndoStack = (markupUndoStack + MarkupUndoSnapshot(transcriptHighlights.toList(), meetingNotes, hiddenTranscriptRanges.toList())).takeLast(30)
+    }
     var showHiddenTranscript by remember { mutableStateOf(false) }
     var showReviewDialog by remember { mutableStateOf(false) }
     var showSavedNotesDialog by remember { mutableStateOf(false) }
@@ -1116,7 +1126,7 @@ private fun MeetingNoteHome(
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val isWideTablet = maxWidth >= 840.dp && maxWidth > maxHeight
     Column(
-        modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp)
+        modifier = Modifier.fillMaxWidth().fillMaxSize().statusBarsPadding().padding(horizontal = if (isWideTablet) 8.dp else 2.dp, vertical = 4.dp)
             .then(if (isWideTablet) Modifier else Modifier.verticalScroll(rememberScrollState())) ,
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
@@ -1316,16 +1326,25 @@ private fun MeetingNoteHome(
                         }
                         IconButton(onClick = {
                             activeMarkupTool = "note"
-                            val selection = transcriptFieldValue.selection
-                            if (!selection.collapsed) {
-                                selectedTranscriptText = transcriptText.substring(selection.min, selection.max)
-                                reviewNoteDraft = ""
-                                editingReviewNoteIndex = null
-                                showReviewDialog = true
-                            } else showSavedNotesDialog = true
+                            selectedTranscriptText = ""
                         }, modifier = Modifier.size(38.dp)) {
-                            Text("▤", style = MaterialTheme.typography.titleMedium,
-                                color = if (activeMarkupTool == "note") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(Icons.Default.Edit, contentDescription = "Chọn đoạn để ghi chú",
+                                tint = if (activeMarkupTool == "note") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(onClick = {
+                            val previous = markupUndoStack.lastOrNull()
+                            if (previous != null) {
+                                transcriptHighlights = previous.highlights
+                                meetingNotes = previous.importantContent
+                                hiddenTranscriptRanges = previous.hiddenRanges
+                                markupUndoStack = markupUndoStack.dropLast(1)
+                                transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
+                                    if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges))
+                                selectedTranscriptText = ""
+                                markSessionEdited()
+                            }
+                        }, enabled = markupUndoStack.isNotEmpty(), modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Default.Undo, contentDescription = "Hoàn tác thao tác đánh dấu")
                         }
                         FilterChip(selected = fingerMarkupEnabled, onClick = { fingerMarkupEnabled = !fingerMarkupEnabled },
                             label = { Text(if (fingerMarkupEnabled) "Ngón tay: Bật" else "Ngón tay: Tắt") })
@@ -1414,6 +1433,7 @@ private fun MeetingNoteHome(
                                                         editingReviewNoteIndex = null
                                                         showReviewDialog = true
                                                     } else {
+                                                        saveMarkupUndo()
                                                         val erased = transcriptHighlights.filter { it.start < end && it.end > start }
                                                         transcriptHighlights = eraseMarkupRange(transcriptHighlights, start, end)
                                                         if (erased.isEmpty()) {
@@ -1528,6 +1548,7 @@ private fun MeetingNoteHome(
                                 }) {
                                     Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 3.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                                         var itemSelection by remember(index, item) { mutableStateOf(TextFieldValue(item)) }
+                                        var itemTextLayout by remember(index, item) { mutableStateOf<TextLayoutResult?>(null) }
                                         BasicTextField(
                                             value = itemSelection,
                                             onValueChange = { value ->
@@ -1536,9 +1557,33 @@ private fun MeetingNoteHome(
                                                 selectedMainText = if (!range.collapsed) value.text.substring(range.min, range.max).trim() else ""
                                             },
                                             readOnly = true,
-                                            modifier = Modifier.weight(1f).padding(vertical = 5.dp),
+                                            modifier = Modifier.weight(1f).padding(vertical = 5.dp)
+                                                .pointerInput(item, itemTextLayout) {
+                                                    awaitEachGesture {
+                                                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                                        if (down.type != PointerType.Stylus) return@awaitEachGesture
+                                                        val layout = itemTextLayout ?: return@awaitEachGesture
+                                                        val startOffset = layout.getOffsetForPosition(down.position).coerceIn(0, item.length)
+                                                        var endOffset = startOffset
+                                                        val pointerId = down.id
+                                                        while (true) {
+                                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                                            endOffset = layout.getOffsetForPosition(change.position).coerceIn(0, item.length)
+                                                            change.consume()
+                                                            if (!change.pressed) break
+                                                        }
+                                                        val start = minOf(startOffset, endOffset)
+                                                        val end = maxOf(startOffset, endOffset)
+                                                        if (end > start) {
+                                                            itemSelection = itemSelection.copy(selection = TextRange(start, end))
+                                                            selectedMainText = item.substring(start, end).trim()
+                                                        }
+                                                    }
+                                                },
                                             textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
-                                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary)
+                                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                                            onTextLayout = { itemTextLayout = it }
                                         )
                                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(0.dp)) {
                                             IconButton(
@@ -1798,6 +1843,7 @@ private fun MeetingNoteHome(
                             val quote = transcriptText.substring(range.min, range.max).trim()
                             if (quote.isNotBlank()) {
                                 markSessionEdited()
+                                saveMarkupUndo()
                                 transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex)
                                 meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
                                 transcriptFieldValue = TextFieldValue(
@@ -1819,6 +1865,7 @@ private fun MeetingNoteHome(
                         val end = range.max.coerceIn(start, transcriptText.length)
                         if (end > start) {
                             markSessionEdited()
+                            saveMarkupUndo()
                             hiddenTranscriptRanges = if (showHiddenTranscript)
                             hiddenTranscriptRanges.filterNot { it.start < end && it.end > start }
                         else (hiddenTranscriptRanges + TranscriptHiddenRange(start, end)).distinctBy { it.start to it.end }
