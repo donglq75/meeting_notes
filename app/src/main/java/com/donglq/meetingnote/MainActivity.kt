@@ -71,6 +71,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
@@ -695,10 +696,6 @@ private fun MeetingNoteHome(
     var personalReviewNotes by remember { mutableStateOf<List<PersonalReviewNote>>(emptyList()) }
     var transcriptHighlights by remember { mutableStateOf<List<TranscriptHighlight>>(emptyList()) }
     var hiddenTranscriptRanges by remember { mutableStateOf<List<TranscriptHiddenRange>>(emptyList()) }
-    var markupUndoStack by remember { mutableStateOf<List<MarkupUndoSnapshot>>(emptyList()) }
-    val saveMarkupUndo: () -> Unit = {
-        markupUndoStack = (markupUndoStack + MarkupUndoSnapshot(transcriptHighlights.toList(), meetingNotes, hiddenTranscriptRanges.toList())).takeLast(30)
-    }
     var showHiddenTranscript by remember { mutableStateOf(false) }
     var showReviewDialog by remember { mutableStateOf(false) }
     var showSavedNotesDialog by remember { mutableStateOf(false) }
@@ -721,6 +718,10 @@ private fun MeetingNoteHome(
     var transcriptError by remember { mutableStateOf<String?>(null) }
     var meetingTitle by remember { mutableStateOf("") }
     var meetingNotes by remember { mutableStateOf("") }
+    var markupUndoStack by remember { mutableStateOf<List<MarkupUndoSnapshot>>(emptyList()) }
+    val saveMarkupUndo: () -> Unit = {
+        markupUndoStack = (markupUndoStack + MarkupUndoSnapshot(transcriptHighlights.toList(), meetingNotes, hiddenTranscriptRanges.toList())).takeLast(30)
+    }
     var mainContentFieldValue by remember { mutableStateOf(TextFieldValue("")) }
     var selectedMainText by remember { mutableStateOf("") }
     var mainContentExpanded by remember { mutableStateOf(false) }
