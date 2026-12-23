@@ -7,31 +7,39 @@ import org.junit.Test
 
 class ExactMeetingDuplicateTest {
     @Test
-    fun sameTitleAndCompleteContentProduceSameDuplicateKey() {
+    fun sameTitleAndNoteContentProduceSameDuplicateKeyRegardlessOfAudio() {
         assertEquals(
-            exactMeetingDuplicateKey("Họp dự án A", "abc123"),
-            exactMeetingDuplicateKey("Họp dự án A", "ABC123")
+            exactMeetingDuplicateKey("Họp dự án A", "Chốt tiến độ", "#TienDo"),
+            exactMeetingDuplicateKey("Họp dự án A", "Chốt tiến độ", "#TienDo")
         )
     }
 
     @Test
     fun differentTitleIsNotConsideredDuplicateEvenWhenContentMatches() {
         assertNotEquals(
-            exactMeetingDuplicateKey("Họp dự án A", "abc123"),
-            exactMeetingDuplicateKey("Họp dự án B", "abc123")
+            exactMeetingDuplicateKey("Họp dự án A", "Chốt tiến độ"),
+            exactMeetingDuplicateKey("Họp dự án B", "Chốt tiến độ")
         )
     }
 
     @Test
-    fun differentContentIsNotConsideredDuplicateEvenWhenTitleMatches() {
+    fun differentImportantContentIsNotConsideredDuplicateEvenWhenTitleMatches() {
         assertNotEquals(
-            exactMeetingDuplicateKey("Họp dự án A", "abc123"),
-            exactMeetingDuplicateKey("Họp dự án A", "def456")
+            exactMeetingDuplicateKey("Họp dự án A", "Chốt tiến độ"),
+            exactMeetingDuplicateKey("Họp dự án A", "Lùi tiến độ")
         )
     }
 
     @Test
-    fun missingContentFingerprintCannotIdentifyDuplicate() {
-        assertNull(exactMeetingDuplicateKey("Họp dự án A", ""))
+    fun differentHashtagsAreNotConsideredDuplicate() {
+        assertNotEquals(
+            exactMeetingDuplicateKey("Họp dự án A", "Chốt tiến độ", "#TienDo"),
+            exactMeetingDuplicateKey("Họp dự án A", "Chốt tiến độ", "#ChiPhi")
+        )
+    }
+
+    @Test
+    fun emptyImportantContentCannotIdentifyDuplicate() {
+        assertNull(exactMeetingDuplicateKey("Họp dự án A", "   "))
     }
 }
