@@ -175,7 +175,7 @@ internal fun consolidateExactNoteDuplicates(context: Context): Int {
     val groups = sessions.mapNotNull { session ->
         val workspace = loadMeetingWorkspace(context, session.audioUri)
         exactMeetingDuplicateKey(
-            stableMeetingNoteTitle(workspace.title, session.audioName), workspace.notes, workspace.keywords
+            stableMeetingNoteTitle(workspace.title, session.audioName), workspace.notes
         )?.let { it to session }
     }.groupBy({ it.first }, { it.second })
     var removed = 0
