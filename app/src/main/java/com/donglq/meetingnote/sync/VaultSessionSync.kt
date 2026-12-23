@@ -115,14 +115,13 @@ internal class VaultSessionSync(
                 // authenticated payload fingerprint). The fingerprint covers audio,
                 // workspace and transcript; filename and timestamps are not identity.
                 val localNoteIdentity = exactMeetingDuplicateKey(
-                    stableMeetingNoteTitle(workspace.title, audioName), workspace.notes, workspace.keywords
+                    stableMeetingNoteTitle(workspace.title, audioName), workspace.notes
                 )
                 val matchingRemote = remoteManifests.filter { remote ->
                     val remoteWorkspace = remote.manifest.optJSONObject("workspace") ?: JSONObject()
                     exactMeetingDuplicateKey(
                         stableMeetingNoteTitle(remoteWorkspace.optString("title"), remote.manifest.optString("audioName")),
-                        remoteWorkspace.optString("notes"),
-                        remoteWorkspace.optString("keywords")
+                        remoteWorkspace.optString("notes")
                     ) == localNoteIdentity && localNoteIdentity != null
                 }
                 val existing = matchingRemote.maxByOrNull { it.updatedAt }
@@ -1171,7 +1170,7 @@ internal class VaultSessionSync(
     private fun exactDuplicateKeyForLocal(session: com.donglq.meetingnote.SavedMeetingSession): String? {
         val workspace = loadMeetingWorkspace(app, session.audioUri)
         return exactMeetingDuplicateKey(
-            stableMeetingNoteTitle(workspace.title, session.audioName), workspace.notes, workspace.keywords
+            stableMeetingNoteTitle(workspace.title, session.audioName), workspace.notes
         )
     }
 
