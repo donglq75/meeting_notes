@@ -4,14 +4,14 @@ import java.security.MessageDigest
 
 /**
  * Duplicate identity follows the user's note-level rule: exact same title,
- * important-content text and hashtags. Audio bytes and ASR transcript are
+ * important-content text. Audio bytes and ASR transcript are
  * deliberately excluded because two recordings can differ while the note is
  * still an accidental duplicate.
  */
-internal fun exactMeetingDuplicateKey(title: String, notes: String, keywords: String = ""): String? {
+internal fun exactMeetingDuplicateKey(title: String, notes: String): String? {
     if (notes.isBlank()) return null
     val digest = MessageDigest.getInstance("SHA-256")
-    listOf(title, notes, keywords).forEach { value ->
+    listOf(title, notes).forEach { value ->
         val bytes = value.toByteArray(Charsets.UTF_8)
         digest.update(bytes.size.toString().toByteArray(Charsets.US_ASCII))
         digest.update(0.toByte())
