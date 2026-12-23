@@ -66,7 +66,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.Stylus
+import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -1384,7 +1384,7 @@ private fun MeetingNoteHome(
                                 modifier = Modifier.size(38.dp)
                             ) {
                                 Icon(
-                                    if (fingerMarkupEnabled) Icons.Default.TouchApp else Icons.Default.Stylus,
+                                    if (fingerMarkupEnabled) Icons.Default.TouchApp else Icons.Default.Create,
                                     contentDescription = if (fingerMarkupEnabled) "Đang dùng ngón tay; nhấn để chuyển sang S Pen" else "Đang dùng S Pen; nhấn để chuyển sang ngón tay",
                                     tint = if (fingerMarkupEnabled) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF2E7D32)
                                 )
