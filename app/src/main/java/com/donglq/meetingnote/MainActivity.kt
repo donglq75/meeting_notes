@@ -1322,7 +1322,7 @@ private fun MeetingNoteHome(
                                 reviewNoteDraft = ""
                                 editingReviewNoteIndex = null
                                 showReviewDialog = true
-                            }
+                            } else showSavedNotesDialog = true
                         }, modifier = Modifier.size(38.dp)) {
                             Text("▤", style = MaterialTheme.typography.titleMedium,
                                 color = if (activeMarkupTool == "note") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1421,35 +1421,43 @@ private fun MeetingNoteHome(
                                                             }
                                                         }
                                                         transcriptHighlights = eraseMarkupRange(transcriptHighlights, start, end)
-                                                        if (activeMarkupTool != "pencil") {
-                                                            val sameColorNeighbors = transcriptHighlights.filter {
-                                                                it.colorHex == selectedHighlightColor &&
-                                                                    rangesTouchAcrossWhitespace(it.start, it.end, start, end, transcriptText)
+                                                        if (erased.isEmpty()) {
+                                                            if (activeMarkupTool == "pencil") {
+                                                                transcriptHighlights = mergeAdjacentMarkupRanges(
+                                                                    transcriptHighlights, TranscriptHighlight(start, end, "__STRIKE__"), transcriptText
+                                                                )
+                                                            } else {
+                                                                val sameColorNeighbors = transcriptHighlights.filter {
+                                                                    it.colorHex == selectedHighlightColor &&
+                                                                        rangesTouchAcrossWhitespace(it.start, it.end, start, end, transcriptText)
+                                                                }
+                                                                val mergedStart = (sameColorNeighbors.map { it.start } + start).minOrNull() ?: start
+                                                                val mergedEnd = (sameColorNeighbors.map { it.end } + end).maxOrNull() ?: end
+                                                                val mergedQuote = transcriptText.substring(mergedStart, mergedEnd).trim().replace(Regex("\\s+"), " ")
+                                                                val oldQuotes = sameColorNeighbors.mapNotNull {
+                                                                    if (it.start >= 0 && it.end <= transcriptText.length)
+                                                                        transcriptText.substring(it.start, it.end).trim().replace(Regex("\\s+"), " ") else null
+                                                                }.filter { it.isNotBlank() }
+                                                                transcriptHighlights = mergeAdjacentMarkupRanges(
+                                                                    transcriptHighlights, TranscriptHighlight(start, end, selectedHighlightColor), transcriptText
+                                                                )
+                                                                oldQuotes.forEach { oldQuote ->
+                                                                    val oldIndex = retainedNotes.indexOf(oldQuote)
+                                                                    if (oldIndex >= 0) retainedNotes.removeAt(oldIndex)
+                                                                }
+                                                                if (mergedQuote.isNotBlank()) retainedNotes.add(mergedQuote)
                                                             }
-                                                            val mergedStart = (sameColorNeighbors.map { it.start } + start).minOrNull() ?: start
-                                                            val mergedEnd = (sameColorNeighbors.map { it.end } + end).maxOrNull() ?: end
-                                                            val mergedQuote = transcriptText.substring(mergedStart, mergedEnd).trim().replace(Regex("\\s+"), " ")
-                                                            val oldQuotes = sameColorNeighbors.mapNotNull {
-                                                                if (it.start >= 0 && it.end <= transcriptText.length)
-                                                                    transcriptText.substring(it.start, it.end).trim().replace(Regex("\\s+"), " ") else null
-                                                            }.filter { it.isNotBlank() }
-                                                            transcriptHighlights = mergeAdjacentMarkupRanges(
-                                                                transcriptHighlights, TranscriptHighlight(start, end, selectedHighlightColor), transcriptText
-                                                            )
-                                                            oldQuotes.forEach { oldQuote ->
-                                                                val oldIndex = retainedNotes.indexOf(oldQuote)
-                                                                if (oldIndex >= 0) retainedNotes.removeAt(oldIndex)
-                                                            }
-                                                            if (mergedQuote.isNotBlank()) retainedNotes.add(mergedQuote)
                                                         }
                                                         meetingNotes = retainedNotes.filter { it.isNotBlank() }.joinToString("\n")
                                                     }
-                                                    selectedTranscriptText = ""
-                                                    transcriptFieldValue = TextFieldValue(
-                                                        buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
-                                                            if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges),
-                                                        selection = TextRange(start)
-                                                    )
+                                                    if (activeMarkupTool != "note") {
+                                                        selectedTranscriptText = ""
+                                                        transcriptFieldValue = TextFieldValue(
+                                                            buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
+                                                                if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges),
+                                                            selection = TextRange(start)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         },
@@ -1486,9 +1494,6 @@ private fun MeetingNoteHome(
                         Text("NỘI DUNG QUAN TRỌNG", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
                         IconButton(onClick = { clipboardManager.setText(AnnotatedString(meetingNotes)) }, enabled = meetingNotes.isNotBlank(), modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép nội dung quan trọng", modifier = Modifier.size(20.dp))
-                        }
-                        TextButton(onClick = { showSavedNotesDialog = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                            Text("Ghi chú (${personalReviewNotes.size})", style = MaterialTheme.typography.labelSmall)
                         }
                         IconButton(onClick = { mainContentExpanded = !mainContentExpanded }) {
                             Icon(if (mainContentExpanded) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
