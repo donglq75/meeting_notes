@@ -157,7 +157,9 @@ internal fun listSavedMeetingSessions(context: Context): List<SavedMeetingSessio
             }
         }
 
-    return sessions.values.filterNot { DeletedSessionStore.isDeletedUri(context, it.audioUri) }.sortedByDescending { it.updatedAt }
+    return sessions.values
+        .filterNot { DeletedSessionStore.isDeletedUri(context, it.audioUri) }
+        .sortedWith(compareByDescending<SavedMeetingSession> { it.createdAt }.thenByDescending { it.updatedAt })
 }
 
 internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWorkspace {
