@@ -1392,7 +1392,17 @@ private fun MeetingNoteHome(
                     } else {
                         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             meetingNotes.split("\n").filter { it.isNotBlank() }.forEachIndexed { index, item ->
-                                Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().clickable {
+                                val matchingItemHighlights = transcriptHighlights.filter { highlight ->
+                                    highlight.colorHex != "__STRIKE__" && highlight.start >= 0 && highlight.end <= transcriptText.length &&
+                                        transcriptText.substring(highlight.start, highlight.end).trim() == item
+                                }
+                                val matchingOccurrence = meetingNotes.split("\n").filter { it.isNotBlank() }
+                                    .take(index + 1).count { it == item } - 1
+                                val linkedHighlight = matchingItemHighlights.getOrNull(matchingOccurrence.coerceAtLeast(0))
+                                val linkedColor = linkedHighlight?.let {
+                                    runCatching { Color(android.graphics.Color.parseColor(it.colorHex)).copy(alpha = 0.24f) }.getOrNull()
+                                }
+                                Surface(color = linkedColor ?: MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().clickable {
                                     val matchingHighlights = transcriptHighlights.filter { highlight ->
                                         highlight.start >= 0 && highlight.end <= transcriptText.length &&
                                             transcriptText.substring(highlight.start, highlight.end).trim() == item
