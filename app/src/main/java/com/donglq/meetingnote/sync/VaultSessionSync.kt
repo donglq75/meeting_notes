@@ -84,11 +84,33 @@ internal class VaultSessionSync(
             val deletedIds = DeletedSessionStore.deletedSessionIds(app)
             val remoteManifests = findRemoteManifests(provider, key)
                 .filterNot { it.sessionId in deletedIds }
+            val createdAt = localMeta?.createdAt?.takeIf { it > 0L }
+                ?: com.donglq.meetingnote.meetingCreatedAt(audioName, audioUri.toString()).takeIf { it > 0L }
+                ?: System.currentTimeMillis()
+            if (localMeta == null) {
+                // A prior build could upload the same local recording again after its
+                // URI-to-session metadata was lost. Re-link only when the authenticated
+                // payload fingerprint, audio length, normalized filename and creation
+                // time all agree; title alone is never an identity key.
+                val matchingRemote = remoteManifests.filter { remote ->
+                    val remoteCreatedAt = remote.manifest.optLong("createdAt", 0L)
+                    remote.manifest.optString("contentFingerprint") == fingerprint &&
+                        remote.manifest.optLong("audioLength", -1L) == audio.size.toLong() &&
+                        safeName(remote.manifest.optString("audioName")) == safeName(audioName) &&
+                        createdAt > 0L && remoteCreatedAt > 0L &&
+                        kotlin.math.abs(remoteCreatedAt - createdAt) <= 5_000L
+                }
+                val existing = matchingRemote.maxByOrNull { it.updatedAt }
+                if (existing != null) {
+                    writeSyncMetadata(audioUri.toString(),
+                        SyncMetadata(existing.sessionId, existing.revision, fingerprint, createdAt))
+                    return@withContext "linked-existing"
+                }
+            }
             val sessionId: String
             val nextRevision: Long
             if (localMeta == null) {
-                // A new local meeting is always a new logical session, even when its
-                // audio and notes are byte-for-byte identical to another meeting.
+                // No strongly matching remote session exists; create a new logical session.
                 sessionId = newObjectId()
                 nextRevision = 1L
             } else {
@@ -127,9 +149,6 @@ internal class VaultSessionSync(
                 }
             }
 
-            val createdAt = localMeta?.createdAt?.takeIf { it > 0L }
-                ?: com.donglq.meetingnote.meetingCreatedAt(audioName, audioUri.toString()).takeIf { it > 0L }
-                ?: System.currentTimeMillis()
             val manifest = JSONObject()
                 .put("format", "MN-SESSION-2")
                 .put("sessionId", sessionId)
@@ -358,6 +377,19 @@ internal class VaultSessionSync(
             val localMetadata = localSessions.mapNotNull { session ->
                 readSyncMetadata(session.audioUri)?.let { session.audioUri to it.sessionId }
             }.toMap()
+            // A remote alias with a different random session ID must not be imported
+            // as a second local note when the complete authenticated payload, source
+            // filename and creation timestamp already identify a local record.
+            fun duplicateIdentity(fingerprint: String, createdAt: Long, audioName: String): String? {
+                if (fingerprint.isBlank() || createdAt <= 0L) return null
+                return fingerprint + "|" + createdAt + "|" + safeName(audioName).lowercase()
+            }
+            val localDuplicateIdentities = localSessions.mapNotNull { session ->
+                val metadata = readSyncMetadata(session.audioUri) ?: return@mapNotNull null
+                duplicateIdentity(metadata.fingerprint.orEmpty(),
+                    metadata.createdAt.takeIf { it > 0L } ?: session.createdAt,
+                    session.audioName)
+            }.toMutableSet()
             val localIds = localMetadata.values.toSet()
             val deletedSessionIds = DeletedSessionStore.deletedSessionIds(app)
             var imported = 0
@@ -428,9 +460,20 @@ internal class VaultSessionSync(
                     continue
                 }
                 remoteOnly++
+                val identity = duplicateIdentity(
+                    selected.manifest.optString("contentFingerprint"),
+                    selected.manifest.optLong("createdAt", 0L),
+                    selected.manifest.optString("audioName")
+                )
+                if (identity != null && identity in localDuplicateIdentities) {
+                    alreadyPresent++
+                    onDiagnostic("Bỏ qua phiên OneDrive có nội dung, tên tệp và thời điểm tạo trùng khớp bản ghi cục bộ; không tạo note thứ hai.")
+                    continue
+                }
                 runCatching { restoreSelected(selected, null, key, provider) }
                     .onSuccess { restored ->
                         imported++
+                        identity?.let(localDuplicateIdentities::add)
                         consolidated += consolidateExactAudioDuplicates(
                             restored.audioUri.toString(), restored.transcript
                         )
