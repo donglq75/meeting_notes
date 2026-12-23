@@ -96,6 +96,7 @@ internal class VaultSessionSync(
                 onDiagnostic("Đã tách liên kết Vault cũ bị trùng ID cho một note khác; sẽ tải note này lên như phiên riêng.")
             }
             val fingerprint = sessionFingerprint(audio, workspace, transcript)
+            val exactDuplicateKey = exactMeetingDuplicateKey(workspace.title, fingerprint)
             if (localMeta?.fingerprint == fingerprint) return@withContext "unchanged"
             if (localMeta != null) {
                 onDiagnostic("Phiên …${localMeta.sessionId.takeLast(8)} cần cập nhật revision ${localMeta.revision}: fingerprint nội dung note/transcript đã thay đổi.")
@@ -109,22 +110,18 @@ internal class VaultSessionSync(
                 ?: com.donglq.meetingnote.meetingCreatedAt(audioName, audioUri.toString()).takeIf { it > 0L }
                 ?: System.currentTimeMillis()
             if (localMeta == null) {
-                // A prior build could upload the same local recording again after its
-                // URI-to-session metadata was lost. Re-link only when the authenticated
-                // payload fingerprint, audio length, normalized filename and creation
-                // time all agree; title alone is never an identity key.
+                // Exact duplicate identity is the pair (meeting title, complete
+                // authenticated payload fingerprint). The fingerprint covers audio,
+                // workspace and transcript; filename and timestamps are not identity.
                 val matchingRemote = remoteManifests.filter { remote ->
-                    val remoteCreatedAt = remote.manifest.optLong("createdAt", 0L)
                     remote.manifest.optString("contentFingerprint") == fingerprint &&
-                        remote.manifest.optLong("audioLength", -1L) == audio.size.toLong() &&
-                        safeName(remote.manifest.optString("audioName")) == safeName(audioName) &&
-                        createdAt > 0L && remoteCreatedAt > 0L &&
-                        kotlin.math.abs(remoteCreatedAt - createdAt) <= 5_000L
+                        remote.manifest.optJSONObject("workspace")?.optString("title").orEmpty() == workspace.title
                 }
                 val existing = matchingRemote.maxByOrNull { it.updatedAt }
                 if (existing != null) {
                     writeSyncMetadata(audioUri.toString(),
                         SyncMetadata(existing.sessionId, existing.revision, fingerprint, createdAt))
+                    onDiagnostic("Chặn bản ghi trùng hoàn toàn tên và nội dung; liên kết với phiên Vault đã có.")
                     return@withContext "linked-existing"
                 }
             }
@@ -394,22 +391,21 @@ internal class VaultSessionSync(
             val remote = findRemoteManifests(provider, key)
             // Compare the actual local meeting list with Vault-linked session IDs.
             // A local-only session has no sync metadata and is never uploaded or deleted by this scan.
+            val localDeduplicated = consolidateExactLocalDuplicates()
+            if (localDeduplicated > 0) {
+                onDiagnostic("Đã loại $localDeduplicated bản ghi trùng hoàn toàn tên và nội dung trên thiết bị.")
+            }
             val localSessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
             val localMetadata = localSessions.mapNotNull { session ->
                 readSyncMetadata(session.audioUri)?.let { session.audioUri to it.sessionId }
             }.toMap()
-            // A remote alias with a different random session ID must not be imported
-            // as a second local note when the complete authenticated payload, source
-            // filename and creation timestamp already identify a local record.
-            fun duplicateIdentity(fingerprint: String, createdAt: Long, audioName: String): String? {
-                if (fingerprint.isBlank() || createdAt <= 0L) return null
-                return fingerprint + "|" + createdAt + "|" + safeName(audioName).lowercase()
-            }
+            // contentFingerprint is computed over the complete audio + workspace
+            // (including title) + transcript. Do not add filename or timestamp:
+            // identical complete notes must collapse even if their local URIs differ.
+            fun duplicateIdentity(title: String, fingerprint: String): String? =
+                exactMeetingDuplicateKey(title, fingerprint)
             val localDuplicateIdentities = localSessions.mapNotNull { session ->
-                val metadata = readSyncMetadata(session.audioUri) ?: return@mapNotNull null
-                duplicateIdentity(metadata.fingerprint.orEmpty(),
-                    metadata.createdAt.takeIf { it > 0L } ?: session.createdAt,
-                    session.audioName)
+                exactDuplicateKeyForLocal(session.audioUri)
             }.toMutableSet()
             val localIds = localMetadata.values.toSet()
             val deletedSessionIds = DeletedSessionStore.deletedSessionIds(app)
@@ -465,7 +461,17 @@ internal class VaultSessionSync(
             var refreshed = 0
             var consolidated = 0
             var restoreChecked = 0
+            val processedRemoteExactContent = mutableSetOf<String>()
             for ((sessionId, selected) in sessionEntries) {
+                val identity = duplicateIdentity(
+                    selected.manifest.optJSONObject("workspace")?.optString("title").orEmpty(),
+                    selected.manifest.optString("contentFingerprint")
+                )
+                if (identity != null && !processedRemoteExactContent.add(identity)) {
+                    alreadyPresent++
+                    onDiagnostic("Bỏ qua manifest trùng hoàn toàn tên và nội dung với một phiên đã đối chiếu.")
+                    continue
+                }
                 restoreChecked++
                 onDiagnostic("Đang đối chiếu phiên cục bộ/OneDrive $restoreChecked/${sessionEntries.size}…")
                 val linkedLocals = localSessions.filter { localMetadata[it.audioUri] == sessionId }
@@ -497,14 +503,9 @@ internal class VaultSessionSync(
                     continue
                 }
                 remoteOnly++
-                val identity = duplicateIdentity(
-                    selected.manifest.optString("contentFingerprint"),
-                    selected.manifest.optLong("createdAt", 0L),
-                    selected.manifest.optString("audioName")
-                )
                 if (identity != null && identity in localDuplicateIdentities) {
                     alreadyPresent++
-                    onDiagnostic("Bỏ qua phiên OneDrive có nội dung, tên tệp và thời điểm tạo trùng khớp bản ghi cục bộ; không tạo note thứ hai.")
+                    onDiagnostic("Bỏ qua phiên OneDrive vì đã có note trùng hoàn toàn tên và nội dung trên thiết bị.")
                     continue
                 }
                 runCatching { restoreSelected(selected, null, key, provider) }
@@ -1161,6 +1162,48 @@ internal class VaultSessionSync(
     )
 
     /**
+     * Computes the exact duplicate key from the current on-device payload, not stale
+     * sync metadata. The title is kept as a separate identity dimension; the content
+     * fingerprint covers audio bytes, all workspace fields and transcript segments.
+     */
+    private fun exactDuplicateKeyForLocal(audioUri: String): String? = runCatching {
+        val audio = app.contentResolver.openInputStream(Uri.parse(audioUri))?.use { it.readBytes() }
+            ?: return@runCatching null
+        if (audio.isEmpty()) return@runCatching null
+        val workspace = loadMeetingWorkspace(app, audioUri)
+        val fingerprint = sessionFingerprint(audio, workspace, readTranscriptDraft(audioUri))
+        exactMeetingDuplicateKey(workspace.title, fingerprint)
+    }.getOrNull()
+
+    /**
+     * Removes only exact duplicates: identical title AND identical full payload.
+     * A linked record is preferred as canonical so we retain its Vault relationship.
+     * No deletion tombstone is written because this is duplicate cleanup, not a user delete.
+     */
+    private fun consolidateExactLocalDuplicates(): Int {
+        val sessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
+        val keyed = sessions.mapNotNull { session ->
+            exactDuplicateKeyForLocal(session.audioUri)?.let { it to session }
+        }.groupBy({ it.first }, { it.second })
+        var removed = 0
+        for ((_, duplicates) in keyed) {
+            if (duplicates.size < 2) continue
+            val canonical = duplicates.sortedWith(
+                compareByDescending<com.donglq.meetingnote.SavedMeetingSession> {
+                    readSyncMetadata(it.audioUri) != null
+                }.thenBy { it.createdAt }
+                    .thenBy { it.audioUri }
+            ).first()
+            for (duplicate in duplicates) {
+                if (duplicate.audioUri == canonical.audioUri) continue
+                deleteSavedMeetingSession(app, duplicate.audioUri)
+                removed++
+            }
+        }
+        return removed
+    }
+
+    /**
      * When two local records contain byte-identical audio from the same meeting,
      * keep the record linked to the selected Vault session and merge the other
      * workspace into it before removing the duplicate local record. No tombstone
@@ -1169,53 +1212,7 @@ internal class VaultSessionSync(
     private fun consolidateExactAudioDuplicates(
         canonicalAudioUri: String,
         canonicalTranscript: List<TranscriptSegment>
-    ): Int {
-        val canonicalUri = Uri.parse(canonicalAudioUri)
-        val canonicalDigest = audioDigest(canonicalUri) ?: return 0
-        val canonicalMetadata = readSyncMetadata(canonicalAudioUri) ?: return 0
-        val canonicalCreatedAt = canonicalMetadata.createdAt
-        if (canonicalMetadata.sessionId.isBlank()) return 0
-        var canonicalWorkspace = loadMeetingWorkspace(app, canonicalAudioUri)
-        var removed = 0
-        val current = com.donglq.meetingnote.listSavedMeetingSessions(app)
-        for (candidate in current) {
-            if (candidate.audioUri == canonicalAudioUri) continue
-            val candidateMetadata = readSyncMetadata(candidate.audioUri) ?: continue
-            // Do not collapse two distinct Vault sessions even if their audio happens
-            // to be identical. Only duplicate local URIs linked to the same session ID
-            // are eligible for cleanup.
-            if (candidateMetadata.sessionId != canonicalMetadata.sessionId) continue
-            val candidateCreatedAt = candidateMetadata.createdAt.takeIf { it > 0L }
-                ?: candidate.createdAt
-            if (canonicalCreatedAt <= 0L || candidateCreatedAt <= 0L ||
-                kotlin.math.abs(canonicalCreatedAt - candidateCreatedAt) > 5_000L) continue
-            fun normalizedName(value: String) = value
-                .replace(Regex("^Restored_[0-9a-fA-F]{8}_"), "")
-                .trim().lowercase()
-            val canonicalName = Uri.parse(canonicalAudioUri).lastPathSegment.orEmpty()
-            if (normalizedName(canonicalName) != normalizedName(candidate.audioName)) continue
-            val otherDigest = audioDigest(Uri.parse(candidate.audioUri)) ?: continue
-            if (!MessageDigest.isEqual(canonicalDigest, otherDigest)) continue
-
-            // Keep the tablet/Vault workspace as primary, but preserve any distinct
-            // local notes, annotations, highlights, review notes and transcript segments.
-            val secondary = loadMeetingWorkspace(app, candidate.audioUri)
-            canonicalWorkspace = mergeWorkspaces(canonicalWorkspace, secondary)
-            saveMeetingWorkspace(app, canonicalAudioUri, canonicalWorkspace, canonicalCreatedAt)
-            val mergedTranscript = (canonicalTranscript + readTranscriptDraft(candidate.audioUri))
-                .distinct().sortedBy { it.startMs }
-            if (mergedTranscript.isNotEmpty()) {
-                saveTranscriptDraft(canonicalAudioUri, canonicalName, mergedTranscript, canonicalCreatedAt)
-            } else if (candidate.hasTranscript) {
-                // Do not discard a transcript that could not be read/merged.
-                continue
-            }
-            deleteSavedMeetingSession(app, candidate.audioUri)
-            removed++
-            onDiagnostic("Đã hợp nhất bản ghi trùng audio vào phiên Vault …${readSyncMetadata(canonicalAudioUri)?.sessionId?.takeLast(8) ?: "?"}.")
-        }
-        return removed
-    }
+    ): Int = consolidateExactLocalDuplicates()
 
     private fun audioDigest(uri: Uri): ByteArray? {
         return runCatching {
