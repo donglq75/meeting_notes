@@ -112,10 +112,16 @@ internal class VaultSessionSync(
                 // Exact duplicate identity is the pair (meeting title, complete
                 // authenticated payload fingerprint). The fingerprint covers audio,
                 // workspace and transcript; filename and timestamps are not identity.
+                val localNoteIdentity = exactMeetingDuplicateKey(
+                    workspace.title.ifBlank { audioName }, workspace.notes, workspace.keywords
+                )
                 val matchingRemote = remoteManifests.filter { remote ->
-                    remote.manifest.optString("contentFingerprint") == fingerprint &&
-                        remote.manifest.optJSONObject("workspace")?.optString("title").orEmpty()
-                            .ifBlank { remote.manifest.optString("audioName") } == workspace.title.ifBlank { audioName }
+                    val remoteWorkspace = remote.manifest.optJSONObject("workspace") ?: JSONObject()
+                    exactMeetingDuplicateKey(
+                        remoteWorkspace.optString("title").ifBlank { remote.manifest.optString("audioName") },
+                        remoteWorkspace.optString("notes"),
+                        remoteWorkspace.optString("keywords")
+                    ) == localNoteIdentity && localNoteIdentity != null
                 }
                 val existing = matchingRemote.maxByOrNull { it.updatedAt }
                 if (existing != null) {
@@ -463,10 +469,11 @@ internal class VaultSessionSync(
             var restoreChecked = 0
             val processedRemoteExactContent = mutableSetOf<String>()
             for ((sessionId, selected) in sessionEntries) {
-                val identity = duplicateIdentity(
-                    selected.manifest.optJSONObject("workspace")?.optString("title").orEmpty()
-                        .ifBlank { selected.manifest.optString("audioName") },
-                    selected.manifest.optString("contentFingerprint")
+                val selectedWorkspace = selected.manifest.optJSONObject("workspace") ?: JSONObject()
+                val identity = exactMeetingDuplicateKey(
+                    selectedWorkspace.optString("title").ifBlank { selected.manifest.optString("audioName") },
+                    selectedWorkspace.optString("notes"),
+                    selectedWorkspace.optString("keywords")
                 )
                 if (identity != null && !processedRemoteExactContent.add(identity)) {
                     alreadyPresent++
@@ -1172,8 +1179,9 @@ internal class VaultSessionSync(
             ?: return@runCatching null
         if (audio.isEmpty()) return@runCatching null
         val workspace = loadMeetingWorkspace(app, session.audioUri)
-        val fingerprint = sessionFingerprint(audio, workspace, readTranscriptDraft(session.audioUri))
-        exactMeetingDuplicateKey(workspace.title.ifBlank { session.audioName }, fingerprint)
+        exactMeetingDuplicateKey(
+            workspace.title.ifBlank { session.audioName }, workspace.notes, workspace.keywords
+        )
     }.getOrNull()
 
     /**
