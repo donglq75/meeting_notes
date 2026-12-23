@@ -72,6 +72,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
@@ -719,8 +720,13 @@ private fun MeetingNoteHome(
     var meetingTitle by remember { mutableStateOf("") }
     var meetingNotes by remember { mutableStateOf("") }
     var markupUndoStack by remember { mutableStateOf<List<MarkupUndoSnapshot>>(emptyList()) }
+    var markupRedoStack by remember { mutableStateOf<List<MarkupUndoSnapshot>>(emptyList()) }
+    val currentMarkupSnapshot: () -> MarkupUndoSnapshot = {
+        MarkupUndoSnapshot(transcriptHighlights.toList(), meetingNotes, hiddenTranscriptRanges.toList())
+    }
     val saveMarkupUndo: () -> Unit = {
-        markupUndoStack = (markupUndoStack + MarkupUndoSnapshot(transcriptHighlights.toList(), meetingNotes, hiddenTranscriptRanges.toList())).takeLast(30)
+        markupUndoStack = (markupUndoStack + currentMarkupSnapshot()).takeLast(30)
+        markupRedoStack = emptyList()
     }
     var mainContentFieldValue by remember { mutableStateOf(TextFieldValue("")) }
     var selectedMainText by remember { mutableStateOf("") }
@@ -1126,9 +1132,10 @@ private fun MeetingNoteHome(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val isWideTablet = maxWidth >= 840.dp && maxWidth > maxHeight
+    val isTabletPortrait = maxWidth >= 600.dp && maxHeight > maxWidth
     Column(
-        modifier = Modifier.fillMaxWidth().fillMaxSize().statusBarsPadding().padding(horizontal = if (isWideTablet) 8.dp else 2.dp, vertical = 4.dp)
-            .then(if (isWideTablet) Modifier else Modifier.verticalScroll(rememberScrollState())) ,
+        modifier = Modifier.fillMaxWidth().fillMaxSize().statusBarsPadding().padding(horizontal = if (isWideTablet || isTabletPortrait) 8.dp else 2.dp, vertical = 4.dp)
+            .then(if (isWideTablet || isTabletPortrait) Modifier else Modifier.verticalScroll(rememberScrollState())) ,
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1306,7 +1313,7 @@ private fun MeetingNoteHome(
         }
 
     val transcriptPanel: @Composable () -> Unit = {
-            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else Modifier.height(if (transcriptExpanded) 440.dp else 280.dp)), shape = RoundedCornerShape(10.dp)) {
+            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(if (transcriptExpanded) 440.dp else 280.dp)), shape = RoundedCornerShape(10.dp)) {
                 Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("NỘI DUNG GỐC", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
@@ -1335,6 +1342,7 @@ private fun MeetingNoteHome(
                         IconButton(onClick = {
                             val previous = markupUndoStack.lastOrNull()
                             if (previous != null) {
+                                markupRedoStack = (markupRedoStack + currentMarkupSnapshot()).takeLast(30)
                                 transcriptHighlights = previous.highlights
                                 meetingNotes = previous.importantContent
                                 hiddenTranscriptRanges = previous.hiddenRanges
@@ -1346,6 +1354,22 @@ private fun MeetingNoteHome(
                             }
                         }, enabled = markupUndoStack.isNotEmpty(), modifier = Modifier.size(38.dp)) {
                             Icon(Icons.Default.Undo, contentDescription = "Hoàn tác thao tác đánh dấu")
+                        }
+                        IconButton(onClick = {
+                            val next = markupRedoStack.lastOrNull()
+                            if (next != null) {
+                                markupUndoStack = (markupUndoStack + currentMarkupSnapshot()).takeLast(30)
+                                transcriptHighlights = next.highlights
+                                meetingNotes = next.importantContent
+                                hiddenTranscriptRanges = next.hiddenRanges
+                                markupRedoStack = markupRedoStack.dropLast(1)
+                                transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
+                                    if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges))
+                                selectedTranscriptText = ""
+                                markSessionEdited()
+                            }
+                        }, enabled = markupRedoStack.isNotEmpty(), modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Default.Redo, contentDescription = "Làm lại thao tác đánh dấu")
                         }
                         FilterChip(selected = fingerMarkupEnabled, onClick = { fingerMarkupEnabled = !fingerMarkupEnabled },
                             label = { Text(if (fingerMarkupEnabled) "Ngón tay: Bật" else "Ngón tay: Tắt") })
@@ -1497,7 +1521,7 @@ private fun MeetingNoteHome(
     }
 
     val importantPanel: @Composable () -> Unit = {
-            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else Modifier.height(if (mainContentExpanded) 440.dp else 220.dp)), shape = RoundedCornerShape(10.dp)) {
+            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(if (mainContentExpanded) 440.dp else 220.dp)), shape = RoundedCornerShape(10.dp)) {
                 Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("NỘI DUNG QUAN TRỌNG", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
@@ -1574,9 +1598,10 @@ private fun MeetingNoteHome(
                                                             change.consume()
                                                             if (!change.pressed) break
                                                         }
-                                                        val start = minOf(startOffset, endOffset)
-                                                        val end = maxOf(startOffset, endOffset)
-                                                        if (end > start) {
+                                                        val snapped = snapTranscriptSelectionToWords(item, minOf(startOffset, endOffset), maxOf(startOffset, endOffset))
+                                                        if (snapped != null) {
+                                                            val start = snapped.first
+                                                            val end = snapped.last + 1
                                                             itemSelection = itemSelection.copy(selection = TextRange(start, end))
                                                             selectedMainText = item.substring(start, end).trim()
                                                         }
@@ -1690,6 +1715,12 @@ private fun MeetingNoteHome(
                 Box(Modifier.weight(0.68f).fillMaxWidth()) { importantPanel() }
                 Box(Modifier.weight(0.32f).fillMaxWidth()) { hashtagsPanel() }
             }
+        }
+    } else if (isTabletPortrait && activeWorkspacePage == "workspace") {
+        Column(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.weight(0.48f).fillMaxWidth()) { transcriptPanel() }
+            Box(Modifier.weight(0.34f).fillMaxWidth()) { importantPanel() }
+            Box(Modifier.weight(0.18f).fillMaxWidth()) { hashtagsPanel() }
         }
     } else {
         transcriptPanel()
