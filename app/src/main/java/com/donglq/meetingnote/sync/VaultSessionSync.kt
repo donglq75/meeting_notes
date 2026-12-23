@@ -32,6 +32,28 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 
+
+internal fun workspaceToJson(w: MeetingWorkspace) = JSONObject()
+    .put("title", w.title).put("notes", w.notes).put("keywords", w.keywords)
+    .put("timedNotes", JSONArray().apply { w.timedNotes.forEach {
+        put(JSONObject().put("timestampMs", it.timestampMs).put("text", it.text))
+    } })
+    .put("segmentAnnotations", JSONObject().apply { w.segmentAnnotations.toSortedMap().forEach { (k, v) ->
+        put(k, JSONObject().put("note", v.note).put("category", v.category)
+            .put("highlighted", v.highlighted).put("hashtags", v.hashtags))
+    } })
+    .put("personalReviewNotes", JSONArray().apply { w.personalReviewNotes.forEach {
+        put(JSONObject().put("quote", it.quote).put("type", it.type).put("note", it.note)
+            .put("anchorStart", it.anchorStart).put("anchorEnd", it.anchorEnd)
+            .put("anchorContext", it.anchorContext))
+    } })
+    .put("transcriptHighlights", JSONArray().apply { w.transcriptHighlights.forEach {
+        put(JSONObject().put("start", it.start).put("end", it.end).put("colorHex", it.colorHex))
+    } })
+    .put("hiddenTranscriptRanges", JSONArray().apply { w.hiddenTranscriptRanges.forEach {
+        put(JSONObject().put("start", it.start).put("end", it.end))
+    } })
+
 /**
  * Full meeting-session sync. Every audio chunk and the final manifest is encrypted
  * independently; the manifest is uploaded last and is the commit point.
@@ -1273,27 +1295,6 @@ internal class VaultSessionSync(
             })
         File(directory, "draft_$key.json").writeText(json.toString(), Charsets.UTF_8)
     }
-
-    internal fun workspaceToJson(w: MeetingWorkspace) = JSONObject()
-        .put("title", w.title).put("notes", w.notes).put("keywords", w.keywords)
-        .put("timedNotes", JSONArray().apply { w.timedNotes.forEach {
-            put(JSONObject().put("timestampMs", it.timestampMs).put("text", it.text))
-        } })
-        .put("segmentAnnotations", JSONObject().apply { w.segmentAnnotations.toSortedMap().forEach { (k, v) ->
-            put(k, JSONObject().put("note", v.note).put("category", v.category)
-                .put("highlighted", v.highlighted).put("hashtags", v.hashtags))
-        } })
-        .put("personalReviewNotes", JSONArray().apply { w.personalReviewNotes.forEach {
-            put(JSONObject().put("quote", it.quote).put("type", it.type).put("note", it.note)
-                .put("anchorStart", it.anchorStart).put("anchorEnd", it.anchorEnd)
-                .put("anchorContext", it.anchorContext))
-        } })
-        .put("transcriptHighlights", JSONArray().apply { w.transcriptHighlights.forEach {
-            put(JSONObject().put("start", it.start).put("end", it.end).put("colorHex", it.colorHex))
-        } })
-        .put("hiddenTranscriptRanges", JSONArray().apply { w.hiddenTranscriptRanges.forEach {
-            put(JSONObject().put("start", it.start).put("end", it.end))
-        } })
 
     private fun workspaceFromJson(root: JSONObject): MeetingWorkspace {
         val annotations = linkedMapOf<String, SegmentAnnotation>()
