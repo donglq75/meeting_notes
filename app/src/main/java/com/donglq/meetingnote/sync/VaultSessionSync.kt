@@ -628,11 +628,10 @@ internal class VaultSessionSync(
                 if (marker.optString("format") != "MN-DELETE-1") continue
                 val sessionId = marker.optString("sessionId")
                 val fingerprint = marker.optString("fingerprint")
-                // A URI-linked local tombstone can survive without a Vault session ID
-                // (for example, after legacy metadata loss). Its fingerprint is still
-                // sufficient to suppress matching remote aliases on every other device.
-                if (sessionId.isBlank() && fingerprint.isBlank()) continue
                 val uriHash = marker.optString("uriHash")
+                // Preserve URI-only legacy markers too. They cannot match a remote
+                // manifest alias, but dropping them would lose deletion history.
+                if (sessionId.isBlank() && fingerprint.isBlank() && uriHash.isBlank()) continue
                 remoteMarkers += DeletionMarkerIdentity(sessionId, uriHash, fingerprint)
                 remoteMarkerCount++
                 if (sessionId.isNotBlank()) remoteDeletedIds += sessionId
