@@ -51,7 +51,7 @@ class TranscriptMarkupTest {
     }
 
     @Test fun highlightsAcrossNewlineMergeIntoOneRange() {
-        val text = "ý kiến đầu\\ný kiến sau"
+        val text = "ý kiến đầu\ný kiến sau"
         val existing = listOf(TranscriptHighlight(0, 10, "#3988E8"))
         assertEquals(
             listOf(TranscriptHighlight(0, text.length, "#3988E8")),
