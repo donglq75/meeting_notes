@@ -85,10 +85,7 @@ internal object DeletedSessionStore {
 
     @Synchronized
     fun add(context: Context, item: Tombstone) {
-        val merged = (all(context).filterNot {
-            (item.sessionId.isNotBlank() && it.sessionId == item.sessionId) ||
-                (item.uriHash.isNotBlank() && it.uriHash == item.uriHash)
-        } + item)
+        val merged = mergeDeletionTombstones(all(context), item)
         file(context).writeText(JSONObject().put("items", JSONArray().apply {
             merged.forEach { tombstone ->
                 put(JSONObject().put("sessionId", tombstone.sessionId)
@@ -109,4 +106,36 @@ internal object DeletedSessionStore {
 
     fun deletedSessionIds(context: Context): Set<String> =
         all(context).mapNotNull { it.sessionId.takeIf(String::isNotBlank) }.toSet()
+}
+
+
+/**
+ * Merge a weaker copy of a deletion marker without discarding identity fields
+ * already learned locally. In particular, an old cloud marker with the same
+ * sessionId but an empty fingerprint must never erase a locally-known fingerprint.
+ */
+internal fun mergeDeletionTombstones(
+    existing: List<DeletedSessionStore.Tombstone>,
+    item: DeletedSessionStore.Tombstone
+): List<DeletedSessionStore.Tombstone> {
+    val sessionIndex = item.sessionId.takeIf { it.isNotBlank() }
+        ?.let { id -> existing.indexOfFirst { it.sessionId == id } }
+        ?: -1
+    val uriIndex = if (sessionIndex >= 0 || item.uriHash.isBlank()) -1 else {
+        existing.indexOfFirst {
+            it.uriHash == item.uriHash &&
+                (it.sessionId.isBlank() || item.sessionId.isBlank())
+        }
+    }
+    val index = if (sessionIndex >= 0) sessionIndex else uriIndex
+    if (index < 0) return existing + item
+
+    val old = existing[index]
+    val merged = old.copy(
+        sessionId = item.sessionId.ifBlank { old.sessionId },
+        uriHash = item.uriHash.ifBlank { old.uriHash },
+        deletedAt = maxOf(old.deletedAt, item.deletedAt),
+        fingerprint = item.fingerprint.ifBlank { old.fingerprint }
+    )
+    return existing.toMutableList().also { it[index] = merged }
 }
