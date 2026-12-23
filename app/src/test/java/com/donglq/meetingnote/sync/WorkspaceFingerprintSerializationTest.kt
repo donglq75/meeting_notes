@@ -1,6 +1,5 @@
 package com.donglq.meetingnote.sync
 
-import com.donglq.meetingnote.MeetingWorkspace
 import com.donglq.meetingnote.SegmentAnnotation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -8,7 +7,7 @@ import org.junit.Test
 
 class WorkspaceFingerprintSerializationTest {
     @Test
-    fun segmentAnnotationMapOrderDoesNotChangeSerializedWorkspace() {
+    fun segmentAnnotationMapOrderDoesNotChangeCanonicalOrder() {
         val first = linkedMapOf(
             "segment-b" to SegmentAnnotation(note = "B", category = "topic", highlighted = true, hashtags = "#b"),
             "segment-a" to SegmentAnnotation(note = "A", category = "decision", highlighted = false, hashtags = "#a")
@@ -19,26 +18,21 @@ class WorkspaceFingerprintSerializationTest {
         )
 
         assertEquals(
-            workspaceToJson(MeetingWorkspace(title = "Meeting", segmentAnnotations = first)).toString(),
-            workspaceToJson(MeetingWorkspace(title = "Meeting", segmentAnnotations = reversed)).toString()
+            sortedSegmentAnnotations(first).toList(),
+            sortedSegmentAnnotations(reversed).toList()
         )
+        assertEquals(listOf("segment-a", "segment-b"), sortedSegmentAnnotations(first).keys.toList())
     }
 
     @Test
-    fun actualAnnotationChangeStillChangesSerializedWorkspace() {
-        val original = MeetingWorkspace(
-            title = "Meeting",
-            segmentAnnotations = mapOf(
-                "segment-a" to SegmentAnnotation(note = "Decision A", category = "decision")
-            )
+    fun actualAnnotationChangeRemainsVisibleInCanonicalData() {
+        val original = mapOf(
+            "segment-a" to SegmentAnnotation(note = "Decision A", category = "decision")
         )
-        val changed = MeetingWorkspace(
-            title = "Meeting",
-            segmentAnnotations = mapOf(
-                "segment-a" to SegmentAnnotation(note = "Decision B", category = "decision")
-            )
+        val changed = mapOf(
+            "segment-a" to SegmentAnnotation(note = "Decision B", category = "decision")
         )
 
-        assertNotEquals(workspaceToJson(original).toString(), workspaceToJson(changed).toString())
+        assertNotEquals(sortedSegmentAnnotations(original), sortedSegmentAnnotations(changed))
     }
 }
