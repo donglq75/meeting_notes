@@ -11,6 +11,7 @@ import com.donglq.meetingnote.TranscriptHighlight
 import com.donglq.meetingnote.TranscriptHiddenRange
 import com.donglq.meetingnote.saveMeetingWorkspace
 import com.donglq.meetingnote.deleteSavedMeetingSession
+import com.donglq.meetingnote.consolidateExactNoteDuplicates
 import com.donglq.meetingnote.loadMeetingWorkspace
 import com.donglq.meetingnote.core.asr.TranscriptSegment
 import com.donglq.meetingnote.security.LocalVaultStore
@@ -405,15 +406,11 @@ internal class VaultSessionSync(
             val localMetadata = localSessions.mapNotNull { session ->
                 readSyncMetadata(session.audioUri)?.let { session.audioUri to it.sessionId }
             }.toMap()
-            // contentFingerprint is computed over the complete audio + workspace
-            // (including title) + transcript. Do not add filename or timestamp:
-            // identical complete notes must collapse even if their local URIs differ.
-            fun duplicateIdentity(title: String, fingerprint: String): String? =
-                exactMeetingDuplicateKey(title, fingerprint)
+            // Local identity is the exact note title + important content + hashtags.
+            // Audio and transcript fingerprints remain integrity/revision checks only.
             val localDuplicateIdentities = localSessions.mapNotNull { session ->
                 exactDuplicateKeyForLocal(session)
             }.toMutableSet()
-            val localIds = localMetadata.values.toSet()
             val deletedSessionIds = DeletedSessionStore.deletedSessionIds(app)
             // Session IDs alone are insufficient for older duplicate aliases: the
             // deletion ledger may only know the content fingerprint when local
@@ -1189,28 +1186,8 @@ internal class VaultSessionSync(
      * A linked record is preferred as canonical so we retain its Vault relationship.
      * No deletion tombstone is written because this is duplicate cleanup, not a user delete.
      */
-    private fun consolidateExactLocalDuplicates(): Int {
-        val sessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
-        val keyed = sessions.mapNotNull { session ->
-            exactDuplicateKeyForLocal(session)?.let { it to session }
-        }.groupBy({ it.first }, { it.second })
-        var removed = 0
-        for ((_, duplicates) in keyed) {
-            if (duplicates.size < 2) continue
-            val canonical = duplicates.sortedWith(
-                compareByDescending<com.donglq.meetingnote.SavedMeetingSession> {
-                    readSyncMetadata(it.audioUri) != null
-                }.thenBy { it.createdAt }
-                    .thenBy { it.audioUri }
-            ).first()
-            for (duplicate in duplicates) {
-                if (duplicate.audioUri == canonical.audioUri) continue
-                deleteSavedMeetingSession(app, duplicate.audioUri)
-                removed++
-            }
-        }
-        return removed
-    }
+    private fun consolidateExactLocalDuplicates(): Int = consolidateExactNoteDuplicates(app)
+
 
     /**
      * When two local records contain byte-identical audio from the same meeting,
