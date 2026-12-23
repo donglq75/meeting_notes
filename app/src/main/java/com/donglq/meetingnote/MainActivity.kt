@@ -1311,7 +1311,7 @@ private fun MeetingNoteHome(
                                 contentDescription = if (transcriptExpanded) "Thu nhỏ nội dung gốc" else "Phóng lớn nội dung gốc")
                         }
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         FilterChip(selected = activeMarkupTool == "highlight", onClick = { activeMarkupTool = "highlight" }, label = { Text("Highlight") })
                         FilterChip(selected = activeMarkupTool == "pencil", onClick = { activeMarkupTool = "pencil" }, label = { Text("Bút chì") })
                         listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
