@@ -75,9 +75,25 @@ internal class VaultSessionSync(
             // Pull remote deletion markers before any upload/link decision. This prevents
             // an old local copy from being re-linked or re-published after another device deleted it.
             syncDeletionTombstones(provider, key)
-            val localMeta = readSyncMetadata(audioUri.toString())
-            if (localMeta?.sessionId in DeletedSessionStore.deletedSessionIds(app)) {
-                return@withContext "deleted"
+            var localMeta = readSyncMetadata(audioUri.toString())
+            val linkedTombstone = localMeta?.let { metadata ->
+                DeletedSessionStore.all(app).firstOrNull { it.sessionId == metadata.sessionId }
+            }
+            if (linkedTombstone != null) {
+                val deletedFingerprint = linkedTombstone.fingerprint
+                val localFingerprint = localMeta?.fingerprint.orEmpty()
+                if (deletedFingerprint.isBlank() || localFingerprint.isBlank() ||
+                    deletedFingerprint.equals(localFingerprint, ignoreCase = true)) {
+                    return@withContext "deleted"
+                }
+
+                // A legacy bug could link a distinct local note to a session ID that
+                // was later deleted on another URI/device. If its authenticated content
+                // fingerprint differs from the deleted payload, detach this stale link
+                // and upload it as a new session instead of silently skipping it.
+                metadataFile(audioUri.toString()).delete()
+                localMeta = null
+                onDiagnostic("Đã tách liên kết Vault cũ bị trùng ID cho một note khác; sẽ tải note này lên như phiên riêng.")
             }
             val fingerprint = sessionFingerprint(audio, workspace, transcript)
             if (localMeta?.fingerprint == fingerprint) return@withContext "unchanged"
