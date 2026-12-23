@@ -20,3 +20,7 @@ internal fun exactMeetingDuplicateKey(title: String, notes: String, keywords: St
     }
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
+
+/** Removes the generated restore prefix from a filename fallback, not from a user title. */
+internal fun stableMeetingNoteTitle(title: String, audioName: String): String =
+    title.ifBlank { audioName.replace(Regex("^Restored_[0-9a-fA-F]{8}_"), "") }
