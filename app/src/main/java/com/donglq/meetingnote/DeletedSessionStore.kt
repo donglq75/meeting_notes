@@ -57,6 +57,29 @@ internal object DeletedSessionStore {
         }.getOrDefault(JSONObject())
         val sessionId = metadataJson.optString("sessionId")
         val fingerprint = metadataJson.optString("fingerprint")
+
+        // A previous sync bug could link two distinct local notes to the same Vault ID.
+        // Deleting one must not leave its sibling linked to the ID being tombstoned:
+        // detach every sibling first so it can be uploaded later as its own session.
+        if (sessionId.isNotBlank()) {
+            listSavedMeetingSessions(context)
+                .asSequence()
+                .filter { it.audioUri != audioUri }
+                .forEach { sibling ->
+                    val siblingKey = MessageDigest.getInstance("SHA-256")
+                        .digest(sibling.audioUri.toByteArray(Charsets.UTF_8))
+                        .take(12).joinToString("") { "%02x".format(it) }
+                    val siblingMetadata = File(
+                        File(context.applicationContext.filesDir, "session_sync"),
+                        "sync_$siblingKey.json"
+                    )
+                    val sharesSessionId = runCatching {
+                        siblingMetadata.isFile &&
+                            JSONObject(siblingMetadata.readText(Charsets.UTF_8)).optString("sessionId") == sessionId
+                    }.getOrDefault(false)
+                    if (sharesSessionId) siblingMetadata.delete()
+                }
+        }
         add(context, Tombstone(sessionId, key, System.currentTimeMillis(), fingerprint))
     }
 
@@ -78,16 +101,10 @@ internal object DeletedSessionStore {
     fun isDeletedUri(context: Context, audioUri: String): Boolean {
         val entries = all(context)
         val hash = uriHash(audioUri)
-        if (entries.any { it.uriHash == hash }) return true
-        // A restored copy on another device has a different local URI but the same Vault session ID.
-        val syncKey = MessageDigest.getInstance("SHA-256")
-            .digest(audioUri.toByteArray(Charsets.UTF_8))
-            .take(12).joinToString("") { "%02x".format(it) }
-        val metadata = File(File(context.applicationContext.filesDir, "session_sync"), "sync_$syncKey.json")
-        val sessionId = runCatching {
-            if (metadata.isFile) JSONObject(metadata.readText(Charsets.UTF_8)).optString("sessionId") else ""
-        }.getOrDefault("")
-        return sessionId.isNotBlank() && entries.any { it.sessionId == sessionId }
+        // Local visibility is keyed only by this exact local URI. A shared Vault
+        // sessionId must never hide a different local note; sibling links are detached
+        // by markDeleted() before the deletion is recorded.
+        return entries.any { it.uriHash == hash }
     }
 
     fun deletedSessionIds(context: Context): Set<String> =
