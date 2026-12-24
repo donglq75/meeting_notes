@@ -128,9 +128,6 @@ internal class VaultSessionSync(
             syncDeletionTombstones(provider, key)
             var localMeta = readSyncMetadata(audioUri.toString())
             val fingerprint = sessionFingerprint(audio, workspace, transcript)
-            val legacyFingerprint = sessionFingerprint(
-                audio, workspace, transcript, legacyWorkspaceOrder = true
-            )
             val linkedTombstone = localMeta?.let { metadata ->
                 DeletedSessionStore.all(app).firstOrNull { it.sessionId == metadata.sessionId }
             }
