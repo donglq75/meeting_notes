@@ -895,6 +895,7 @@ internal class VaultSessionSync(
             if (!remote.objectId.startsWith("d_")) continue
             val cachedCiphertext = readCachedManifestCiphertext(remote)
             var encrypted = cachedCiphertext ?: provider.downloadObject(remote.objectId)
+            var usedCachedCiphertext = cachedCiphertext != null
             val plain = try {
                 VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
             } catch (_: Exception) {
@@ -903,6 +904,7 @@ internal class VaultSessionSync(
                 // discard it and fetch the authoritative ciphertext from Graph once.
                 if (cachedCiphertext == null) continue
                 onDiagnostic("Vault: Cache manifest không hợp lệ; tải lại object …${remote.objectId.takeLast(8)}.")
+                usedCachedCiphertext = false
                 encrypted = provider.downloadObject(remote.objectId)
                 try {
                     VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
@@ -911,7 +913,7 @@ internal class VaultSessionSync(
                     continue
                 }
             }
-            if (cachedCiphertext == null) writeCachedManifestCiphertext(remote, encrypted)
+            if (!usedCachedCiphertext) writeCachedManifestCiphertext(remote, encrypted)
             encrypted.fill(0)
             try {
                 if (plain.size <= MANIFEST_MAGIC.size ||
