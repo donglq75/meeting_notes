@@ -9,6 +9,12 @@ on:
 permissions:
   contents: write
 
+# A new commit supersedes an older build for the same PR/branch.
+# Avoid several expensive model/runtime downloads and Gradle test jobs running in parallel.
+concurrency:
+  group: android-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
