@@ -476,9 +476,9 @@ internal class VaultSessionSync(
             onDiagnostic("Đang đọc dấu xóa từ OneDrive…")
             // Apply cloud tombstones locally before taking the meeting snapshot.
             syncDeletionTombstones(provider, key)
-            val deletionResult = applyRemoteTombstonesToLocalSessions()
-            if (deletionResult.first > 0 || deletionResult.second > 0) {
-                onDiagnostic("Đã áp dụng dấu xóa lên thiết bị: xóa ${deletionResult.first} bản ghi cục bộ; tách ${deletionResult.second} liên kết có nội dung khác để bảo toàn note.")
+            val deletedLocally = applyRemoteTombstonesToLocalSessions()
+            if (deletedLocally > 0) {
+                onDiagnostic("Đã áp dụng dấu xóa lên thiết bị: xóa $deletedLocally bản ghi cục bộ.")
             }
             onDiagnostic("Đang quét danh mục manifest trên OneDrive…")
             val remote = findRemoteManifests(provider, key)
@@ -695,18 +695,16 @@ internal class VaultSessionSync(
      * Apply received tombstones to already-present local copies.
      *
      * A remote URI hash belongs to the deleting device, so it cannot identify the
-     * corresponding local URI on this device. Match by Vault session ID and/or
-     * authenticated payload fingerprint, then recompute the local payload before
-     * deleting anything. If the same session ID now points at different content,
-     * detach its stale link instead of deleting the user's newer note.
+     * corresponding local URI on this device. The shared Vault session ID is
+     * authoritative even if the local payload was edited while offline; a matching
+     * legacy fingerprint is used only when no shared session ID is available.
      */
-    private fun applyRemoteTombstonesToLocalSessions(): Pair<Int, Int> {
+    private fun applyRemoteTombstonesToLocalSessions(): Int {
         val tombstones = DeletedSessionStore.all(app)
-        if (tombstones.isEmpty()) return 0 to 0
+        if (tombstones.isEmpty()) return 0
 
         val sessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
         var deleted = 0
-        var detached = 0
         for (session in sessions) {
             // A local note can lose its sync metadata after an older duplicate-link
             // repair. It must still be checked against fingerprint-bearing tombstones:
@@ -775,15 +773,9 @@ internal class VaultSessionSync(
                     metadataFile(session.audioUri).delete()
                     deleted++
                 }
-                actions.any { it == LocalTombstoneAction.DETACH } -> {
-                    // The Vault ID was reused by an older duplicate-link bug, but this
-                    // local payload differs from the deleted payload. Preserve the note.
-                    metadataFile(session.audioUri).delete()
-                    detached++
-                }
             }
         }
-        return deleted to detached
+        return deleted
     }
 
     /**
