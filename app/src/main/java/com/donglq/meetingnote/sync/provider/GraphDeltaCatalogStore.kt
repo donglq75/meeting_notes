@@ -1,0 +1,166 @@
+package com.donglq.meetingnote.sync.provider
+
+import android.util.AtomicFile
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+
+/**
+ * Durable per-OneDrive-drive/per-Vault-folder Graph Delta catalog.
+ *
+ * The opaque deltaLink and encrypted-object metadata are stored app-privately.
+ * A checkpoint is committed only after every page has been fetched and applied.
+ * No meeting plaintext, access token, or Vault key is stored here.
+ */
+internal class GraphDeltaCatalogStore(private val filesDir: File) {
+
+    suspend fun refresh(provider: OneDriveGraphStorageProvider): List<RemoteObject> {
+        val scope = provider.deltaScope()
+        val stateFile = stateFile(scope)
+        val previous = readState(stateFile, scope)
+        val catalog = linkedMapOf<String, RemoteObject>()
+        var checkpoint: String? = previous?.deltaLink
+
+        if (previous != null) {
+            previous.objects.forEach { catalog[it.objectId] = it }
+            try {
+                val finalLink = consumePages(provider, checkpoint, catalog)
+                writeState(stateFile, scope, finalLink, catalog.values)
+                return catalog.values.sortedBy { it.objectId }
+            } catch (_: GraphDeltaLinkExpiredException) {
+                // Discard the old in-memory snapshot and rebuild from a fresh
+                // initial Delta enumeration. Never expose a partially applied state.
+                catalog.clear()
+                checkpoint = null
+            }
+        }
+
+        val finalLink = consumePages(provider, checkpoint, catalog)
+        writeState(stateFile, scope, finalLink, catalog.values)
+        return catalog.values.sortedBy { it.objectId }
+    }
+
+    private suspend fun consumePages(
+        provider: OneDriveGraphStorageProvider,
+        startingLink: String?,
+        catalog: MutableMap<String, RemoteObject>
+    ): String {
+        var link = startingLink
+        var pageCount = 0
+        while (true) {
+            val page = provider.listDeltaPage(link)
+            pageCount++
+            // Remove by Graph item ID, not filename: deleted facets are allowed
+            // to omit name. Also remove an old ID if Graph reports a renamed/replaced
+            // item under the same driveItem ID or object filename.
+            if (page.deletedItemIds.isNotEmpty()) {
+                val deleted = page.deletedItemIds.toSet()
+                val iterator = catalog.iterator()
+                while (iterator.hasNext()) {
+                    if (iterator.next().value.graphItemId in deleted) iterator.remove()
+                }
+            }
+            page.upserts.forEach { item ->
+                val iterator = catalog.iterator()
+                while (iterator.hasNext()) {
+                    val old = iterator.next().value
+                    if (old.objectId == item.objectId ||
+                        (item.graphItemId != null && old.graphItemId == item.graphItemId)
+                    ) iterator.remove()
+                }
+                catalog[item.objectId] = item
+            }
+            if (page.nextLink != null) {
+                link = page.nextLink
+                continue
+            }
+            return page.deltaLink
+                ?: error("Graph Delta kết thúc mà không trả deltaLink; không lưu checkpoint.")
+        }
+    }
+
+    private fun stateFile(scope: String): File {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(scope.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val directory = File(filesDir, "onedrive_delta").apply {
+            if (!exists() && !mkdirs()) error("Không tạo được vùng lưu checkpoint OneDrive.")
+        }
+        return File(directory, "catalog_$digest.json")
+    }
+
+    private fun readState(file: File, expectedScope: String): StoredState? = runCatching {
+        if (!file.isFile) return null
+        val root = JSONObject(file.readText(Charsets.UTF_8))
+        if (root.optInt("version") != STATE_VERSION || root.optString("scope") != expectedScope) {
+            return null
+        }
+        val deltaLink = root.optString("deltaLink").takeIf { it.isNotBlank() }
+            ?: return null
+        val array = root.optJSONArray("objects") ?: JSONArray()
+        val objects = buildList {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                val objectId = item.optString("objectId")
+                if (objectId.isBlank()) continue
+                add(
+                    RemoteObject(
+                        objectId = objectId,
+                        revision = item.optString("revision").takeIf { it.isNotBlank() },
+                        sizeBytes = item.optLong("sizeBytes"),
+                        modifiedAtEpochMillis = item.optLong("modifiedAt", Long.MIN_VALUE)
+                            .takeUnless { it == Long.MIN_VALUE },
+                        graphItemId = item.optString("graphItemId").takeIf { it.isNotBlank() }
+                    )
+                )
+            }
+        }
+        StoredState(deltaLink, objects)
+    }.getOrNull()
+
+    private fun writeState(
+        file: File,
+        scope: String,
+        deltaLink: String,
+        objects: Collection<RemoteObject>
+    ) {
+        val root = JSONObject()
+            .put("version", STATE_VERSION)
+            .put("scope", scope)
+            .put("deltaLink", deltaLink)
+            .put("objects", JSONArray().apply {
+                objects.sortedBy { it.objectId }.forEach { item ->
+                    put(
+                        JSONObject()
+                            .put("objectId", item.objectId)
+                            .put("revision", item.revision ?: JSONObject.NULL)
+                            .put("sizeBytes", item.sizeBytes)
+                            .put("modifiedAt", item.modifiedAtEpochMillis ?: JSONObject.NULL)
+                            .put("graphItemId", item.graphItemId ?: JSONObject.NULL)
+                    )
+                }
+            })
+        val atomic = AtomicFile(file)
+        var stream: FileOutputStream? = null
+        try {
+            stream = atomic.startWrite()
+            stream.write(root.toString().toByteArray(Charsets.UTF_8))
+            atomic.finishWrite(stream)
+            stream = null
+        } catch (failure: Throwable) {
+            if (stream != null) atomic.failWrite(stream)
+            throw failure
+        }
+    }
+
+    private data class StoredState(
+        val deltaLink: String,
+        val objects: List<RemoteObject>
+    )
+
+    private companion object {
+        const val STATE_VERSION = 1
+    }
+}
