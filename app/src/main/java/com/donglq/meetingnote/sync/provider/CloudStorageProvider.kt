@@ -31,7 +31,9 @@ data class RemoteObject(
     val objectId: String,
     val revision: String?,
     val sizeBytes: Long,
-    val modifiedAtEpochMillis: Long?
+    val modifiedAtEpochMillis: Long?,
+    /** Microsoft Graph driveItem ID, used to apply delta deletion facets even when name is omitted. */
+    val graphItemId: String? = null
 )
 
 data class ObjectPage(

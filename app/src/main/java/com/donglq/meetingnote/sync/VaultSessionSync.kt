@@ -20,6 +20,7 @@ import com.donglq.meetingnote.core.asr.TranscriptSegment
 import com.donglq.meetingnote.security.LocalVaultStore
 import com.donglq.meetingnote.security.VaultCrypto
 import com.donglq.meetingnote.sync.provider.OneDriveGraphStorageProvider
+import com.donglq.meetingnote.sync.provider.GraphDeltaCatalogStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -94,6 +95,7 @@ internal class VaultSessionSync(
     private val app = context.applicationContext
     private val vault = LocalVaultStore(app)
     private val random = SecureRandom()
+    private val graphDeltaCatalogStore by lazy { GraphDeltaCatalogStore(app.filesDir) }
     // One provider per sync coordinator: retain the resolved Vault folder ID across
     // import and per-note uploads instead of repeating a Graph folder lookup each time.
     private val graphProvider by lazy {
@@ -1016,19 +1018,11 @@ internal class VaultSessionSync(
         provider: OneDriveGraphStorageProvider
     ): List<com.donglq.meetingnote.sync.provider.RemoteObject> {
         remoteObjectSnapshot?.let { return it }
-        val objects = mutableListOf<com.donglq.meetingnote.sync.provider.RemoteObject>()
-        var continuation: String? = null
-        var pageNumber = 0
-        do {
-            if (!shouldContinueAutoSync()) throw kotlinx.coroutines.CancellationException("Auto Sync đã tắt.")
-            onDiagnostic("Đang yêu cầu OneDrive trả về trang danh mục ${pageNumber + 1}…")
-            val page = provider.listObjects(continuation)
-            pageNumber++
-            objects += page.objects
-            onDiagnostic("OneDrive đã trả trang $pageNumber: ${page.objects.size} object; đã quét ${objects.size}.")
-            continuation = page.continuationToken
-        } while (continuation != null)
-        return objects.toList().also { remoteObjectSnapshot = it }
+        if (!shouldContinueAutoSync()) throw kotlinx.coroutines.CancellationException("Auto Sync đã tắt.")
+        onDiagnostic("Đang cập nhật danh mục OneDrive bằng Graph Delta…")
+        val objects = graphDeltaCatalogStore.refresh(provider)
+        onDiagnostic("Graph Delta: danh mục cục bộ có ${objects.size} object sau khi áp dụng thay đổi; checkpoint đã lưu an toàn.")
+        return objects.also { remoteObjectSnapshot = it }
     }
 
     private suspend fun findRemoteManifests(
@@ -1217,7 +1211,10 @@ internal class VaultSessionSync(
                     .getOrElse { throw IllegalStateException("Vault OneDrive đã xóa, nhưng không dọn được bản xuất Music/mnote: ${it.localizedMessage}", it) }
                 app.getSharedPreferences("meetingnote_sync", Context.MODE_PRIVATE).edit()
                     .putBoolean("auto_sync_enabled", false).apply()
-                onDiagnostic("Đã xóa Vault từ xa và dữ liệu cuộc họp cục bộ.")
+                remoteObjectSnapshot = null
+                remoteManifestSnapshot = null
+                deletionTombstonesSynchronized = false
+                onDiagnostic("Đã xóa Vault từ xa và dữ liệu cuộc họp cục bộ; danh mục Delta trong bộ nhớ sẽ được làm mới ở lượt đồng bộ tiếp theo.")
                 VaultResetReport(remoteDeleted, localFilesDeleted, exportedNotesDeleted)
             } finally {
                 provider.close()

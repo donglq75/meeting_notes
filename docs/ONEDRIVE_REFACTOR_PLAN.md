@@ -45,7 +45,7 @@ This refactor starts from the tested diagnostic head `21d112694b25808fd81a16c272
 - Routine manifest discovery and deletion-marker discovery cache **encrypted object ciphertext only**, keyed by opaque object ID plus the Graph eTag. Unchanged manifests/markers are decrypted locally from the app-private cache rather than downloaded again. A changed/missing eTag, absent cache, or invalid cached ciphertext falls back to Graph; Vault reset clears this cache. No decrypted title, notes, transcript, audio, or Vault key is persisted by this optimization.
 - This reduces repeat downloads of unchanged manifest bodies, but it does **not** yet remove the full object-catalog listing or the need to download changed/new manifests. Delta-query persistence and a truly change-driven reconcile pass remain future work; do not describe this as full incremental sync.
 - Audio is split into 2 MiB plaintext chunks before encryption; each encrypted chunk is uploaded as an independent object and the encrypted manifest is uploaded last as the commit point.
-- The provider currently uses simple content upload with a 4 MiB object limit; it does not implement resumable Graph upload sessions or delta queries.
+- The provider uses simple content upload with a 4 MiB object limit; resumable Graph upload sessions remain out of scope. Routine sync now uses Graph Delta for the remote object catalog.
 - GET retries are bounded; PUT/POST/DELETE are not retried automatically because a connection failure can leave completion ambiguous.
 - Keep the provider transport-only: opaque IDs and ciphertext in, no Vault key or plaintext meeting content.
 
@@ -78,12 +78,14 @@ This refactor starts from the tested diagnostic head `21d112694b25808fd81a16c272
 - [x] Extract the process-wide operation gate and Vault mutex into `VaultOperationCoordinator`; keep the Activity request gate distinct from the suspend mutex so rejected requests do not queue behind a long catalog pass.
 - [ ] Continue extracting scheduling/cancellation and the explicit reconciliation plan from `VaultSessionSync`; the current extraction centralizes ownership but does not yet make the runtime incremental.
 - [x] Add Graph provider tests for pagination, folder reuse and rejection of non-Graph continuation URLs.
-- [x] Add a transport-only Graph Delta page primitive: initial delta request, opaque nextLink paging, final deltaLink capture, changed-object metadata and deleted-object markers; reject non-Graph links and surface expired checkpoints distinctly.
-- [ ] Persist the deltaLink and per-folder object catalog atomically, scoped to the signed-in drive and Vault folder; commit the checkpoint only after every page is applied.
-- [ ] Integrate delta changes into the runtime catalog cache and fall back to a full catalog rebuild when Graph reports an expired checkpoint. Until these are complete, runtime sync continues using the existing full catalog scan.
+- [x] Add a Graph Delta page primitive: initial delta request, opaque nextLink paging, final deltaLink capture, changed-object metadata and deleted-object markers keyed by Graph driveItem ID; reject non-Graph links and distinguish expired checkpoints from initial-endpoint errors.
+- [x] Add a durable per-drive/per-folder Delta catalog and connect it to routine manifest discovery; checkpoint writes happen only after a complete page sequence.
+- [x] Persist the opaque deltaLink and object catalog atomically in app-private storage, scoped by signed-in drive ID and Vault folder ID; commit only after every page is fetched and applied.
+- [x] Integrate Delta upserts/deletions into the routine runtime catalog used by manifest discovery; rebuild from a fresh initial Delta enumeration when a stored checkpoint expires. Explicit inventory/reset maintenance paths remain full enumerations by design.
 - [ ] Add deterministic tests for no-op, local-new, remote-new, concurrent edits, delete-vs-edit, tombstone propagation, retry ambiguity and legacy manifest compatibility.
 - [ ] Remove or wire unused engine scaffolding; no dead architecture layers left behind.
 - [ ] Update `SYNC_DESIGN.md` and security/architecture docs to describe implemented behavior, not aspirational behavior.
+- [ ] Add broader runtime sync tests for account/folder scope, partial-page failure, deletion/reordering idempotency and expired checkpoint rebuild.
 - [ ] Run CI and inspect the APK artifact.
 - [ ] Test on both devices with the current disposable fixtures before clearing anything.
 - [ ] Only after the new build passes: reset the test Vault and local test notes on both devices, then run the controlled two-device test matrix.

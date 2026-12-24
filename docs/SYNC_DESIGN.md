@@ -42,15 +42,15 @@ Không dùng đồng hồ hệ thống để quyết định bản nào thắng.
 - Pha D: công tắc ON/OFF, Sync Now, WorkManager, retry/backoff và trạng thái UI.
 - Pha E: kiểm thử hai thiết bị thật gồm tạo mới, sửa tuần tự, sửa đồng thời, xóa, offline/online, cài mới/khôi phục.
 
-## Trạng thái triển khai hiện tại (đối chiếu code ngày 24/12/2026)
+## Trạng thái triển khai hiện tại (đối chiếu code ngày 25/12/2026)
 
-- AutoSync hiện chạy full-catalog khi ứng dụng ở foreground và không ghi âm/tạm dừng: nhập/cập nhật các phiên remote trước, sau đó duyệt các phiên local để upload nếu cần. Chu kỳ hiện tại là 15 phút.
+- AutoSync hiện chạy reconcile khi ứng dụng ở foreground và không ghi âm/tạm dừng: nhập/cập nhật các phiên remote trước, sau đó duyệt các phiên local để upload nếu cần. Chu kỳ hiện tại là 15 phút. Danh mục object dùng Graph Delta: lần đầu thiết bị lập catalog đầy đủ; các lượt sau chỉ áp dụng object mới/thay đổi/xóa từ checkpoint đã lưu.
 - Sync Now gọi cùng luồng full-catalog, bỏ qua công tắc AutoSync nhưng dùng chung cổng chống chạy đồng thời.
 - `VaultSessionSync` là implementation runtime hiện tại; lớp này xử lý upload, restore, import/reconcile, tombstone, inventory, fingerprint và reset.
 - `VaultSyncReconciler` và `EncryptedUploadCoordinator` hiện mới là scaffolding được kiểm thử riêng, chưa điều khiển luồng production.
 - Manifest runtime `MN-SESSION-2` có sessionId ổn định, revision số, contentFingerprint, chunk IDs, workspace và transcript. Parent revision/device sequence chưa được ghi vào manifest; do đó causal conflict model trong phần thiết kế phía trên chưa được triển khai.
 - Tombstone đã được đồng bộ và đối chiếu theo sessionId, URI hash và fingerprint tương thích cũ; cần tiếp tục kiểm thử xóa hai chiều.
-- Graph provider liệt kê object theo trang và upload ciphertext theo object; audio được chia chunk 2 MiB, manifest được upload cuối. Upload session có thể tiếp tục và delta query chưa được triển khai.
+- Graph provider hỗ trợ cả liệt kê đầy đủ theo trang (dành cho kiểm kê/reset chủ động) và Delta paging cho luồng đồng bộ thường ngày. Checkpoint `deltaLink` cùng catalog object được lưu nguyên tử trong vùng app-private, tách theo OneDrive drive ID và Vault folder ID. Chỉ chốt checkpoint sau khi tải và áp dụng đủ mọi trang; nếu checkpoint hết hạn/không hợp lệ, thiết bị dựng lại catalog bằng một lượt Delta enumeration mới. Các dấu xóa được ánh xạ bằng Graph driveItem ID, kể cả khi Graph không trả tên file. Catalog chỉ chứa ID opaque và metadata vận chuyển; không chứa token, khóa Vault hay plaintext. Audio vẫn chia chunk 2 MiB và manifest được upload cuối. Resumable upload session chưa được triển khai.
 - Một mutex process-wide bảo vệ các thao tác Vault; Activity có thêm cổng điều phối AutoSync/Sync Now/revision polling. Refactor phải hợp nhất trách nhiệm điều phối, không tạo thêm khóa cạnh tranh.
 
 Các mục trong phần mô hình phiên bản/xung đột phía trên là **đích kiến trúc**, không được hiểu nhầm là đã có trong runtime. Xem `ONEDRIVE_REFACTOR_PLAN.md` để biết phát hiện và thứ tự tái cấu trúc.
