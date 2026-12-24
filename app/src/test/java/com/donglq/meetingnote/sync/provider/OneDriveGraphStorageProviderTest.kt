@@ -72,4 +72,79 @@ class OneDriveGraphStorageProviderTest {
             assertTrue(expected.message.orEmpty().contains("Graph"))
         }
     }
+
+
+    @Test
+    fun deltaFollowsPagesAndReturnsUpsertsDeletionsAndFinalCheckpoint() = runBlocking {
+        val calls = mutableListOf<String>()
+        val next = "https://graph.microsoft.com/v1.0/me/drive/items/folder-1/delta?%24skiptoken=delta-page-2"
+        val delta = "https://graph.microsoft.com/v1.0/me/drive/items/folder-1/delta?token=opaque-final"
+        val http = GraphHttpClient { method, url, _, _, _ ->
+            calls += url
+            when {
+                url.endsWith("/me/drive/root:/MeetingNoteVault") ->
+                    GraphHttpResponse(200, """{"id":"folder-1"}""".toByteArray())
+                url == next -> GraphHttpResponse(200, """{"value":[
+                    {"name":"c_0123456789abcdef.mnv","size":2048,"eTag":"etag-2"},
+                    {"name":"m_0123456789abcdef.mnv","deleted":{}}
+                ],"@odata.deltaLink":"$delta"}""".toByteArray())
+                url.contains("/delta?") -> GraphHttpResponse(200, """{"value":[
+                    {"name":"m_0123456789abcdef.mnv","size":120,"eTag":"etag-1"}
+                ],"@odata.nextLink":"$next"}""".toByteArray())
+                else -> error("Unexpected Graph request: $method $url")
+            }
+        }
+        val provider = OneDriveGraphStorageProvider(accessToken = { "test-token" }, http = http)
+
+        val first = provider.listDeltaPage()
+        val second = provider.listDeltaPage(first.nextLink)
+
+        assertEquals(listOf("m_0123456789abcdef"), first.upserts.map { it.objectId })
+        assertEquals(next, first.nextLink)
+        assertNull(first.deltaLink)
+        assertEquals(listOf("c_0123456789abcdef"), second.upserts.map { it.objectId })
+        assertEquals(listOf("m_0123456789abcdef"), second.deletedObjectIds)
+        assertNull(second.nextLink)
+        assertEquals(delta, second.deltaLink)
+        assertEquals(3, calls.size)
+        provider.close()
+    }
+
+    @Test
+    fun expiredDeltaCheckpointIsReportedWithoutTreatingItAsEmptyCatalog() = runBlocking {
+        val http = GraphHttpClient { _, url, _, _, _ ->
+            if (url.endsWith("/me/drive/root:/MeetingNoteVault")) {
+                GraphHttpResponse(200, """{"id":"folder-1"}""".toByteArray())
+            } else {
+                GraphHttpResponse(410, """{"error":{"code":"syncStateNotFound"}}""".toByteArray())
+            }
+        }
+        val provider = OneDriveGraphStorageProvider(accessToken = { "test-token" }, http = http)
+        try {
+            provider.listDeltaPage("https://graph.microsoft.com/v1.0/me/drive/items/folder-1/delta?token=expired")
+            throw AssertionError("Expected expired Graph Delta checkpoint")
+        } catch (expected: GraphDeltaLinkExpiredException) {
+            assertTrue(expected.message.orEmpty().contains("hết hạn"))
+        }
+        provider.close()
+    }
+
+    @Test
+    fun rejectsNonGraphDeltaCheckpointBeforeSendingIt() = runBlocking {
+        val http = GraphHttpClient { _, url, _, _, _ ->
+            if (url.endsWith("/me/drive/root:/MeetingNoteVault")) {
+                GraphHttpResponse(200, """{"id":"folder-1"}""".toByteArray())
+            } else {
+                error("A non-Graph delta URL must not be requested")
+            }
+        }
+        val provider = OneDriveGraphStorageProvider(accessToken = { "test-token" }, http = http)
+        try {
+            provider.listDeltaPage("https://attacker.example/steal-token")
+            throw AssertionError("Expected invalid delta URL to be rejected")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("Graph"))
+        }
+        provider.close()
+    }
 }
