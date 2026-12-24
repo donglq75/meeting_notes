@@ -696,11 +696,16 @@ internal class VaultSessionSync(
         var deleted = 0
         var detached = 0
         for (session in sessions) {
-            val metadata = readSyncMetadata(session.audioUri) ?: continue
+            // A local note can lose its sync metadata after an older duplicate-link
+            // repair. It must still be checked against fingerprint-bearing tombstones:
+            // the authenticated payload fingerprint is sufficient to identify the
+            // deleted copy without relying on the missing Vault session ID.
+            val metadata = readSyncMetadata(session.audioUri)
             val candidates = tombstones.filter { tombstone ->
-                (tombstone.sessionId.isNotBlank() && tombstone.sessionId == metadata.sessionId) ||
+                (metadata != null && tombstone.sessionId.isNotBlank() &&
+                    tombstone.sessionId == metadata.sessionId) ||
                     (tombstone.fingerprint.isNotBlank() &&
-                        tombstone.fingerprint == metadata.fingerprint)
+                        (metadata == null || tombstone.fingerprint == metadata.fingerprint))
             }
             if (candidates.isEmpty()) continue
 
@@ -730,7 +735,7 @@ internal class VaultSessionSync(
                 }
                 fingerprintsToCheck.map { localFingerprint ->
                     classifyLocalTombstoneMatch(
-                        localSessionId = metadata.sessionId,
+                        localSessionId = metadata?.sessionId.orEmpty(),
                         localFingerprint = localFingerprint,
                         tombstoneSessionId = tombstone.sessionId,
                         tombstoneFingerprint = tombstone.fingerprint
