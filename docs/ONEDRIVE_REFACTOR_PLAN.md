@@ -75,7 +75,8 @@ This refactor starts from the tested diagnostic head `21d112694b25808fd81a16c272
 - [x] Verify restored payloads against the manifest fingerprint, retaining the legacy serializer compatibility path and adding unit tests.
 - [x] Serialize all three expensive Vault diagnostics with the existing process-wide Vault mutex.
 - [ ] Finish routing progress/error events from every OneDrive operation into the same log.
-- [ ] Extract a small coordinator and reconciliation plan from `VaultSessionSync`; do not duplicate locks.
+- [x] Extract the process-wide operation gate and Vault mutex into `VaultOperationCoordinator`; keep the Activity request gate distinct from the suspend mutex so rejected requests do not queue behind a long catalog pass.
+- [ ] Continue extracting scheduling/cancellation and the explicit reconciliation plan from `VaultSessionSync`; the current extraction centralizes ownership but does not yet make the runtime incremental.
 - [x] Add Graph provider tests for pagination, folder reuse and rejection of non-Graph continuation URLs.
 - [ ] Add deterministic tests for no-op, local-new, remote-new, concurrent edits, delete-vs-edit, tombstone propagation, retry ambiguity and legacy manifest compatibility.
 - [ ] Remove or wire unused engine scaffolding; no dead architecture layers left behind.
