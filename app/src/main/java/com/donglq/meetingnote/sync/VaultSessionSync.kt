@@ -879,31 +879,12 @@ internal class VaultSessionSync(
                 encrypted.fill(0)
             }
         }
-        // A delete command is authoritative: remove the encrypted manifest and
-        // every audio chunk it references from OneDrive. Keep the tiny encrypted
-        // deletion marker so an offline device can still learn that the note is gone.
+        // Keep this phase marker-only. Walking manifests and deleting chunk objects
+        // here couples deletion propagation to a full payload scan and can exhaust
+        // the Microsoft session. Cloud garbage collection must run as a separate,
+        // resumable maintenance task after every device has observed the marker.
         if (remoteDeletedIds.isNotEmpty()) {
-            val manifestsToDelete = findRemoteManifests(provider, key)
-                .filter { it.sessionId in remoteDeletedIds }
-            var cloudSessionsDeleted = 0
-            var cloudObjectsDeleted = 0
-            for (manifest in manifestsToDelete) {
-                if (!shouldContinueAutoSync()) throw kotlinx.coroutines.CancellationException("Dừng đồng bộ theo yêu cầu.")
-                val chunks = manifest.manifest.optJSONArray("chunkIds") ?: JSONArray()
-                for (index in 0 until chunks.length()) {
-                    val chunkId = chunks.optString(index)
-                    if (chunkId.isNotBlank()) {
-                        provider.deleteObject(chunkId)
-                        cloudObjectsDeleted++
-                    }
-                }
-                provider.deleteObject(manifest.remote.objectId)
-                cloudObjectsDeleted++
-                cloudSessionsDeleted++
-            }
-            if (cloudSessionsDeleted > 0) {
-                onDiagnostic("Đã xóa dữ liệu OneDrive của $cloudSessionsDeleted phiên ($cloudObjectsDeleted object); giữ lại dấu xóa để bảo vệ máy offline.")
-            }
+            onDiagnostic("Đã phát hành/nhận dấu xóa cho ${remoteDeletedIds.size} phiên; chưa dọn object dữ liệu OneDrive trong luồng đồng bộ chính.")
         }
         onDiagnostic("Dấu xóa Vault: đọc $remoteMarkerCount marker từ OneDrive; phát hành $publishedMarkerCount marker mới/bổ sung; nhận diện ${remoteDeletedIds.size} sessionId và ${remoteDeletedFingerprints.size} fingerprint.")
         deletionTombstonesSynchronized = true
