@@ -29,11 +29,18 @@ internal object VaultCrypto {
     fun createVault(): RecoveryMaterial {
         val dataKey = ByteArray(KEY_BYTES).also(random::nextBytes)
         val rawRecovery = ByteArray(KEY_BYTES).also(random::nextBytes)
-        val checksum = MessageDigest.getInstance("SHA-256")
+        val digest = MessageDigest.getInstance("SHA-256")
             .digest(RECOVERY_PREFIX.toByteArray(Charsets.US_ASCII) + rawRecovery)
-            .copyOfRange(0, 4)
-        val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(rawRecovery + checksum)
-        rawRecovery.fill(0)
+        val checksum = digest.copyOfRange(0, 4)
+        val payload = rawRecovery + checksum
+        val encoded = try {
+            Base64.getUrlEncoder().withoutPadding().encodeToString(payload)
+        } finally {
+            digest.fill(0)
+            checksum.fill(0)
+            payload.fill(0)
+            rawRecovery.fill(0)
+        }
         return RecoveryMaterial(RECOVERY_PREFIX + encoded, dataKey)
     }
 
@@ -45,14 +52,27 @@ internal object VaultCrypto {
         } catch (_: IllegalArgumentException) {
             throw IllegalArgumentException("Recovery Key không hợp lệ.")
         }
-        require(decoded.size == KEY_BYTES + 4) { "Recovery Key không đủ độ dài." }
+        if (decoded.size != KEY_BYTES + 4) {
+            decoded.fill(0)
+            throw IllegalArgumentException("Recovery Key không đủ độ dài.")
+        }
         val raw = decoded.copyOfRange(0, KEY_BYTES)
-        val expected = MessageDigest.getInstance("SHA-256")
+        val digest = MessageDigest.getInstance("SHA-256")
             .digest(RECOVERY_PREFIX.toByteArray(Charsets.US_ASCII) + raw)
-            .copyOfRange(0, 4)
+        val expected = digest.copyOfRange(0, 4)
         val actual = decoded.copyOfRange(KEY_BYTES, KEY_BYTES + 4)
-        require(MessageDigest.isEqual(expected, actual)) { "Recovery Key bị sai hoặc nhập nhầm ký tự." }
-        return raw
+        return try {
+            require(MessageDigest.isEqual(expected, actual)) { "Recovery Key bị sai hoặc nhập nhầm ký tự." }
+            raw
+        } catch (error: Throwable) {
+            raw.fill(0)
+            throw error
+        } finally {
+            decoded.fill(0)
+            digest.fill(0)
+            expected.fill(0)
+            actual.fill(0)
+        }
     }
 
     fun wrapDataKey(dataKey: ByteArray, recoveryKey: String): ByteArray {
@@ -68,8 +88,12 @@ internal object VaultCrypto {
     fun unwrapDataKey(wrappedDataKey: ByteArray, recoveryKey: String): ByteArray {
         val recoveryBytes = parseRecoveryKey(recoveryKey)
         return try {
-            decrypt(recoveryBytes, wrappedDataKey, "MeetingNote:VaultDEK:v1".toByteArray(Charsets.UTF_8))
-                .also { require(it.size == KEY_BYTES) { "Vault key không hợp lệ." } }
+            val dataKey = decrypt(recoveryBytes, wrappedDataKey, "MeetingNote:VaultDEK:v1".toByteArray(Charsets.UTF_8))
+            if (dataKey.size != KEY_BYTES) {
+                dataKey.fill(0)
+                error("Vault key không hợp lệ.")
+            }
+            dataKey
         } finally {
             recoveryBytes.fill(0)
         }
@@ -88,8 +112,13 @@ internal object VaultCrypto {
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_BITS, nonce))
         cipher.updateAAD(aad)
         val ciphertext = cipher.doFinal(plaintext)
-        return ByteBuffer.allocate(magic.size + 1 + NONCE_BYTES + ciphertext.size)
-            .put(magic).put(1.toByte()).put(nonce).put(ciphertext).array()
+        return try {
+            ByteBuffer.allocate(magic.size + 1 + NONCE_BYTES + ciphertext.size)
+                .put(magic).put(1.toByte()).put(nonce).put(ciphertext).array()
+        } finally {
+            nonce.fill(0)
+            ciphertext.fill(0)
+        }
     }
 
     private fun decrypt(key: ByteArray, envelope: ByteArray, aad: ByteArray): ByteArray {
@@ -108,6 +137,9 @@ internal object VaultCrypto {
             cipher.doFinal(ciphertext)
         } catch (error: AEADBadTagException) {
             throw SecurityException("Không xác thực được dữ liệu: sai khóa hoặc dữ liệu đã bị thay đổi.", error)
+        } finally {
+            nonce.fill(0)
+            ciphertext.fill(0)
         }
     }
 }
