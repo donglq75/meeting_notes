@@ -116,9 +116,9 @@ internal enum class LocalTombstoneAction {
 }
 
 /**
- * Decide whether a local payload is the exact payload covered by a tombstone.
- * Fingerprint equality also covers legacy duplicate Vault IDs; a matching ID with
- * a different fingerprint is a stale link and must be detached, never deleted.
+ * Decide whether a local payload is covered by a tombstone.
+ * A matching Vault session ID is authoritative: offline edits do not cancel a
+ * deletion. Fingerprints are only a fallback for legacy records without that ID.
  */
 internal fun classifyLocalTombstoneMatch(
     localSessionId: String,
@@ -129,13 +129,13 @@ internal fun classifyLocalTombstoneMatch(
     val sameSession = localSessionId.isNotBlank() &&
         tombstoneSessionId.isNotBlank() &&
         localSessionId == tombstoneSessionId
-    if (tombstoneFingerprint.isNotBlank()) {
-        if (localFingerprint.isNotBlank() &&
-            localFingerprint.equals(tombstoneFingerprint, ignoreCase = true)
-        ) return LocalTombstoneAction.DELETE
-        return if (sameSession) LocalTombstoneAction.DETACH else LocalTombstoneAction.NONE
-    }
-    return if (sameSession) LocalTombstoneAction.DELETE else LocalTombstoneAction.NONE
+    // The shared session ID is the durable identity. Never detach a matching
+    // session merely because its content fingerprint changed while offline.
+    if (sameSession) return LocalTombstoneAction.DELETE
+    if (tombstoneFingerprint.isNotBlank() && localFingerprint.isNotBlank() &&
+        localFingerprint.equals(tombstoneFingerprint, ignoreCase = true)
+    ) return LocalTombstoneAction.DELETE
+    return LocalTombstoneAction.NONE
 }
 
 /**
