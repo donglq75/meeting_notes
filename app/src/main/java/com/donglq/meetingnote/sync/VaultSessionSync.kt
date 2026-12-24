@@ -125,6 +125,7 @@ internal class VaultSessionSync(
         val key = vault.unlockOnThisDevice()
         val provider = graphProvider
         val chunkIds = mutableListOf<String>()
+        var manifestUploadAttempted = false
         var manifestCommitted = false
         var committedRemoteManifest: com.donglq.meetingnote.sync.provider.RemoteObject? = null
         try {
@@ -305,6 +306,11 @@ internal class VaultSessionSync(
             val encryptedManifest = VaultCrypto.encryptObject(key, manifestBytes, MANIFEST_AAD)
             val manifestId = newObjectId("m")
             try {
+                // Once the manifest request starts, a lost response is ambiguous:
+                // Graph may have committed it even if the client saw an I/O error.
+                // Preserve all referenced chunks until a later catalog pass resolves
+                // whether the manifest became visible.
+                manifestUploadAttempted = true
                 committedRemoteManifest = provider.uploadObject(manifestId, encryptedManifest)
                 manifestCommitted = true
             } finally {
@@ -324,8 +330,15 @@ internal class VaultSessionSync(
             }
             manifestId
         } finally {
-            if (!manifestCommitted) {
+            if (!manifestCommitted && !manifestUploadAttempted) {
+                // The manifest was never submitted, so these chunks cannot be
+                // referenced by a committed session and are safe to clean up.
                 chunkIds.forEach { id -> runCatching { provider.deleteObject(id) } }
+            } else if (!manifestCommitted) {
+                // The manifest PUT may have succeeded remotely despite a lost
+                // response. Orphaned chunks are safer than a committed manifest
+                // whose audio has been deleted.
+                onDiagnostic("Kết quả commit manifest chưa xác định; giữ ${chunkIds.size} chunk để bảo toàn khả năng khôi phục. Lượt đồng bộ sau sẽ đối chiếu lại Vault.")
             }
             audio.fill(0)
             key.fill(0)
