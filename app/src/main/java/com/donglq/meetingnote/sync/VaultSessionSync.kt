@@ -669,21 +669,52 @@ internal class VaultSessionSync(
         val provider = graphProvider
         try {
             val remote = findRemoteManifests(provider, key).groupBy { it.sessionId }
+            val remotePayloadCache = mutableMapOf<String, FingerprintBreakdown>()
+            val linked = mutableListOf<Pair<String, VaultLocalRecord>>()
             val localSessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
-            val linked = localSessions.mapNotNull { session ->
-                val metadata = readSyncMetadata(session.audioUri) ?: return@mapNotNull null
-                if (metadata.sessionId !in remote) return@mapNotNull null
-                val versions = remote.getValue(metadata.sessionId)
+            for (session in localSessions) {
+                val metadata = readSyncMetadata(session.audioUri) ?: continue
+                val versions = remote[metadata.sessionId] ?: continue
                 val latestRevision = versions.maxOfOrNull { it.revision } ?: metadata.revision
-                VaultLocalRecord(
+                val comparison = runCatching {
+                    val latestHeads = versions.filter { it.revision == latestRevision }
+                    val latest = resolveEquivalentHead(latestHeads, key, provider)
+                    val remotePayload = remotePayloadCache[metadata.sessionId] ?: inspectManifestPayload(
+                        latest, key, provider, forceRecompute = true
+                    ).also { remotePayloadCache[metadata.sessionId] = it }
+                    val audio = app.contentResolver.openInputStream(Uri.parse(session.audioUri))
+                        ?.use { it.readBytes() } ?: error("Không đọc được audio cục bộ.")
+                    val localPayload = try {
+                        fingerprintBreakdown(
+                            audio, loadMeetingWorkspace(app, session.audioUri),
+                            readTranscriptDraft(session.audioUri)
+                        )
+                    } finally {
+                        audio.fill(0)
+                    }
+                    val different = buildList {
+                        if (localPayload.audioFingerprint != remotePayload.audioFingerprint) add("audio")
+                        if (localPayload.workspaceFingerprint != remotePayload.workspaceFingerprint) add("workspace")
+                        if (localPayload.transcriptFingerprint != remotePayload.transcriptFingerprint) add("transcript")
+                    }
+                    val metadataState = if (metadata.fingerprint == localPayload.combinedFingerprint) {
+                        "metadata hiện tại"
+                    } else {
+                        "metadata fingerprint cũ"
+                    }
+                    if (different.isEmpty()) "Payload khớp · $metadataState"
+                    else "Payload khác: ${different.joinToString(", ")} · $metadataState"
+                }.getOrElse { "Chưa đối chiếu được (${it.javaClass.simpleName})" }
+                linked += metadata.sessionId to VaultLocalRecord(
                     title = session.title.ifBlank { "(Chưa đặt tiêu đề)" },
                     audioName = session.audioName,
                     noteCount = session.noteCount,
                     hasTranscript = session.hasTranscript,
                     localRevision = metadata.revision,
                     remoteRevision = latestRevision,
-                    updatedAt = session.updatedAt
-                ).let { metadata.sessionId to it }
+                    updatedAt = session.updatedAt,
+                    fingerprintStatus = comparison
+                )
             }
             linked.groupBy({ it.first }, { it.second })
                 .map { (sessionId, records) ->
@@ -1643,7 +1674,8 @@ internal data class VaultLocalRecord(
     val hasTranscript: Boolean,
     val localRevision: Long,
     val remoteRevision: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val fingerprintStatus: String = "Chưa kiểm tra"
 )
 
 internal data class VaultLinkGroup(
