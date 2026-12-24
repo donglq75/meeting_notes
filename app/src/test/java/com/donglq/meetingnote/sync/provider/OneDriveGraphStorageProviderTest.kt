@@ -89,7 +89,7 @@ class OneDriveGraphStorageProviderTest {
                     {"id":"item-manifest-1","deleted":{}}
                 ],"@odata.deltaLink":"$delta"}""".toByteArray())
                 url.contains("/delta?") -> GraphHttpResponse(200, """{"value":[
-                    {"name":"m_0123456789abcdef.mnv","size":120,"eTag":"etag-1"}
+                    {"id":"item-manifest-1","name":"m_0123456789abcdef.mnv","size":120,"eTag":"etag-1"}
                 ],"@odata.nextLink":"$next"}""".toByteArray())
                 else -> error("Unexpected Graph request: $method $url")
             }
