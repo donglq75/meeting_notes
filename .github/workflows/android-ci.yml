@@ -32,7 +32,7 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Prepare bundled offline ASR runtime and model
+      - name: Prepare Sherpa offline runtime and ASR model manifest
         shell: bash
         run: |
           set -euo pipefail
