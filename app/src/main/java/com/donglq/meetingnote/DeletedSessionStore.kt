@@ -109,6 +109,35 @@ internal object DeletedSessionStore {
 }
 
 
+internal enum class LocalTombstoneAction {
+    NONE,
+    DELETE,
+    DETACH
+}
+
+/**
+ * Decide whether a local payload is the exact payload covered by a tombstone.
+ * Fingerprint equality also covers legacy duplicate Vault IDs; a matching ID with
+ * a different fingerprint is a stale link and must be detached, never deleted.
+ */
+internal fun classifyLocalTombstoneMatch(
+    localSessionId: String,
+    localFingerprint: String,
+    tombstoneSessionId: String,
+    tombstoneFingerprint: String
+): LocalTombstoneAction {
+    val sameSession = localSessionId.isNotBlank() &&
+        tombstoneSessionId.isNotBlank() &&
+        localSessionId == tombstoneSessionId
+    if (tombstoneFingerprint.isNotBlank()) {
+        if (localFingerprint.isNotBlank() &&
+            localFingerprint.equals(tombstoneFingerprint, ignoreCase = true)
+        ) return LocalTombstoneAction.DELETE
+        return if (sameSession) LocalTombstoneAction.DETACH else LocalTombstoneAction.NONE
+    }
+    return if (sameSession) LocalTombstoneAction.DELETE else LocalTombstoneAction.NONE
+}
+
 /**
  * Merge a weaker copy of a deletion marker without discarding identity fields
  * already learned locally. In particular, an old cloud marker with the same
