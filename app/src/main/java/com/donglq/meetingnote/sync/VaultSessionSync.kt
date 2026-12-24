@@ -701,6 +701,16 @@ internal class VaultSessionSync(
             // the authenticated payload fingerprint is sufficient to identify the
             // deleted copy without relying on the missing Vault session ID.
             val metadata = readSyncMetadata(session.audioUri)
+            val localUriHash = DeletedSessionStore.uriHash(session.audioUri)
+            // The stable per-device URI hash is an exact deletion target. It is
+            // authoritative even when Vault metadata or the note payload changed.
+            val exactUriDeletion = tombstones.any { it.uriHash.isNotBlank() && it.uriHash == localUriHash }
+            if (exactUriDeletion) {
+                deleteSavedMeetingSession(app, session.audioUri)
+                metadataFile(session.audioUri).delete()
+                deleted++
+                continue
+            }
             val candidates = tombstones.filter { tombstone ->
                 (metadata != null && tombstone.sessionId.isNotBlank() &&
                     tombstone.sessionId == metadata.sessionId) ||
@@ -888,6 +898,32 @@ internal class VaultSessionSync(
                 if (fingerprint.isNotBlank()) remoteDeletedFingerprints += fingerprint
             } finally {
                 encrypted.fill(0)
+            }
+        }
+        // A delete command is authoritative: remove the encrypted manifest and
+        // every audio chunk it references from OneDrive. Keep the tiny encrypted
+        // deletion marker so an offline device can still learn that the note is gone.
+        if (remoteDeletedIds.isNotEmpty()) {
+            val manifestsToDelete = findRemoteManifests(provider, key)
+                .filter { it.sessionId in remoteDeletedIds }
+            var cloudSessionsDeleted = 0
+            var cloudObjectsDeleted = 0
+            for (manifest in manifestsToDelete) {
+                if (!shouldContinueAutoSync()) throw kotlinx.coroutines.CancellationException("Dừng đồng bộ theo yêu cầu.")
+                val chunks = manifest.manifest.optJSONArray("chunkIds") ?: JSONArray()
+                for (index in 0 until chunks.length()) {
+                    val chunkId = chunks.optString(index)
+                    if (chunkId.isNotBlank()) {
+                        provider.deleteObject(chunkId)
+                        cloudObjectsDeleted++
+                    }
+                }
+                provider.deleteObject(manifest.remote.objectId)
+                cloudObjectsDeleted++
+                cloudSessionsDeleted++
+            }
+            if (cloudSessionsDeleted > 0) {
+                onDiagnostic("Đã xóa dữ liệu OneDrive của $cloudSessionsDeleted phiên ($cloudObjectsDeleted object); giữ lại dấu xóa để bảo vệ máy offline.")
             }
         }
         onDiagnostic("Dấu xóa Vault: đọc $remoteMarkerCount marker từ OneDrive; phát hành $publishedMarkerCount marker mới/bổ sung; nhận diện ${remoteDeletedIds.size} sessionId và ${remoteDeletedFingerprints.size} fingerprint.")
