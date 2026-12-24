@@ -2475,7 +2475,34 @@ private fun MeetingNoteHome(
                                 Modifier.padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text("Đối chiếu từng mã Vault", fontWeight = FontWeight.SemiBold)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Đối chiếu từng mã Vault", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = {
+                                        val report = buildString {
+                                            appendLine("BÁO CÁO ĐỐI CHIẾU VAULT")
+                                            appendLine(vaultLinkDiagnosticStatus.orEmpty())
+                                            appendLine("Chỉ đọc; không sửa, gộp, xóa hoặc đồng bộ dữ liệu.")
+                                            groups.forEach { group ->
+                                                appendLine()
+                                                appendLine("Mã Vault …${group.sessionIdHint} · revision Vault ${group.remoteRevision}")
+                                                group.localRecords.forEachIndexed { index, record ->
+                                                    appendLine("${index + 1}. ${record.title}")
+                                                    appendLine("Tệp: ${record.audioName}")
+                                                    appendLine("Ghi chú: ${record.noteCount} · Transcript: ${if (record.hasTranscript) "Có" else "Chưa có"}")
+                                                    appendLine("Revision cục bộ: ${record.localRevision} · Vault: ${record.remoteRevision}")
+                                                    appendLine("Đối chiếu: ${record.fingerprintStatus}")
+                                                }
+                                            }
+                                        }
+                                        clipboardManager.setText(AnnotatedString(report))
+                                    }) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = null)
+                                        Text("Sao chép")
+                                    }
+                                }
                                 Text(
                                     "Tên phiên và tên tệp dưới đây chỉ đọc từ thiết bị này. Không có thao tác sửa, gộp hoặc xóa.",
                                     style = MaterialTheme.typography.bodySmall,
