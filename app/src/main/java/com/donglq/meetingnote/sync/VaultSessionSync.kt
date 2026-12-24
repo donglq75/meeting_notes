@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import com.donglq.meetingnote.MeetingWorkspace
 import com.donglq.meetingnote.DeletedSessionStore
+import com.donglq.meetingnote.LocalTombstoneAction
+import com.donglq.meetingnote.classifyLocalTombstoneMatch
 import com.donglq.meetingnote.PersonalReviewNote
 import com.donglq.meetingnote.SegmentAnnotation
 import com.donglq.meetingnote.TimedMeetingNote
@@ -31,6 +33,53 @@ import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+
+
+internal fun sortedSegmentAnnotations(annotations: Map<String, SegmentAnnotation>): Map<String, SegmentAnnotation> =
+    annotations.toSortedMap()
+
+internal fun workspaceToJson(w: MeetingWorkspace) = JSONObject()
+    .put("title", w.title).put("notes", w.notes).put("keywords", w.keywords)
+    .put("timedNotes", JSONArray().apply { w.timedNotes.forEach {
+        put(JSONObject().put("timestampMs", it.timestampMs).put("text", it.text))
+    } })
+    .put("segmentAnnotations", JSONObject().apply { sortedSegmentAnnotations(w.segmentAnnotations).forEach { (k, v) ->
+        put(k, JSONObject().put("note", v.note).put("category", v.category)
+            .put("highlighted", v.highlighted).put("hashtags", v.hashtags))
+    } })
+    .put("personalReviewNotes", JSONArray().apply { w.personalReviewNotes.forEach {
+        put(JSONObject().put("quote", it.quote).put("type", it.type).put("note", it.note)
+            .put("anchorStart", it.anchorStart).put("anchorEnd", it.anchorEnd)
+            .put("anchorContext", it.anchorContext))
+    } })
+    .put("transcriptHighlights", JSONArray().apply { w.transcriptHighlights.forEach {
+        put(JSONObject().put("start", it.start).put("end", it.end).put("colorHex", it.colorHex))
+    } })
+    .put("hiddenTranscriptRanges", JSONArray().apply { w.hiddenTranscriptRanges.forEach {
+        put(JSONObject().put("start", it.start).put("end", it.end))
+    } })
+
+// Compatibility serializer for verifying fingerprints written before annotation keys were sorted.
+internal fun workspaceToLegacyJson(w: MeetingWorkspace) = JSONObject()
+    .put("title", w.title).put("notes", w.notes).put("keywords", w.keywords)
+    .put("timedNotes", JSONArray().apply { w.timedNotes.forEach {
+        put(JSONObject().put("timestampMs", it.timestampMs).put("text", it.text))
+    } })
+    .put("segmentAnnotations", JSONObject().apply { w.segmentAnnotations.forEach { (k, v) ->
+        put(k, JSONObject().put("note", v.note).put("category", v.category)
+            .put("highlighted", v.highlighted).put("hashtags", v.hashtags))
+    } })
+    .put("personalReviewNotes", JSONArray().apply { w.personalReviewNotes.forEach {
+        put(JSONObject().put("quote", it.quote).put("type", it.type).put("note", it.note)
+            .put("anchorStart", it.anchorStart).put("anchorEnd", it.anchorEnd)
+            .put("anchorContext", it.anchorContext))
+    } })
+    .put("transcriptHighlights", JSONArray().apply { w.transcriptHighlights.forEach {
+        put(JSONObject().put("start", it.start).put("end", it.end).put("colorHex", it.colorHex))
+    } })
+    .put("hiddenTranscriptRanges", JSONArray().apply { w.hiddenTranscriptRanges.forEach {
+        put(JSONObject().put("start", it.start).put("end", it.end))
+    } })
 
 /**
  * Full meeting-session sync. Every audio chunk and the final manifest is encrypted
@@ -78,26 +127,30 @@ internal class VaultSessionSync(
             // an old local copy from being re-linked or re-published after another device deleted it.
             syncDeletionTombstones(provider, key)
             var localMeta = readSyncMetadata(audioUri.toString())
+            val fingerprint = sessionFingerprint(audio, workspace, transcript)
+            val legacyFingerprint = sessionFingerprint(
+                audio, workspace, transcript, legacyWorkspaceOrder = true
+            )
             val linkedTombstone = localMeta?.let { metadata ->
                 DeletedSessionStore.all(app).firstOrNull { it.sessionId == metadata.sessionId }
             }
             if (linkedTombstone != null) {
                 val deletedFingerprint = linkedTombstone.fingerprint
-                val localFingerprint = localMeta?.fingerprint.orEmpty()
-                if (deletedFingerprint.isBlank() || localFingerprint.isBlank() ||
-                    deletedFingerprint.equals(localFingerprint, ignoreCase = true)) {
+                if (deletedFingerprint.isBlank() ||
+                    deletedFingerprint.equals(fingerprint, ignoreCase = true) ||
+                    deletedFingerprint.equals(legacyFingerprint, ignoreCase = true)
+                ) {
                     return@withContext "deleted"
                 }
 
                 // A legacy bug could link a distinct local note to a session ID that
-                // was later deleted on another URI/device. If its authenticated content
-                // fingerprint differs from the deleted payload, detach this stale link
-                // and upload it as a new session instead of silently skipping it.
+                // was later deleted on another URI/device. Compare the actual current
+                // payload (both canonical and legacy forms), not stale sync metadata.
+                // If its content differs from the deleted payload, detach this link.
                 metadataFile(audioUri.toString()).delete()
                 localMeta = null
                 onDiagnostic("Đã tách liên kết Vault cũ bị trùng ID cho một note khác; sẽ tải note này lên như phiên riêng.")
             }
-            val fingerprint = sessionFingerprint(audio, workspace, transcript)
             if (localMeta?.fingerprint == fingerprint) return@withContext "unchanged"
             if (localMeta != null) {
                 onDiagnostic("Phiên …${localMeta.sessionId.takeLast(8)} cần cập nhật revision ${localMeta.revision}: fingerprint nội dung note/transcript đã thay đổi.")
@@ -148,6 +201,44 @@ internal class VaultSessionSync(
                 check(latest.revision == localMeta.revision) {
                     "Phiên họp trên OneDrive đã được cập nhật từ thiết bị khác. Hãy khôi phục bản mới nhất trước khi tải thay đổi lên."
                 }
+
+                // Older builds fingerprinted JSONObject maps in iteration order.
+                // The canonical sorted serializer changes that byte representation
+                // without changing note content. Before publishing a new revision,
+                // recompute the remote payload fingerprint from decrypted chunks.
+                // If it matches the local payload, refresh only local sync metadata.
+                if (localMeta.fingerprint != fingerprint) {
+                    val legacyLocalFingerprint = sessionFingerprint(
+                        audio, workspace, transcript, legacyWorkspaceOrder = true
+                    )
+                    val remoteEmbeddedFingerprint = latest.manifest.optString("contentFingerprint")
+                    if (legacyLocalFingerprint == localMeta.fingerprint &&
+                        remoteEmbeddedFingerprint == localMeta.fingerprint
+                    ) {
+                        // Both the local payload and remote manifest still match the
+                        // old writer's fingerprint. Only the canonical serialization
+                        // changed; no remote audio download is needed.
+                        writeSyncMetadata(
+                            audioUri.toString(),
+                            SyncMetadata(localMeta.sessionId, latest.revision, fingerprint, createdAt)
+                        )
+                        onDiagnostic("Fingerprint phiên …${localMeta.sessionId.takeLast(8)} khớp bản cũ ở cả hai thiết bị; chuẩn hóa metadata cục bộ, không tải lại audio hay tạo revision.")
+                        return@withContext "unchanged"
+                    }
+
+                    val verifiedRemoteFingerprint = inspectManifestPayload(
+                        latest, key, provider, forceRecompute = true
+                    )
+                    if (verifiedRemoteFingerprint == fingerprint) {
+                        writeSyncMetadata(
+                            audioUri.toString(),
+                            SyncMetadata(localMeta.sessionId, latest.revision, fingerprint, createdAt)
+                        )
+                        onDiagnostic("Fingerprint phiên …${localMeta.sessionId.takeLast(8)} chỉ khác định dạng tuần tự hóa cũ; nội dung đã khớp, cập nhật metadata cục bộ không tạo revision mới.")
+                        return@withContext "unchanged"
+                    }
+                }
+
                 sessionId = localMeta.sessionId
                 nextRevision = latest.revision + 1L
             }
@@ -369,8 +460,8 @@ internal class VaultSessionSync(
     }
 
     /**
-     * Imports every remote-only session into the local recordings/workspace catalog.
-     * It never deletes local or cloud data. Duplicate heads are reported as conflicts.
+     * Imports remote-only sessions and applies authenticated deletion markers to
+     * matching local copies. Cloud objects are never deleted by this import pass.
      */
     suspend fun importMissingRemoteSessions(): VaultImportSummary {
         val waitingSince = System.currentTimeMillis()
@@ -394,6 +485,10 @@ internal class VaultSessionSync(
             onDiagnostic("Đang đọc dấu xóa từ OneDrive…")
             // Apply cloud tombstones locally before taking the meeting snapshot.
             syncDeletionTombstones(provider, key)
+            val deletionResult = applyRemoteTombstonesToLocalSessions()
+            if (deletionResult.first > 0 || deletionResult.second > 0) {
+                onDiagnostic("Đã áp dụng dấu xóa lên thiết bị: xóa ${deletionResult.first} bản ghi cục bộ; tách ${deletionResult.second} liên kết có nội dung khác để bảo toàn note.")
+            }
             onDiagnostic("Đang quét danh mục manifest trên OneDrive…")
             val remote = findRemoteManifests(provider, key)
             // Compare the actual local meeting list with Vault-linked session IDs.
@@ -582,6 +677,82 @@ internal class VaultSessionSync(
             key.fill(0)
             provider.close()
         }
+    }
+
+    /**
+     * Apply received tombstones to already-present local copies.
+     *
+     * A remote URI hash belongs to the deleting device, so it cannot identify the
+     * corresponding local URI on this device. Match by Vault session ID and/or
+     * authenticated payload fingerprint, then recompute the local payload before
+     * deleting anything. If the same session ID now points at different content,
+     * detach its stale link instead of deleting the user's newer note.
+     */
+    private fun applyRemoteTombstonesToLocalSessions(): Pair<Int, Int> {
+        val tombstones = DeletedSessionStore.all(app)
+        if (tombstones.isEmpty()) return 0 to 0
+
+        val sessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
+        var deleted = 0
+        var detached = 0
+        for (session in sessions) {
+            val metadata = readSyncMetadata(session.audioUri) ?: continue
+            val candidates = tombstones.filter { tombstone ->
+                (tombstone.sessionId.isNotBlank() && tombstone.sessionId == metadata.sessionId) ||
+                    (tombstone.fingerprint.isNotBlank() &&
+                        tombstone.fingerprint == metadata.fingerprint)
+            }
+            if (candidates.isEmpty()) continue
+
+            val currentFingerprints = runCatching {
+                val audio = app.contentResolver.openInputStream(Uri.parse(session.audioUri))
+                    ?.use { it.readBytes() } ?: return@runCatching emptySet<String>()
+                try {
+                    val workspace = loadMeetingWorkspace(app, session.audioUri)
+                    val transcript = readTranscriptDraft(session.audioUri)
+                    setOf(
+                        sessionFingerprint(audio, workspace, transcript),
+                        // A pre-canonical fingerprint may differ only because the old
+                        // serializer followed map iteration order. Verify that form too
+                        // before treating a matching remote tombstone as a true deletion.
+                        sessionFingerprint(audio, workspace, transcript, legacyWorkspaceOrder = true)
+                    )
+                } finally {
+                    audio.fill(0)
+                }
+            }.getOrDefault(emptySet())
+
+            val actions = candidates.flatMap { tombstone ->
+                val fingerprintsToCheck = if (tombstone.fingerprint.isNotBlank()) {
+                    currentFingerprints.ifEmpty { setOf("") }
+                } else {
+                    setOf("")
+                }
+                fingerprintsToCheck.map { localFingerprint ->
+                    classifyLocalTombstoneMatch(
+                        localSessionId = metadata.sessionId,
+                        localFingerprint = localFingerprint,
+                        tombstoneSessionId = tombstone.sessionId,
+                        tombstoneFingerprint = tombstone.fingerprint
+                    )
+                }
+            }
+            when {
+                actions.any { it == LocalTombstoneAction.DELETE } -> {
+                    // Use the same app-owned deletion path as an explicit local delete.
+                    deleteSavedMeetingSession(app, session.audioUri)
+                    metadataFile(session.audioUri).delete()
+                    deleted++
+                }
+                actions.any { it == LocalTombstoneAction.DETACH } -> {
+                    // The Vault ID was reused by an older duplicate-link bug, but this
+                    // local payload differs from the deleted payload. Preserve the note.
+                    metadataFile(session.audioUri).delete()
+                    detached++
+                }
+            }
+        }
+        return deleted to detached
     }
 
     /**
@@ -1018,12 +1189,15 @@ internal class VaultSessionSync(
     private suspend fun inspectManifestPayload(
         item: RemoteManifest,
         key: ByteArray,
-        provider: OneDriveGraphStorageProvider
+        provider: OneDriveGraphStorageProvider,
+        forceRecompute: Boolean = false
     ): String {
-        // MN-SESSION-2 stores this fingerprint inside the authenticated encrypted
-        // manifest. Reuse it instead of downloading all audio chunks on each scan.
-        // Legacy manifests without the field retain full payload verification.
-        item.manifest.optString("contentFingerprint").takeIf { it.isNotBlank() }?.let { return it }
+        // MN-SESSION-2 stores a fingerprint generated by the writer version that
+        // created the manifest. During a fingerprint-format migration, force a
+        // recomputation from decrypted audio + parsed workspace + transcript.
+        if (!forceRecompute) {
+            item.manifest.optString("contentFingerprint").takeIf { it.isNotBlank() }?.let { return it }
+        }
         val ids = item.manifest.optJSONArray("chunkIds") ?: error("Missing chunks")
         require(ids.length() > 0) { "Empty audio" }
         val seen = BooleanArray(ids.length())
@@ -1096,10 +1270,20 @@ internal class VaultSessionSync(
         }
     }
 
-    private fun sessionFingerprint(audio: ByteArray, workspace: MeetingWorkspace, transcript: List<TranscriptSegment>): String {
+    private fun sessionFingerprint(
+        audio: ByteArray,
+        workspace: MeetingWorkspace,
+        transcript: List<TranscriptSegment>,
+        legacyWorkspaceOrder: Boolean = false
+    ): String {
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(audio)
-        digest.update(workspaceToJson(workspace).toString().toByteArray(Charsets.UTF_8))
+        val serializedWorkspace = if (legacyWorkspaceOrder) {
+            workspaceToLegacyJson(workspace)
+        } else {
+            workspaceToJson(workspace)
+        }
+        digest.update(serializedWorkspace.toString().toByteArray(Charsets.UTF_8))
         transcript.forEach { segment ->
             digest.update(segment.startMs.toString().toByteArray(Charsets.US_ASCII))
             digest.update(segment.endMs.toString().toByteArray(Charsets.US_ASCII))
@@ -1273,27 +1457,6 @@ internal class VaultSessionSync(
             })
         File(directory, "draft_$key.json").writeText(json.toString(), Charsets.UTF_8)
     }
-
-    private fun workspaceToJson(w: MeetingWorkspace) = JSONObject()
-        .put("title", w.title).put("notes", w.notes).put("keywords", w.keywords)
-        .put("timedNotes", JSONArray().apply { w.timedNotes.forEach {
-            put(JSONObject().put("timestampMs", it.timestampMs).put("text", it.text))
-        } })
-        .put("segmentAnnotations", JSONObject().apply { w.segmentAnnotations.forEach { (k, v) ->
-            put(k, JSONObject().put("note", v.note).put("category", v.category)
-                .put("highlighted", v.highlighted).put("hashtags", v.hashtags))
-        } })
-        .put("personalReviewNotes", JSONArray().apply { w.personalReviewNotes.forEach {
-            put(JSONObject().put("quote", it.quote).put("type", it.type).put("note", it.note)
-                .put("anchorStart", it.anchorStart).put("anchorEnd", it.anchorEnd)
-                .put("anchorContext", it.anchorContext))
-        } })
-        .put("transcriptHighlights", JSONArray().apply { w.transcriptHighlights.forEach {
-            put(JSONObject().put("start", it.start).put("end", it.end).put("colorHex", it.colorHex))
-        } })
-        .put("hiddenTranscriptRanges", JSONArray().apply { w.hiddenTranscriptRanges.forEach {
-            put(JSONObject().put("start", it.start).put("end", it.end))
-        } })
 
     private fun workspaceFromJson(root: JSONObject): MeetingWorkspace {
         val annotations = linkedMapOf<String, SegmentAnnotation>()
