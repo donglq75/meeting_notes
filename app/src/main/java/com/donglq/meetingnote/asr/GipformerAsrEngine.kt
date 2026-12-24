@@ -29,8 +29,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Gipformer 1.5 INT8 using sherpa-onnx. All model files are APK assets;
- * this class contains no network or model-download code.
+ * Gipformer 1.5 INT8 using the locally installed, integrity-verified model.
  */
 class GipformerAsrEngine(context: Context) : AsrEngine {
     private val appContext = context.applicationContext
@@ -56,19 +55,23 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
             val temporaryAudio = File.createTempFile("meetingnote-asr-", ".audio", appContext.cacheDir)
             val temporaryPcm = File.createTempFile("meetingnote-asr-", ".pcm", appContext.cacheDir)
             try {
-                onProgress(0.03f)
+                onProgress(0.01f)
+                val modelDirectory = GipformerModelStore.ensureInstalled(appContext) { fraction ->
+                    onProgress(0.02f + 0.18f * fraction.coerceIn(0f, 1f))
+                }
+                onProgress(0.20f)
                 audio.use { input ->
                     FileOutputStream(temporaryAudio).buffered().use { output ->
                         input.copyTo(output)
                     }
                 }
 
-                onProgress(0.08f)
+                onProgress(0.22f)
                 val sampleCount = AndroidAudioDecoder.decodeToMono16k(temporaryAudio, temporaryPcm) { fraction ->
-                    onProgress(0.08f + 0.28f * fraction.coerceIn(0f, 1f))
+                    onProgress(0.22f + 0.22f * fraction.coerceIn(0f, 1f))
                 }
                 require(sampleCount > 0L) { "Tệp âm thanh không có dữ liệu tiếng nói có thể giải mã." }
-                onProgress(0.36f)
+                onProgress(0.45f)
 
                 val activeRecognizer = recognizer ?: createRecognizer().also { recognizer = it }
                 // Read fixed-size PCM windows from disk. Memory use stays bounded
@@ -100,7 +103,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                             stream.release()
                         }
                         samplesRead += count
-                        onProgress(0.36f + 0.62f * samplesRead.toFloat() / sampleCount.toFloat())
+                        onProgress(0.45f + 0.52f * samplesRead.toFloat() / sampleCount.toFloat())
                     }
                 }
 
@@ -124,11 +127,11 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
     private fun createRecognizer(): OfflineRecognizer {
         val model = OfflineModelConfig(
             transducer = OfflineTransducerModelConfig(
-                encoder = "gipformer/encoder.int8.onnx",
-                decoder = "gipformer/decoder.int8.onnx",
-                joiner = "gipformer/joiner.int8.onnx"
+                encoder = File(modelDirectory, "encoder.int8.onnx").absolutePath,
+                decoder = File(modelDirectory, "decoder.int8.onnx").absolutePath,
+                joiner = File(modelDirectory, "joiner.int8.onnx").absolutePath
             ),
-            tokens = "gipformer/tokens.txt",
+            tokens = File(modelDirectory, "tokens.txt").absolutePath,
             numThreads = minOf(4, Runtime.getRuntime().availableProcessors().coerceAtLeast(2)),
             modelType = "transducer"
         )
@@ -138,7 +141,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
             decodingMethod = "modified_beam_search",
             maxActivePaths = 4
         )
-        return OfflineRecognizer(assetManager = appContext.assets, config = config)
+        return OfflineRecognizer(config = config)
     }
 
     private companion object {
