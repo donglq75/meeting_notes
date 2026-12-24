@@ -42,6 +42,15 @@ Không dùng đồng hồ hệ thống để quyết định bản nào thắng.
 - Pha D: công tắc ON/OFF, Sync Now, WorkManager, retry/backoff và trạng thái UI.
 - Pha E: kiểm thử hai thiết bị thật gồm tạo mới, sửa tuần tự, sửa đồng thời, xóa, offline/online, cài mới/khôi phục.
 
-## Trạng thái triển khai hiện tại
+## Trạng thái triển khai hiện tại (đối chiếu code ngày 24/12/2026)
 
-Các thao tác upload/restore hiện có mới là đồng bộ thủ công cho một phiên họp được chọn. Chúng chưa phải cơ chế tự động đồng bộ toàn bộ Vault. Mô hình nhân quả trong `VaultSyncReconciler` là nền tảng kiểm thử; chưa được nối vào luồng upload/restore hoặc UI. Không bật Sync ON cho đến khi encrypted inventory, tombstone và conflict handling hoàn tất.
+- AutoSync hiện chạy full-catalog khi ứng dụng ở foreground và không ghi âm/tạm dừng: nhập/cập nhật các phiên remote trước, sau đó duyệt các phiên local để upload nếu cần. Chu kỳ hiện tại là 15 phút.
+- Sync Now gọi cùng luồng full-catalog, bỏ qua công tắc AutoSync nhưng dùng chung cổng chống chạy đồng thời.
+- `VaultSessionSync` là implementation runtime hiện tại; lớp này xử lý upload, restore, import/reconcile, tombstone, inventory, fingerprint và reset.
+- `VaultSyncReconciler` và `EncryptedUploadCoordinator` hiện mới là scaffolding được kiểm thử riêng, chưa điều khiển luồng production.
+- Manifest runtime `MN-SESSION-2` có sessionId ổn định, revision số, contentFingerprint, chunk IDs, workspace và transcript. Parent revision/device sequence chưa được ghi vào manifest; do đó causal conflict model trong phần thiết kế phía trên chưa được triển khai.
+- Tombstone đã được đồng bộ và đối chiếu theo sessionId, URI hash và fingerprint tương thích cũ; cần tiếp tục kiểm thử xóa hai chiều.
+- Graph provider liệt kê object theo trang và upload ciphertext theo object; audio được chia chunk 2 MiB, manifest được upload cuối. Upload session có thể tiếp tục và delta query chưa được triển khai.
+- Một mutex process-wide bảo vệ các thao tác Vault; Activity có thêm cổng điều phối AutoSync/Sync Now/revision polling. Refactor phải hợp nhất trách nhiệm điều phối, không tạo thêm khóa cạnh tranh.
+
+Các mục trong phần mô hình phiên bản/xung đột phía trên là **đích kiến trúc**, không được hiểu nhầm là đã có trong runtime. Xem `ONEDRIVE_REFACTOR_PLAN.md` để biết phát hiện và thứ tự tái cấu trúc.
