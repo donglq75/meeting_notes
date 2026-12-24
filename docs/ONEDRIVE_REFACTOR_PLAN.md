@@ -27,6 +27,12 @@ This refactor starts from the tested diagnostic head `21d112694b25808fd81a16c272
 - The current combined SHA-256 is computed by concatenating audio bytes, workspace JSON bytes and transcript fields without explicit field lengths/domain separators. Preserve legacy verification, but introduce a versioned, length-delimited canonical digest for new manifests only after tests cover old and new formats. A new digest must never be mistaken for a new session identity.
 - Upload refuses to publish when a linked session's remote revision is newer, and diagnostic builds stop when component payloads disagree. Keep the safety stop until the source of any mismatch is understood.
 
+### 3a. Restore integrity gap found and fixed in this branch
+
+- The restore path decrypted every chunk and recomputed a local fingerprint, but previously did not compare that result with the authenticated `contentFingerprint` stored in the manifest before writing the restored audio/workspace locally.
+- This branch now verifies the stored fingerprint before persisting the restored session. It accepts either the current canonical workspace serialization or the historical map-order serialization used by older MN-SESSION-2 writers; fingerprint-less legacy manifests remain readable.
+- An unrecognized non-empty fingerprint now aborts restore and preserves the existing local record. A small pure compatibility function has unit tests for canonical, legacy, missing and invalid fingerprints.
+
 ### 4. Graph transport constraints
 
 - The provider lists object files in pages of 200 and follows Graph continuation links.
@@ -58,6 +64,7 @@ This refactor starts from the tested diagnostic head `21d112694b25808fd81a16c272
 - [x] Inspect the current runtime paths, manifest format, provider constraints, tests and CI workflow.
 - [x] Create an isolated refactor branch from the green diagnostic build.
 - [x] Begin routing OneDrive operation outcomes into the shared copyable log.
+- [x] Verify restored payloads against the manifest fingerprint, retaining the legacy serializer compatibility path and adding unit tests.
 - [ ] Finish routing progress/error events from every OneDrive operation into the same log.
 - [ ] Extract a small coordinator and reconciliation plan from `VaultSessionSync`; do not duplicate locks.
 - [ ] Add deterministic tests for no-op, local-new, remote-new, concurrent edits, delete-vs-edit, tombstone propagation, pagination, retry ambiguity and legacy manifest compatibility.
