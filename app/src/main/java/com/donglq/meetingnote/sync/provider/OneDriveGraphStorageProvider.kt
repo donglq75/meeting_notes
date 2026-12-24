@@ -32,6 +32,7 @@ class OneDriveGraphStorageProvider(
     override val providerId: String = "onedrive-business"
 
     @Volatile private var cachedFolderId: String? = null
+    @Volatile private var cachedDriveId: String? = null
     private val requestCount = AtomicLong(0)
     private val downloadedBytes = AtomicLong(0)
     private val uploadedBytes = AtomicLong(0)
@@ -53,7 +54,7 @@ class OneDriveGraphStorageProvider(
                 val modified = item.optString("lastModifiedDateTime").takeIf { it.isNotBlank() }
                     ?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
                 add(RemoteObject(id, item.optString("eTag").takeIf { it.isNotBlank() },
-                    item.optLong("size"), modified))
+                    item.optLong("size"), modified, item.optString("id").takeIf { it.isNotBlank() }))
             }
         }
         ObjectPage(objects, json.optString("@odata.nextLink").takeIf { it.isNotBlank() && it != "null" })
@@ -69,36 +70,65 @@ class OneDriveGraphStorageProvider(
         val url = link?.also(::requireGraphUrl)
             ?: "$GRAPH_ROOT/me/drive/items/$folderId/delta?\$select=id,name,size,lastModifiedDateTime,eTag,file"
         val response = request("GET", url)
-        if (response.status == 410 || response.status == 404) {
+        // A 404 on the initial endpoint is a real folder/resource error. Only a
+        // previously-issued opaque checkpoint can be classified as expired here.
+        if (link != null && (response.status == 410 || response.status == 404 || isExpiredDeltaError(response))) {
             throw GraphDeltaLinkExpiredException("Checkpoint Graph Delta đã hết hạn hoặc không còn hợp lệ.")
         }
         requireSuccess(response, "Không thể đọc thay đổi Vault trên OneDrive.")
         val json = JSONObject(response.body.toString(Charsets.UTF_8))
         val values = json.optJSONArray("value") ?: JSONArray()
         val upserts = mutableListOf<RemoteObject>()
-        val deleted = mutableListOf<String>()
+        val deletedItemIds = mutableListOf<String>()
         for (i in 0 until values.length()) {
             val item = values.optJSONObject(i) ?: continue
+            val graphItemId = item.optString("id").takeIf { it.isNotBlank() }
+            if (item.optJSONObject("deleted") != null) {
+                // Graph deletion facets are keyed by driveItem ID. They may omit
+                // name, so resolve them against the persisted catalog snapshot.
+                if (graphItemId != null) deletedItemIds += graphItemId
+                continue
+            }
             val name = item.optString("name")
             if (!name.matches(OBJECT_FILE_PATTERN)) continue
             val objectId = name.removeSuffix(OBJECT_SUFFIX)
-            if (item.optJSONObject("deleted") != null) {
-                deleted += objectId
-                continue
-            }
             val modified = item.optString("lastModifiedDateTime").takeIf { it.isNotBlank() }
                 ?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
             upserts += RemoteObject(
                 objectId,
                 item.optString("eTag").takeIf { it.isNotBlank() },
                 item.optLong("size"),
-                modified
+                modified,
+                graphItemId
             )
         }
         val next = json.optString("@odata.nextLink").takeIf { it.isNotBlank() && it != "null" }
         val delta = json.optString("@odata.deltaLink").takeIf { it.isNotBlank() && it != "null" }
         require(next == null || delta == null) { "Graph Delta trả đồng thời nextLink và deltaLink." }
-        GraphDeltaPage(upserts, deleted.distinct(), next, delta)
+        GraphDeltaPage(upserts, deletedItemIds.distinct(), next, delta)
+    }
+
+    /** Stable local cache scope; neither access tokens nor plaintext account data are persisted. */
+    suspend fun deltaScope(): String = withContext(Dispatchers.IO) {
+        val folderId = ensureFolder()
+        val driveId = cachedDriveId ?: run {
+            val response = request("GET", "$GRAPH_ROOT/me/drive?\$select=id")
+            requireSuccess(response, "Không thể xác định OneDrive đang kết nối.")
+            JSONObject(response.body.toString(Charsets.UTF_8)).getString("id")
+                .also { cachedDriveId = it }
+        }
+        "$driveId:$folderId"
+    }
+
+    private fun isExpiredDeltaError(response: GraphHttpResponse): Boolean {
+        if (response.status != 400) return false
+        val code = runCatching {
+            JSONObject(response.body.toString(Charsets.UTF_8))
+                .optJSONObject("error")?.optString("code").orEmpty()
+        }.getOrDefault("")
+        return code.equals("syncStateNotFound", true) ||
+            code.equals("resyncRequired", true) ||
+            code.equals("invalidSyncState", true)
     }
 
     override suspend fun uploadObject(
@@ -268,7 +298,7 @@ class OneDriveGraphStorageProvider(
 
 data class GraphDeltaPage(
     val upserts: List<RemoteObject>,
-    val deletedObjectIds: List<String>,
+    val deletedItemIds: List<String>,
     val nextLink: String?,
     val deltaLink: String?
 )
