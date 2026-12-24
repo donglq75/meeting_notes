@@ -202,6 +202,24 @@ internal class VaultSessionSync(
                 // recompute the remote payload fingerprint from decrypted chunks.
                 // If it matches the local payload, refresh only local sync metadata.
                 if (localMeta.fingerprint != fingerprint) {
+                    val legacyLocalFingerprint = sessionFingerprint(
+                        audio, workspace, transcript, legacyWorkspaceOrder = true
+                    )
+                    val remoteEmbeddedFingerprint = latest.manifest.optString("contentFingerprint")
+                    if (legacyLocalFingerprint == localMeta.fingerprint &&
+                        remoteEmbeddedFingerprint == localMeta.fingerprint
+                    ) {
+                        // Both the local payload and remote manifest still match the
+                        // old writer's fingerprint. Only the canonical serialization
+                        // changed; no remote audio download is needed.
+                        writeSyncMetadata(
+                            audioUri.toString(),
+                            SyncMetadata(localMeta.sessionId, latest.revision, fingerprint, createdAt)
+                        )
+                        onDiagnostic("Fingerprint phiên …${localMeta.sessionId.takeLast(8)} khớp bản cũ ở cả hai thiết bị; chuẩn hóa metadata cục bộ, không tải lại audio hay tạo revision.")
+                        return@withContext "unchanged"
+                    }
+
                     val verifiedRemoteFingerprint = inspectManifestPayload(
                         latest, key, provider, forceRecompute = true
                     )
