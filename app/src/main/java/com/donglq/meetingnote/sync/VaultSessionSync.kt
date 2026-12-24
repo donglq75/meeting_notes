@@ -893,13 +893,25 @@ internal class VaultSessionSync(
             // download untyped legacy objects here: they may be large encrypted
             // manifests/audio fragments and are not deletion markers.
             if (!remote.objectId.startsWith("d_")) continue
-            val encrypted = provider.downloadObject(remote.objectId)
+            val cachedCiphertext = readCachedManifestCiphertext(remote)
+            var encrypted = cachedCiphertext ?: provider.downloadObject(remote.objectId)
             val plain = try {
                 VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
             } catch (_: Exception) {
                 encrypted.fill(0)
-                continue
+                // A cached entry is only a bandwidth optimization. If it is corrupt,
+                // discard it and fetch the authoritative ciphertext from Graph once.
+                if (cachedCiphertext == null) continue
+                onDiagnostic("Vault: Cache manifest không hợp lệ; tải lại object …${remote.objectId.takeLast(8)}.")
+                encrypted = provider.downloadObject(remote.objectId)
+                try {
+                    VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
+                } catch (_: Exception) {
+                    encrypted.fill(0)
+                    continue
+                }
             }
+            if (cachedCiphertext == null) writeCachedManifestCiphertext(remote, encrypted)
             encrypted.fill(0)
             try {
                 if (plain.size <= MANIFEST_MAGIC.size ||
@@ -1053,6 +1065,53 @@ internal class VaultSessionSync(
         }
         onDiagnostic("Vault: Đã nhận diện ${found.size} manifest; bỏ qua $skippedLargeLegacyObjects object legacy lớn.")
         return found.toList().also { remoteManifestSnapshot = it }
+    }
+
+    /**
+     * Cache only encrypted manifest bytes, keyed by opaque object ID and Graph eTag.
+     * The cache never contains decrypted meeting data or Vault keys. A cache miss,
+     * missing eTag, corruption, or changed eTag falls back to Graph transparently.
+     */
+    private fun manifestCacheFile(remote: com.donglq.meetingnote.sync.provider.RemoteObject): File {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(remote.objectId.toByteArray(Charsets.UTF_8))
+            .take(16).joinToString("") { "%02x".format(it) }
+        return File(File(app.filesDir, "remote_manifest_cache").apply { mkdirs() }, "$digest.json")
+    }
+
+    private fun readCachedManifestCiphertext(
+        remote: com.donglq.meetingnote.sync.provider.RemoteObject
+    ): ByteArray? {
+        val eTag = remote.revision?.takeIf { it.isNotBlank() } ?: return null
+        return runCatching {
+            val file = manifestCacheFile(remote)
+            if (!file.isFile) return null
+            val json = JSONObject(file.readText(Charsets.UTF_8))
+            if (json.optString("eTag") != eTag) return null
+            Base64.getDecoder().decode(json.getString("ciphertext"))
+        }.getOrNull()
+    }
+
+    private fun writeCachedManifestCiphertext(
+        remote: com.donglq.meetingnote.sync.provider.RemoteObject,
+        ciphertext: ByteArray
+    ) {
+        val eTag = remote.revision?.takeIf { it.isNotBlank() } ?: return
+        val file = manifestCacheFile(remote)
+        val temporary = File(file.parentFile, file.name + ".tmp")
+        try {
+            temporary.writeText(
+                JSONObject().put("eTag", eTag)
+                    .put("ciphertext", Base64.getEncoder().encodeToString(ciphertext)).toString(),
+                Charsets.UTF_8
+            )
+            if (!temporary.renameTo(file)) {
+                file.writeText(temporary.readText(Charsets.UTF_8), Charsets.UTF_8)
+                temporary.delete()
+            }
+        } finally {
+            temporary.delete()
+        }
     }
 
     private suspend fun resolveEquivalentHead(
