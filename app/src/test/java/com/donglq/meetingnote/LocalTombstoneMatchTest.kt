@@ -47,7 +47,7 @@ class LocalTombstoneMatchTest {
     @Test
     fun fingerprintTombstoneDoesNotDeleteWhenLocalFingerprintIsUnknown() {
         assertEquals(
-            LocalTombstoneAction.NONE,
+            LocalTombstoneAction.DETACH,
             classifyLocalTombstoneMatch("session-a", "", "session-a", "fp-a")
         )
     }
