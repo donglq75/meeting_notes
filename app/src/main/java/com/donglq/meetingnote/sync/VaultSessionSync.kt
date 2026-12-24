@@ -236,6 +236,13 @@ internal class VaultSessionSync(
                             if (differingParts.isEmpty()) "3 thành phần đều khớp."
                             else "khác thành phần: ${differingParts.joinToString(", ")}."
                     )
+                    if (differingParts.isNotEmpty()) {
+                        // Diagnostic builds must never amplify an unexplained mismatch
+                        // into another cloud revision. Keep both local and remote payloads intact.
+                        throw IllegalStateException(
+                            "Fingerprint phiên trên thiết bị khác với OneDrive; đã dừng tải lên để bảo toàn dữ liệu."
+                        )
+                    }
                     if (verifiedRemote.combinedFingerprint == fingerprint) {
                         writeSyncMetadata(
                             audioUri.toString(),
