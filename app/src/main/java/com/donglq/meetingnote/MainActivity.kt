@@ -2506,6 +2506,12 @@ private fun MeetingNoteHome(
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
+                                                Text(
+                                                    "Đối chiếu nội dung: ${record.fingerprintStatus}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (record.fingerprintStatus.startsWith("Payload khác")) MaterialTheme.colorScheme.error
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
                                             }
                                         }
                                     }
