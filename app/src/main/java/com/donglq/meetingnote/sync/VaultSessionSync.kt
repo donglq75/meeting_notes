@@ -716,7 +716,7 @@ internal class VaultSessionSync(
             when {
                 actions.any { it == LocalTombstoneAction.DELETE } -> {
                     // Use the same app-owned deletion path as an explicit local delete.
-                    deleteSavedMeetingSession(app, Uri.parse(session.audioUri))
+                    deleteSavedMeetingSession(app, session.audioUri)
                     metadataFile(session.audioUri).delete()
                     deleted++
                 }
