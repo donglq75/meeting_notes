@@ -57,6 +57,7 @@ class GraphDeltaCatalogStoreTest {
         assertTrue(calls.contains(firstDelta))
         assertTrue(calls.contains(secondDelta))
         directory.deleteRecursively()
+        Unit
     }
 
     @Test
@@ -95,5 +96,6 @@ class GraphDeltaCatalogStoreTest {
         assertEquals(listOf("m_2222222222222222"), store.refresh(provider).map { it.objectId })
         assertTrue(calls.contains(oldDelta))
         directory.deleteRecursively()
+        Unit
     }
 }
