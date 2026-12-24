@@ -65,12 +65,17 @@ import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
@@ -147,6 +152,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
+private data class MarkupUndoSnapshot(
+    val highlights: List<TranscriptHighlight>,
+    val importantContent: String,
+    val hiddenRanges: List<TranscriptHiddenRange>
+)
+
 class MainActivity : ComponentActivity() {
     private var activeRecording: File? = null
     private lateinit var oneDriveAuthManager: OneDriveAuthManager
@@ -219,8 +230,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     ,
-                        onUploadSyncTest = ::uploadSyncTestRecording,
-                        onRestoreSyncTest = ::restoreSyncTestRecording,
                         onImportRemoteSessions = ::importRemoteSessions,
                         onInspectVaultLinks = ::inspectVaultLinks,
                         onInspectVaultInventory = ::inspectVaultInventory,
@@ -228,28 +237,13 @@ class MainActivity : ComponentActivity() {
                         onInspectVaultConflicts = ::inspectVaultConflicts,
                         onNetworkDiagnostic = ::runNetworkDiagnostic,
                         onAutoSyncCheck = ::checkAndRestoreRemoteUpdate,
-                        onAutoSyncAll = ::autoSyncAllSessions
+                        onAutoSyncAll = ::autoSyncAllSessions,
+                        onManualVaultSync = { onProgress, onComplete ->
+                            autoSyncAllSessions(onProgress, onComplete, forceManual = true)
+                        }
                     )
                 }
             }
-        }
-    }
-
-    private fun uploadSyncTestRecording(uri: Uri, onComplete: (Result<String>) -> Unit) {
-        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
-            tokenResult.onSuccess { token ->
-                CoroutineScope(Dispatchers.IO).launch {
-                    val result = runCatching {
-                        val audio = describeAudio(uri)
-                        val workspace = loadMeetingWorkspace(applicationContext, uri.toString())
-                        val transcript = loadTranscriptDraft(applicationContext, audio).orEmpty()
-                        VaultSessionSync(applicationContext, { token }).upload(
-                            uri, audio.name, workspace, transcript
-                        )
-                    }
-                    runOnUiThread { onComplete(result) }
-                }
-            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
         }
     }
 
@@ -262,10 +256,14 @@ class MainActivity : ComponentActivity() {
         applicationContext.getSharedPreferences("meetingnote_sync", android.content.Context.MODE_PRIVATE)
             .getBoolean("auto_sync_enabled", false)
 
-    private fun autoSyncAllSessions(onProgress: (String) -> Unit, onComplete: (Result<String>) -> Unit) {
-        // Re-read the persisted kill switch: callbacks may arrive after the user
-        // switched Auto Sync off, so Compose state alone is not sufficient.
-        if (!isAutoSyncEnabledNow()) {
+    private fun autoSyncAllSessions(
+        onProgress: (String) -> Unit,
+        onComplete: (Result<String>) -> Unit,
+        forceManual: Boolean = false
+    ) {
+        // Manual runs bypass the Auto Sync preference but share its in-process gate.
+        val shouldContinueSync = { forceManual || isAutoSyncEnabledNow() }
+        if (!shouldContinueSync()) {
             onProgress("Tự đồng bộ đang tắt; bỏ qua lượt quét OneDrive.")
             return
         }
@@ -302,7 +300,7 @@ class MainActivity : ComponentActivity() {
                 mainHandler.removeCallbacks(tokenTimeout)
 
                 tokenResult.onSuccess { token ->
-                    if (!isAutoSyncEnabledNow()) {
+                    if (!shouldContinueSync()) {
                         autoSyncInFlight.set(false)
                         onProgress("Tự đồng bộ đã được tắt trong lúc chờ token; không truy cập OneDrive.")
                         return@onSuccess
@@ -310,16 +308,16 @@ class MainActivity : ComponentActivity() {
                     runOnUiThread { onProgress("Đã lấy token. Đang đọc danh mục và tìm phiên mới trên OneDrive…") }
                     CoroutineScope(Dispatchers.IO).launch {
                         val result = runCatching {
-                            if (!isAutoSyncEnabledNow()) return@runCatching "Đã dừng đồng bộ vì Auto Sync đang tắt."
+                            if (!shouldContinueSync()) return@runCatching "Đã dừng đồng bộ vì Auto Sync đang tắt."
                             val sync = VaultSessionSync(
                                 applicationContext, { token },
-                                shouldContinueAutoSync = ::isAutoSyncEnabledNow
+                                shouldContinueAutoSync = shouldContinueSync
                             ) { message ->
                                 runOnUiThread { onProgress("Vault: $message") }
                             }
                             val imported = sync.importMissingRemoteSessions()
                             runOnUiThread { onProgress("Đã đọc danh mục OneDrive: ${imported.remoteSessions} phiên. Đang đối chiếu dữ liệu cục bộ…") }
-                            if (!isAutoSyncEnabledNow()) return@runCatching "Đã dừng sau bước kiểm tra Vault vì Auto Sync đã tắt."
+                            if (!shouldContinueSync()) return@runCatching "Đã dừng sau bước kiểm tra Vault vì Auto Sync đã tắt."
                             val sessions = listSavedMeetingSessions(applicationContext)
                             var uploaded = 0
                             var unchanged = 0
@@ -327,7 +325,7 @@ class MainActivity : ComponentActivity() {
                             var conflicts = imported.conflicts
                             var failed = imported.failed
                             for ((index, session) in sessions.withIndex()) {
-                                if (!isAutoSyncEnabledNow()) {
+                                if (!shouldContinueSync()) {
                                     runOnUiThread { onProgress("Đã dừng trước khi xử lý phiên tiếp theo vì Auto Sync đã tắt.") }
                                     break
                                 }
@@ -541,20 +539,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun restoreSyncTestRecording(preferredAudioUri: Uri?, onComplete: (Result<AudioSelection>) -> Unit) {
-        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
-            tokenResult.onSuccess { token ->
-                CoroutineScope(Dispatchers.IO).launch {
-                    val result = runCatching {
-                        val restored = VaultSessionSync(applicationContext, { token }).restore(preferredAudioUri?.toString())
-                        AudioSelection(restored.audioUri, restored.audioName, restored.audioSize)
-                    }
-                    runOnUiThread { onComplete(result) }
-                }
-            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
-        }
-    }
-
     private fun importRemoteSessions(onComplete: (Result<com.donglq.meetingnote.sync.VaultImportSummary>) -> Unit) {
         oneDriveAuthManager.acquireTokenSilently { tokenResult ->
             tokenResult.onSuccess { token ->
@@ -651,8 +635,6 @@ private fun MeetingNoteHome(
     oneDriveStatus: String,
     lastUserInteractionElapsed: Long,
     onConnectOneDrive: () -> Unit,
-    onUploadSyncTest: (Uri, (Result<String>) -> Unit) -> Unit,
-    onRestoreSyncTest: (Uri?, (Result<AudioSelection>) -> Unit) -> Unit,
     onImportRemoteSessions: ((Result<com.donglq.meetingnote.sync.VaultImportSummary>) -> Unit) -> Unit,
     onInspectVaultLinks: ((Result<List<com.donglq.meetingnote.sync.VaultLinkGroup>>) -> Unit) -> Unit,
     onInspectVaultInventory: ((Result<com.donglq.meetingnote.sync.VaultInventoryReport>) -> Unit) -> Unit,
@@ -660,7 +642,8 @@ private fun MeetingNoteHome(
     onInspectVaultConflicts: ((Result<List<com.donglq.meetingnote.sync.VaultConflictReport>>) -> Unit) -> Unit,
     onNetworkDiagnostic: ((Result<String>) -> Unit) -> Unit,
     onAutoSyncCheck: (Uri, (Result<AudioSelection?>) -> Unit) -> Unit,
-    onAutoSyncAll: ((String) -> Unit, (Result<String>) -> Unit) -> Unit
+    onAutoSyncAll: ((String) -> Unit, (Result<String>) -> Unit) -> Unit,
+    onManualVaultSync: ((String) -> Unit, (Result<String>) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
@@ -683,6 +666,7 @@ private fun MeetingNoteHome(
     var selectedTranscriptText by remember { mutableStateOf("") }
     var activeMarkupTool by rememberSaveable { mutableStateOf("highlight") }
     var selectedHighlightColor by rememberSaveable { mutableStateOf("#3988E8") }
+    var fingerMarkupEnabled by rememberSaveable { mutableStateOf(false) }
     var reviewNoteDraft by remember { mutableStateOf("") }
     var reviewNoteType by remember { mutableStateOf("Ý kiến cá nhân") }
     var personalReviewNotes by remember { mutableStateOf<List<PersonalReviewNote>>(emptyList()) }
@@ -710,6 +694,15 @@ private fun MeetingNoteHome(
     var transcriptError by remember { mutableStateOf<String?>(null) }
     var meetingTitle by remember { mutableStateOf("") }
     var meetingNotes by remember { mutableStateOf("") }
+    var markupUndoStack by remember { mutableStateOf<List<MarkupUndoSnapshot>>(emptyList()) }
+    var markupRedoStack by remember { mutableStateOf<List<MarkupUndoSnapshot>>(emptyList()) }
+    val currentMarkupSnapshot: () -> MarkupUndoSnapshot = {
+        MarkupUndoSnapshot(transcriptHighlights.toList(), meetingNotes, hiddenTranscriptRanges.toList())
+    }
+    val saveMarkupUndo: () -> Unit = {
+        markupUndoStack = (markupUndoStack + currentMarkupSnapshot()).takeLast(30)
+        markupRedoStack = emptyList()
+    }
     var mainContentFieldValue by remember { mutableStateOf(TextFieldValue("")) }
     var selectedMainText by remember { mutableStateOf("") }
     var mainContentExpanded by remember { mutableStateOf(false) }
@@ -1114,9 +1107,10 @@ private fun MeetingNoteHome(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val isWideTablet = maxWidth >= 840.dp && maxWidth > maxHeight
+    val isTabletPortrait = maxWidth >= 600.dp && maxHeight > maxWidth
     Column(
-        modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp)
-            .then(if (isWideTablet) Modifier else Modifier.verticalScroll(rememberScrollState())) ,
+        modifier = Modifier.fillMaxWidth().fillMaxSize().statusBarsPadding().padding(horizontal = if (isWideTablet || isTabletPortrait) 8.dp else 2.dp, vertical = 4.dp)
+            .then(if (isWideTablet || isTabletPortrait) Modifier else Modifier.verticalScroll(rememberScrollState())) ,
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1154,7 +1148,7 @@ private fun MeetingNoteHome(
                     renameMeetingDraft = meetingTitle
                     showRenameMeetingDialog = true
                 }) {
-                    Icon(Icons.Default.Edit, contentDescription = "Đổi tên cuộc họp")
+                    Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Đổi tên cuộc họp")
                 }
             }
             if (isRecording) Text("● REC", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall, maxLines = 1)
@@ -1294,31 +1288,90 @@ private fun MeetingNoteHome(
         }
 
     val transcriptPanel: @Composable () -> Unit = {
-            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else Modifier.height(if (transcriptExpanded) 440.dp else 280.dp)), shape = RoundedCornerShape(10.dp)) {
+            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(if (transcriptExpanded) 440.dp else 280.dp)), shape = RoundedCornerShape(10.dp)) {
                 Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("NỘI DUNG GỐC", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
                         IconButton(onClick = { clipboardManager.setText(AnnotatedString(transcriptText)) }, enabled = transcriptText.isNotBlank(), modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép nội dung gốc", modifier = Modifier.size(20.dp))
                         }
-                        if (hiddenTranscriptRanges.isNotEmpty()) {
-                            IconButton(onClick = { showHiddenTranscript = !showHiddenTranscript }, modifier = Modifier.size(36.dp)) {
-                                Icon(if (showHiddenTranscript) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (showHiddenTranscript) "Ẩn lại các đoạn đã ẩn" else "Hiện các đoạn đã ẩn", modifier = Modifier.size(22.dp))
-                            }
-                        }
                         IconButton(onClick = { transcriptExpanded = !transcriptExpanded }) {
                             Icon(if (transcriptExpanded) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                                 contentDescription = if (transcriptExpanded) "Thu nhỏ nội dung gốc" else "Phóng lớn nội dung gốc")
                         }
                     }
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        FilterChip(selected = activeMarkupTool == "highlight", onClick = { activeMarkupTool = "highlight" }, label = { Text("Highlight") })
-                        FilterChip(selected = activeMarkupTool == "pencil", onClick = { activeMarkupTool = "pencil" }, label = { Text("Bút chì") })
-                        listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
-                            val swatch = Color(android.graphics.Color.parseColor(hex))
-                            IconButton(onClick = { selectedHighlightColor = hex; activeMarkupTool = "highlight" }, modifier = Modifier.size(30.dp)) {
-                                Box(Modifier.size(if (selectedHighlightColor == hex && activeMarkupTool == "highlight") 23.dp else 18.dp).background(swatch, CircleShape))
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(selected = activeMarkupTool == "highlight", onClick = { activeMarkupTool = "highlight" }, label = { Text("Highlight") })
+                            IconButton(onClick = { activeMarkupTool = "pencil" }, modifier = Modifier.size(38.dp)) {
+                                Text("abc", style = MaterialTheme.typography.labelLarge,
+                                    textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough,
+                                    color = if (activeMarkupTool == "pencil") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = {
+                                activeMarkupTool = "note"
+                                selectedTranscriptText = ""
+                            }, modifier = Modifier.size(38.dp)) {
+                                Icon(Icons.Default.Edit, contentDescription = "Chọn đoạn để ghi chú",
+                                    tint = if (activeMarkupTool == "note") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = {
+                                val previous = markupUndoStack.lastOrNull()
+                                if (previous != null) {
+                                    markupRedoStack = (markupRedoStack + currentMarkupSnapshot()).takeLast(30)
+                                    transcriptHighlights = previous.highlights
+                                    meetingNotes = previous.importantContent
+                                    hiddenTranscriptRanges = previous.hiddenRanges
+                                    markupUndoStack = markupUndoStack.dropLast(1)
+                                    transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
+                                        if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges))
+                                    selectedTranscriptText = ""
+                                    markSessionEdited()
+                                }
+                            }, enabled = markupUndoStack.isNotEmpty(), modifier = Modifier.size(38.dp)) {
+                                Icon(Icons.Default.Undo, contentDescription = "Hoàn tác thao tác đánh dấu")
+                            }
+                            IconButton(onClick = {
+                                val next = markupRedoStack.lastOrNull()
+                                if (next != null) {
+                                    markupUndoStack = (markupUndoStack + currentMarkupSnapshot()).takeLast(30)
+                                    transcriptHighlights = next.highlights
+                                    meetingNotes = next.importantContent
+                                    hiddenTranscriptRanges = next.hiddenRanges
+                                    markupRedoStack = markupRedoStack.dropLast(1)
+                                    transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
+                                        if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges))
+                                    selectedTranscriptText = ""
+                                    markSessionEdited()
+                                }
+                            }, enabled = markupRedoStack.isNotEmpty(), modifier = Modifier.size(38.dp)) {
+                                Icon(Icons.Default.Redo, contentDescription = "Làm lại thao tác đánh dấu")
+                            }
+                            IconButton(
+                                onClick = { fingerMarkupEnabled = !fingerMarkupEnabled },
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Icon(
+                                    if (fingerMarkupEnabled) Icons.Default.TouchApp else Icons.Default.Create,
+                                    contentDescription = if (fingerMarkupEnabled) "Đang dùng ngón tay; nhấn để chuyển sang S Pen" else "Đang dùng S Pen; nhấn để chuyển sang ngón tay",
+                                    tint = if (fingerMarkupEnabled) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF2E7D32)
+                                )
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
+                                val swatch = Color(android.graphics.Color.parseColor(hex))
+                                IconButton(onClick = { selectedHighlightColor = hex; activeMarkupTool = "highlight" }, modifier = Modifier.size(30.dp)) {
+                                    Box(Modifier.size(if (selectedHighlightColor == hex && activeMarkupTool == "highlight") 23.dp else 18.dp).background(swatch, CircleShape))
+                                }
                             }
                         }
                     }
@@ -1357,42 +1410,82 @@ private fun MeetingNoteHome(
                                     modifier = Modifier.fillMaxWidth().wrapContentHeight()
                                         .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
                                         .padding(start = 8.dp, top = 6.dp, end = 6.dp, bottom = 6.dp)
-                                        .pointerInput(activeMarkupTool, selectedHighlightColor, transcriptText, transcriptTextLayout) {
+                                        .pointerInput(activeMarkupTool, selectedHighlightColor, fingerMarkupEnabled, personalReviewNotes, transcriptText, transcriptTextLayout) {
                                             awaitEachGesture {
                                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                                if (down.type != PointerType.Stylus) return@awaitEachGesture
+                                                val isStylus = down.type == PointerType.Stylus
+                                                // Personal-note selection is available with either S Pen or finger;
+                                                // the finger toggle continues to gate highlight/pencil gestures only.
+                                                val isEnabledFinger = down.type == PointerType.Touch &&
+                                                    (fingerMarkupEnabled || activeMarkupTool == "note")
+                                                if (!isStylus && !isEnabledFinger) return@awaitEachGesture
                                                 val layout = transcriptTextLayout ?: return@awaitEachGesture
-                                                val startOffset = layout.getOffsetForPosition(down.position).coerceIn(0, transcriptText.length)
+                                                val mapping = TranscriptNoteMarkerTransformation(personalReviewNotes, markerTransparent = true)
+                                                    .filter(AnnotatedString(transcriptText)).offsetMapping
+                                                val startOffset = mapping.transformedToOriginal(
+                                                    layout.getOffsetForPosition(down.position).coerceIn(0, layout.layoutInput.text.length)
+                                                ).coerceIn(0, transcriptText.length)
                                                 var endOffset = startOffset
                                                 val pointerId = down.id
                                                 while (true) {
                                                     val event = awaitPointerEvent(PointerEventPass.Initial)
                                                     val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                                                    endOffset = layout.getOffsetForPosition(change.position).coerceIn(0, transcriptText.length)
+                                                    endOffset = mapping.transformedToOriginal(
+                                                        layout.getOffsetForPosition(change.position).coerceIn(0, layout.layoutInput.text.length)
+                                                    ).coerceIn(0, transcriptText.length)
                                                     change.consume()
                                                     if (!change.pressed) break
                                                 }
-                                                val start = minOf(startOffset, endOffset)
-                                                val end = maxOf(startOffset, endOffset)
-                                                if (end > start) {
+                                                val rawStart = minOf(startOffset, endOffset)
+                                                val rawEnd = maxOf(startOffset, endOffset)
+                                                val snapped = snapTranscriptSelectionToWords(transcriptText, rawStart, rawEnd)
+                                                if (snapped != null) {
+                                                    val start = snapped.first
+                                                    val end = snapped.last + 1
                                                     markSessionEdited()
-                                                    if (activeMarkupTool == "pencil") {
-                                                        transcriptHighlights = transcriptHighlights.filterNot { it.start < end && it.end > start && it.colorHex == "__STRIKE__" } +
-                                                            TranscriptHighlight(start, end, "__STRIKE__")
+                                                    if (activeMarkupTool == "note") {
+                                                        selectedTranscriptText = transcriptText.substring(start, end)
+                                                        transcriptFieldValue = TextFieldValue(
+                                                            buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
+                                                            selection = TextRange(start, end)
+                                                        )
+                                                        reviewNoteDraft = ""
+                                                        editingReviewNoteIndex = null
+                                                        showReviewDialog = true
                                                     } else {
-                                                        val quote = transcriptText.substring(start, end).trim()
-                                                        if (quote.isNotBlank()) {
-                                                            transcriptHighlights = transcriptHighlights.filterNot { it.start < end && it.end > start && it.colorHex != "__STRIKE__" } +
-                                                                TranscriptHighlight(start, end, selectedHighlightColor)
-                                                            meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
+                                                        saveMarkupUndo()
+                                                        val erased = transcriptHighlights.filter { it.start < end && it.end > start }
+                                                        transcriptHighlights = eraseMarkupRange(transcriptHighlights, start, end)
+                                                        if (erased.isEmpty()) {
+                                                            if (activeMarkupTool == "pencil") {
+                                                                transcriptHighlights = mergeAdjacentMarkupRanges(
+                                                                    transcriptHighlights, TranscriptHighlight(start, end, "__STRIKE__"), transcriptText
+                                                                )
+                                                            } else {
+                                                                transcriptHighlights = mergeAdjacentMarkupRanges(
+                                                                    transcriptHighlights, TranscriptHighlight(start, end, selectedHighlightColor), transcriptText
+                                                                )
+                                                            }
                                                         }
+                                                        // NDQT is a projection of the surviving highlight ranges, not a list
+                                                        // of whole old quotes to delete. Rebuild it after a partial recolor/erase
+                                                        // so the uncovered fragments keep their own color and text.
+                                                        meetingNotes = transcriptHighlights
+                                                            .asSequence()
+                                                            .filter { it.colorHex != "__STRIKE__" && it.start >= 0 && it.end <= transcriptText.length && it.end > it.start }
+                                                            .sortedWith(compareBy<TranscriptHighlight> { it.start }.thenBy { it.end })
+                                                            .map { transcriptText.substring(it.start, it.end).trim().replace(Regex("\\s+"), " ") }
+                                                            .filter { it.isNotBlank() }
+                                                            .joinToString("\n")
                                                     }
-                                                    selectedTranscriptText = ""
-                                                    transcriptFieldValue = TextFieldValue(
-                                                        buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
-                                                            if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges),
-                                                        selection = TextRange(start)
-                                                    )
+                                                    if (activeMarkupTool != "note") {
+                                                        selectedTranscriptText = ""
+                                                        transcriptFieldValue = TextFieldValue(
+                                                            buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
+                                                                if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges),
+                                                            selection = TextRange(start)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         },
@@ -1423,15 +1516,12 @@ private fun MeetingNoteHome(
     }
 
     val importantPanel: @Composable () -> Unit = {
-            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else Modifier.height(if (mainContentExpanded) 440.dp else 220.dp)), shape = RoundedCornerShape(10.dp)) {
+            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(if (mainContentExpanded) 440.dp else 220.dp)), shape = RoundedCornerShape(10.dp)) {
                 Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("NỘI DUNG QUAN TRỌNG", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
                         IconButton(onClick = { clipboardManager.setText(AnnotatedString(meetingNotes)) }, enabled = meetingNotes.isNotBlank(), modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép nội dung quan trọng", modifier = Modifier.size(20.dp))
-                        }
-                        TextButton(onClick = { showSavedNotesDialog = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
-                            Text("Note ${personalReviewNotes.size}", style = MaterialTheme.typography.labelSmall)
                         }
                         IconButton(onClick = { mainContentExpanded = !mainContentExpanded }) {
                             Icon(if (mainContentExpanded) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
@@ -1447,7 +1537,7 @@ private fun MeetingNoteHome(
                             meetingNotes.split("\n").filter { it.isNotBlank() }.forEachIndexed { index, item ->
                                 val matchingItemHighlights = transcriptHighlights.filter { highlight ->
                                     highlight.colorHex != "__STRIKE__" && highlight.start >= 0 && highlight.end <= transcriptText.length &&
-                                        transcriptText.substring(highlight.start, highlight.end).trim() == item
+                                        transcriptText.substring(highlight.start, highlight.end).trim().replace(Regex("\\s+"), " ") == item
                                 }
                                 val matchingOccurrence = meetingNotes.split("\n").filter { it.isNotBlank() }
                                     .take(index + 1).count { it == item } - 1
@@ -1478,6 +1568,7 @@ private fun MeetingNoteHome(
                                 }) {
                                     Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 3.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                                         var itemSelection by remember(index, item) { mutableStateOf(TextFieldValue(item)) }
+                                        var itemTextLayout by remember(index, item) { mutableStateOf<TextLayoutResult?>(null) }
                                         BasicTextField(
                                             value = itemSelection,
                                             onValueChange = { value ->
@@ -1486,9 +1577,34 @@ private fun MeetingNoteHome(
                                                 selectedMainText = if (!range.collapsed) value.text.substring(range.min, range.max).trim() else ""
                                             },
                                             readOnly = true,
-                                            modifier = Modifier.weight(1f).padding(vertical = 5.dp),
+                                            modifier = Modifier.weight(1f).padding(vertical = 5.dp)
+                                                .pointerInput(item, itemTextLayout) {
+                                                    awaitEachGesture {
+                                                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                                        if (down.type != PointerType.Stylus) return@awaitEachGesture
+                                                        val layout = itemTextLayout ?: return@awaitEachGesture
+                                                        val startOffset = layout.getOffsetForPosition(down.position).coerceIn(0, item.length)
+                                                        var endOffset = startOffset
+                                                        val pointerId = down.id
+                                                        while (true) {
+                                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                                            endOffset = layout.getOffsetForPosition(change.position).coerceIn(0, item.length)
+                                                            change.consume()
+                                                            if (!change.pressed) break
+                                                        }
+                                                        val snapped = snapTranscriptSelectionToWords(item, minOf(startOffset, endOffset), maxOf(startOffset, endOffset))
+                                                        if (snapped != null) {
+                                                            val start = snapped.first
+                                                            val end = snapped.last + 1
+                                                            itemSelection = itemSelection.copy(selection = TextRange(start, end))
+                                                            selectedMainText = item.substring(start, end).trim()
+                                                        }
+                                                    }
+                                                },
                                             textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
-                                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary)
+                                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                                            onTextLayout = { itemTextLayout = it }
                                         )
                                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(0.dp)) {
                                             IconButton(
@@ -1523,7 +1639,7 @@ private fun MeetingNoteHome(
     }
 
     val hashtagsPanel: @Composable () -> Unit = {
-            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else Modifier.height(170.dp)), shape = RoundedCornerShape(10.dp)) {
+            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(170.dp)), shape = RoundedCornerShape(10.dp)) {
                 Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("KEYWORDS / HASHTAGS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -1594,6 +1710,12 @@ private fun MeetingNoteHome(
                 Box(Modifier.weight(0.68f).fillMaxWidth()) { importantPanel() }
                 Box(Modifier.weight(0.32f).fillMaxWidth()) { hashtagsPanel() }
             }
+        }
+    } else if (isTabletPortrait && activeWorkspacePage == "workspace") {
+        Column(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.weight(0.48f).fillMaxWidth()) { transcriptPanel() }
+            Box(Modifier.weight(0.34f).fillMaxWidth()) { importantPanel() }
+            Box(Modifier.weight(0.18f).fillMaxWidth()) { hashtagsPanel() }
         }
     } else {
         transcriptPanel()
@@ -1748,6 +1870,7 @@ private fun MeetingNoteHome(
                             val quote = transcriptText.substring(range.min, range.max).trim()
                             if (quote.isNotBlank()) {
                                 markSessionEdited()
+                                saveMarkupUndo()
                                 transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex)
                                 meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
                                 transcriptFieldValue = TextFieldValue(
@@ -1769,6 +1892,7 @@ private fun MeetingNoteHome(
                         val end = range.max.coerceIn(start, transcriptText.length)
                         if (end > start) {
                             markSessionEdited()
+                            saveMarkupUndo()
                             hiddenTranscriptRanges = if (showHiddenTranscript)
                             hiddenTranscriptRanges.filterNot { it.start < end && it.end > start }
                         else (hiddenTranscriptRanges + TranscriptHiddenRange(start, end)).distinctBy { it.start to it.end }
@@ -2099,6 +2223,32 @@ private fun MeetingNoteHome(
                     }
                     OutlinedButton(
                         onClick = {
+                            syncErrorDetails = null
+                            syncTestStatus = "Đang bắt đầu đồng bộ toàn bộ Vault thủ công…"
+                            onManualVaultSync(
+                                { message -> syncTestStatus = message }
+                            ) { result ->
+                                syncTestStatus = result.fold(
+                                    onSuccess = { syncErrorDetails = null; it },
+                                    onFailure = {
+                                        recordSyncFailure("Đồng bộ Vault thủ công", it)
+                                        "Đồng bộ Vault chưa hoàn tất: ${it.localizedMessage ?: "Lỗi OneDrive."}"
+                                    }
+                                )
+                                scope.launch {
+                                    savedMeetingSessions = withContext(Dispatchers.IO) {
+                                        listSavedMeetingSessions(context)
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text("ĐỒNG BỘ TOÀN BỘ VAULT NGAY", textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                    OutlinedButton(
+                        onClick = {
                             syncTestStatus = "Đang kiểm tra DNS hệ thống và HTTPS tới Microsoft Graph…"
                             onNetworkDiagnostic { result ->
                                 syncTestStatus = result.fold(
@@ -2109,49 +2259,6 @@ private fun MeetingNoteHome(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Chẩn đoán kết nối Microsoft Graph (chỉ đọc)") }
-                    OutlinedButton(
-                        onClick = {
-                            val audio = selectedAudio
-                            if (audio != null) {
-                                syncTestStatus = "Đang mã hóa và tải toàn bộ phiên họp lên OneDrive…"
-                                onUploadSyncTest(audio.uri) { result ->
-                                    syncTestStatus = result.fold(
-                                        onSuccess = { "Đã đồng bộ phiên họp mã hóa lên OneDrive. Có thể mở thiết bị còn lại và tải phiên bản mới nhất về." },
-                                        onFailure = { "Tải phiên họp thất bại: ${it.localizedMessage ?: "Lỗi đồng bộ."}" }
-                                    )
-                                }
-                            }
-                        },
-                        enabled = selectedAudio != null && !isRecording && !isRecordingPaused
-                    ) { Text("Tải toàn bộ phiên họp lên (mã hóa)") }
-                    OutlinedButton(onClick = {
-                        syncTestStatus = "Đang tìm và giải mã phiên họp…"
-                        onRestoreSyncTest(selectedAudio?.uri) { result ->
-                            result.onSuccess { restored ->
-                                suppressAutoUploadForUri = restored.uri.toString()
-                                workspaceLoadedFor = null
-                                selectedAudio = restored
-                                remoteRefreshVersion += 1
-                                syncTestStatus = "Thành công: đã khôi phục audio, transcript, highlight, note và hashtag. Bạn có thể mở phiên họp để kiểm tra."
-                            }.onFailure { error ->
-                                syncTestStatus = "Chưa khôi phục được: ${error.localizedMessage ?: "Chưa tìm thấy phiên họp."}"
-                            }
-                        }
-                    }) { Text("Khôi phục phiên đang chọn từ OneDrive") }
-                    OutlinedButton(onClick = {
-                        syncTestStatus = "Đang tìm phiên họp mới nhất trên OneDrive…"
-                        onRestoreSyncTest(null) { result ->
-                            result.onSuccess { restored ->
-                                suppressAutoUploadForUri = restored.uri.toString()
-                                workspaceLoadedFor = null
-                                selectedAudio = restored
-                                remoteRefreshVersion += 1
-                                syncTestStatus = "Đã nhập và mở phiên họp mới nhất từ OneDrive: ${restored.name}"
-                            }.onFailure { error ->
-                                syncTestStatus = "Chưa nhập được phiên họp mới: ${error.localizedMessage ?: "Chưa tìm thấy phiên họp."}"
-                            }
-                        }
-                    }) { Text("Nhập phiên họp mới nhất từ OneDrive") }
                     OutlinedButton(
                         onClick = {
                             vaultInventorySummary = null
@@ -2172,7 +2279,7 @@ private fun MeetingNoteHome(
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Text(
-                            "Nhập tất cả phiên mới\ntừ OneDrive",
+                            "Chỉ nhập phiên mới\ntừ OneDrive",
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             softWrap = true,
                             maxLines = 2
@@ -2832,3 +2939,82 @@ private fun formatDuration(milliseconds: Long): String {
         "%.1f giây".format(milliseconds / 1000.0)
     }
 }
+
+/** Expands a drag selection to complete Unicode words, including Vietnamese combining marks. */
+internal fun snapTranscriptSelectionToWords(text: String, rawStart: Int, rawEnd: Int): IntRange? {
+    if (text.isEmpty()) return null
+    var start = rawStart.coerceIn(0, text.length)
+    var end = rawEnd.coerceIn(0, text.length)
+    if (end < start) { val swap = start; start = end; end = swap }
+    if (end == start) return null
+    if (start > 0 && start < text.length && Character.isLowSurrogate(text[start]) && Character.isHighSurrogate(text[start - 1])) start--
+    if (end > 0 && end < text.length && Character.isHighSurrogate(text[end - 1]) && Character.isLowSurrogate(text[end])) end++
+    fun isWordCodePoint(codePoint: Int): Boolean {
+        val type = Character.getType(codePoint)
+        return Character.isLetterOrDigit(codePoint) ||
+            type == Character.NON_SPACING_MARK.toInt() ||
+            type == Character.COMBINING_SPACING_MARK.toInt() ||
+            type == Character.ENCLOSING_MARK.toInt()
+    }
+    while (start > 0) {
+        val cp = text.codePointBefore(start)
+        if (!isWordCodePoint(cp)) break
+        start -= Character.charCount(cp)
+    }
+    while (end < text.length) {
+        val cp = text.codePointAt(end)
+        if (!isWordCodePoint(cp)) break
+        end += Character.charCount(cp)
+    }
+    return if (end > start) start until end else null
+}
+
+/** Merges overlapping or directly adjacent ranges of the same markup kind/color only. */
+internal fun rangesTouchAcrossWhitespace(
+    firstStart: Int, firstEnd: Int, secondStart: Int, secondEnd: Int, text: String
+): Boolean {
+    if (firstStart <= secondEnd && firstEnd >= secondStart) return true
+    val leftEnd = minOf(firstEnd, secondEnd)
+    val rightStart = maxOf(firstStart, secondStart)
+    if (leftEnd > rightStart || leftEnd < 0 || rightStart > text.length) return false
+    return text.substring(leftEnd, rightStart).all { it.isWhitespace() }
+}
+
+/** Merges same-color ranges even when separated only by transcript whitespace/newlines. */
+internal fun mergeAdjacentMarkupRanges(
+    existing: List<TranscriptHighlight>,
+    incoming: TranscriptHighlight,
+    transcriptText: String = ""
+): List<TranscriptHighlight> {
+    var start = incoming.start
+    var end = incoming.end
+    val mergeable = existing.filter { it.colorHex == incoming.colorHex }
+    var changed: Boolean
+    do {
+        changed = false
+        mergeable.forEach { item ->
+            if (rangesTouchAcrossWhitespace(item.start, item.end, start, end, transcriptText) &&
+                (item.start < start || item.end > end)) {
+                start = minOf(start, item.start)
+                end = maxOf(end, item.end)
+                changed = true
+            }
+        }
+    } while (changed)
+    val retained = existing.filterNot {
+        it.colorHex == incoming.colorHex && rangesTouchAcrossWhitespace(it.start, it.end, start, end, transcriptText)
+    }
+    return (retained + TranscriptHighlight(start, end, incoming.colorHex))
+        .sortedWith(compareBy<TranscriptHighlight> { it.start }.thenBy { it.end })
+}
+
+/** Removes markup beneath a new stroke, preserving any non-covered left/right fragments. */
+internal fun eraseMarkupRange(
+    existing: List<TranscriptHighlight>, eraseStart: Int, eraseEnd: Int
+): List<TranscriptHighlight> = existing.flatMap { item ->
+    if (item.end <= eraseStart || item.start >= eraseEnd) listOf(item)
+    else buildList {
+        if (item.start < eraseStart) add(item.copy(end = eraseStart))
+        if (item.end > eraseEnd) add(item.copy(start = eraseEnd))
+    }
+}.filter { it.end > it.start }.sortedBy { it.start }
