@@ -1265,14 +1265,21 @@ private fun MeetingNoteHome(
                 val audio = selectedAudio ?: return@IconButton
                 scope.launch {
                     isRecognizing = true; asrProgress = 0f; transcriptError = null
-                    transcriptStatus = "Đang nhận dạng offline…"; transcriptText = ""; transcriptSegments = emptyList(); transcriptHighlights = emptyList()
+                    transcriptStatus = "Đang chuẩn bị mô hình nhận dạng offline…"; transcriptText = ""; transcriptSegments = emptyList(); transcriptHighlights = emptyList()
                     try {
                         val input = withContext(Dispatchers.IO) {
                             if (audio.uri.scheme == "file") FileInputStream(File(audio.uri.path ?: error("Không đọc được bản ghi.")))
                             else context.contentResolver.openInputStream(audio.uri) ?: error("Không mở được tệp audio.")
                         }
                         val result = asrEngine.transcribe(input, "audio/*") { value ->
-                            scope.launch(Dispatchers.Main) { asrProgress = value.coerceIn(0f, 1f) }
+                            scope.launch(Dispatchers.Main) {
+                                asrProgress = value.coerceIn(0f, 1f)
+                                transcriptStatus = if (value <= 0.20f) {
+                                    "Đang tải/kiểm tra mô hình ASR trên thiết bị…"
+                                } else {
+                                    "Đang nhận dạng offline…"
+                                }
+                            }
                         }
                         markSessionEdited(); transcriptSegments = result.segments; transcriptText = formatTranscriptSegments(result.segments)
                         withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
