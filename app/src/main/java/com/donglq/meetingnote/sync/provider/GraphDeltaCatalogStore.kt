@@ -1,6 +1,7 @@
 package com.donglq.meetingnote.sync.provider
 
-import android.util.AtomicFile
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -142,16 +143,24 @@ internal class GraphDeltaCatalogStore(private val filesDir: File) {
                     )
                 }
             })
-        val atomic = AtomicFile(file)
-        var stream: FileOutputStream? = null
+        val temporary = File(file.parentFile, "${file.name}.tmp")
         try {
-            stream = atomic.startWrite()
-            stream.write(root.toString().toByteArray(Charsets.UTF_8))
-            atomic.finishWrite(stream)
-            stream = null
-        } catch (failure: Throwable) {
-            if (stream != null) atomic.failWrite(stream)
-            throw failure
+            FileOutputStream(temporary).use { stream ->
+                stream.write(root.toString().toByteArray(Charsets.UTF_8))
+                stream.fd.sync()
+            }
+            try {
+                Files.move(
+                    temporary.toPath(),
+                    file.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            temporary.delete()
         }
     }
 
