@@ -809,6 +809,9 @@ private fun MeetingNoteHome(
             append(trace)
         }.replace(Regex("(?i)Bearer\\s+[A-Za-z0-9._~+/-]+=*"), "Bearer [REDACTED]")
     }
+    LaunchedEffect(oneDriveStatus) {
+        if (oneDriveStatus.isNotBlank()) syncTestStatus = oneDriveStatus
+    }
     LaunchedEffect(syncTestStatus, syncErrorDetails) {
         val status = syncTestStatus
         if (!status.isNullOrBlank()) {
@@ -2245,7 +2248,7 @@ private fun MeetingNoteHome(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text("Nhật ký đồng bộ (${syncDiagnosticLog.size}/300)", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                     TextButton(onClick = {
-                                        clipboardManager.setText(AnnotatedString(syncDiagnosticLog.joinToString("\\n\\n")))
+                                        clipboardManager.setText(AnnotatedString(syncDiagnosticLog.joinToString("\n\n")))
                                     }) {
                                         Icon(Icons.Default.ContentCopy, contentDescription = null)
                                         Text("Sao chép tất cả")
@@ -2342,8 +2345,20 @@ private fun MeetingNoteHome(
                                 result.onSuccess { report ->
                                     vaultInventoryDiagnostics = report
                                     vaultInventoryDiagnosticStatus = "Kiểm kê hoàn tất. Chỉ đọc; không thay đổi dữ liệu OneDrive."
+                                    syncTestStatus = buildString {
+                                        appendLine("KIỂM KÊ VAULT – CHỈ ĐỌC")
+                                        appendLine("Tổng: ${report.totalObjects} object · ${formatFileSize(report.totalBytes)}")
+                                        appendLine("Manifest: ${report.manifestObjects} · m_: ${report.typedManifestObjects}")
+                                        appendLine("Chunk: ${report.typedChunkObjects} · tham chiếu: ${report.referencedChunkObjects} · chưa tham chiếu: ${report.unreferencedTypedChunkObjects}")
+                                        appendLine("Dấu xóa: ${report.deletionMarkerObjects}")
+                                        appendLine("Revision cũ: ${report.oldRevisionManifests} · head trùng: ${report.duplicateHeadManifests}")
+                                        appendLine("Legacy chưa phân loại: ${report.legacyUnknownObjects} · ${formatFileSize(report.legacyUnknownBytes)}")
+                                        appendLine("Metadata đã đọc: ${formatFileSize(report.metadataProbeBytes)} / ${formatFileSize(report.metadataProbeBudgetBytes)}")
+                                        append("Không tải audio, không sửa hoặc xóa dữ liệu.")
+                                    }
                                 }.onFailure { error ->
                                     vaultInventoryDiagnosticStatus = "Kiểm kê chưa hoàn tất: ${error.localizedMessage ?: "Lỗi OneDrive."}"
+                                    syncTestStatus = vaultInventoryDiagnosticStatus.orEmpty()
                                 }
                             }
                         },
@@ -2389,6 +2404,7 @@ private fun MeetingNoteHome(
                                             onSuccess = { it },
                                             onFailure = { "Reset chưa hoàn tất: ${it.localizedMessage ?: "Lỗi OneDrive."}" }
                                         )
+                                        syncTestStatus = vaultResetStatus.orEmpty()
                                     }
                                 }) { Text("XÓA TOÀN BỘ", color = MaterialTheme.colorScheme.error) }
                             },
@@ -2405,8 +2421,24 @@ private fun MeetingNoteHome(
                                 result.onSuccess { groups ->
                                     vaultLinkDiagnostics = groups
                                     vaultLinkDiagnosticStatus = "Đã kiểm tra ${groups.size} mã Vault. Chỉ đọc, không thay đổi dữ liệu."
+                                    syncTestStatus = buildString {
+                                        appendLine("ĐỐI CHIẾU LIÊN KẾT VAULT – CHỈ ĐỌC")
+                                        appendLine("Đã kiểm tra ${groups.size} mã Vault.")
+                                        groups.forEach { group ->
+                                            appendLine()
+                                            appendLine("Vault …${group.sessionIdHint} · revision ${group.remoteRevision}")
+                                            group.localRecords.forEachIndexed { index, record ->
+                                                appendLine("${index + 1}. ${record.title} · ${record.audioName}")
+                                                appendLine("Ghi chú ${record.noteCount} · transcript ${if (record.hasTranscript) "có" else "không"}")
+                                                appendLine("Local r${record.localRevision} · Vault r${record.remoteRevision}")
+                                                appendLine(record.fingerprintStatus)
+                                            }
+                                        }
+                                        append("Chỉ đọc; không sửa, gộp, xóa hoặc đồng bộ dữ liệu.")
+                                    }
                                 }.onFailure { error ->
                                     vaultLinkDiagnosticStatus = "Chưa kiểm tra được liên kết: ${error.localizedMessage ?: "Lỗi OneDrive."}"
+                                    syncTestStatus = vaultLinkDiagnosticStatus.orEmpty()
                                 }
                             }
                         },
@@ -2424,8 +2456,22 @@ private fun MeetingNoteHome(
                                     } else {
                                         "Đã kiểm tra ${reports.size} nhóm xung đột. Chỉ đọc; không sửa hoặc xóa dữ liệu."
                                     }
+                                    syncTestStatus = buildString {
+                                        appendLine("KIỂM TRA XUNG ĐỘT VAULT – CHỈ ĐỌC")
+                                        appendLine(vaultConflictDiagnosticStatus.orEmpty())
+                                        reports.forEach { report ->
+                                            appendLine()
+                                            appendLine("Vault …${report.sessionIdHint} · revision ${report.revision}")
+                                            appendLine(if (report.identicalPayload) "Payload các manifest giống nhau." else "Payload khác nhau hoặc chưa xác minh đủ.")
+                                            report.manifests.forEachIndexed { index, manifest ->
+                                                appendLine("${index + 1}. Object …${manifest.objectHint} · ${manifest.chunkCount} chunk · ${manifest.audioLength} byte · ${if (manifest.verified) "đã xác minh" else "chưa xác minh"}")
+                                            }
+                                        }
+                                        append("Chỉ đọc; không sửa hoặc xóa dữ liệu.")
+                                    }
                                 }.onFailure { error ->
                                     vaultConflictDiagnosticStatus = "Không kiểm tra được: ${error.localizedMessage ?: "Lỗi OneDrive."}"
+                                    syncTestStatus = vaultConflictDiagnosticStatus.orEmpty()
                                 }
                             }
                         },
