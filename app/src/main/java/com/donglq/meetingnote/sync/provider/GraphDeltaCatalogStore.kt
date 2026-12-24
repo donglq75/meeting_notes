@@ -49,10 +49,8 @@ internal class GraphDeltaCatalogStore(private val filesDir: File) {
         catalog: MutableMap<String, RemoteObject>
     ): String {
         var link = startingLink
-        var pageCount = 0
         while (true) {
             val page = provider.listDeltaPage(link)
-            pageCount++
             // Remove by Graph item ID, not filename: deleted facets are allowed
             // to omit name. Also remove an old ID if Graph reports a renamed/replaced
             // item under the same driveItem ID or object filename.
