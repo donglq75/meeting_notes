@@ -111,8 +111,7 @@ internal object DeletedSessionStore {
 
 internal enum class LocalTombstoneAction {
     NONE,
-    DELETE,
-    DETACH
+    DELETE
 }
 
 /**
