@@ -68,8 +68,8 @@ jobs:
             test -s "${model_tmp}/${model_file}"
           done
           files_json=$(for model_file in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do
-            printf '%s\\t%s\\t%s\\n' "${model_file}" "$(sha256sum "${model_tmp}/${model_file}" | cut -d' ' -f1)" "$(stat -c%s "${model_tmp}/${model_file}")"
-          done | jq -Rn '[inputs | split("\\t") | {name:.[0], sha256:.[1], size:(.[2] | tonumber)}]')
+            printf '%s\t%s\t%s\n' "${model_file}" "$(sha256sum "${model_tmp}/${model_file}" | cut -d' ' -f1)" "$(stat -c%s "${model_tmp}/${model_file}")"
+          done | jq -Rn '[inputs | split("\t") | {name:.[0], sha256:.[1], size:(.[2] | tonumber)}]')
           jq -n --arg version "${model_version}" --arg base "${model_base}" --argjson files "${files_json}" \
             '{modelVersion:$version, baseUrl:$base, files:$files}' > "${model_dir}/MODEL_MANIFEST.json"
           test -s "${model_dir}/MODEL_MANIFEST.json"
