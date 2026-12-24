@@ -42,7 +42,7 @@ This refactor starts from the tested diagnostic head `21d112694b25808fd81a16c272
 ### 4. Graph transport constraints
 
 - The provider lists object files in pages of 200 and follows Graph continuation links.
-- Routine manifest discovery now caches **encrypted manifest ciphertext only**, keyed by opaque object ID plus the Graph eTag. Unchanged manifests are decrypted locally from the app-private cache rather than downloaded again. A changed/missing eTag, absent cache, or invalid cached ciphertext falls back to Graph; Vault reset clears this cache. No decrypted title, notes, transcript, audio, or Vault key is persisted by this optimization.
+- Routine manifest discovery and deletion-marker discovery cache **encrypted object ciphertext only**, keyed by opaque object ID plus the Graph eTag. Unchanged manifests/markers are decrypted locally from the app-private cache rather than downloaded again. A changed/missing eTag, absent cache, or invalid cached ciphertext falls back to Graph; Vault reset clears this cache. No decrypted title, notes, transcript, audio, or Vault key is persisted by this optimization.
 - This reduces repeat downloads of unchanged manifest bodies, but it does **not** yet remove the full object-catalog listing or the need to download changed/new manifests. Delta-query persistence and a truly change-driven reconcile pass remain future work; do not describe this as full incremental sync.
 - Audio is split into 2 MiB plaintext chunks before encryption; each encrypted chunk is uploaded as an independent object and the encrypted manifest is uploaded last as the commit point.
 - The provider currently uses simple content upload with a 4 MiB object limit; it does not implement resumable Graph upload sessions or delta queries.
