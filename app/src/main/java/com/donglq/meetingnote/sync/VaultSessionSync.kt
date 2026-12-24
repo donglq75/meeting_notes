@@ -1211,7 +1211,10 @@ internal class VaultSessionSync(
                     .getOrElse { throw IllegalStateException("Vault OneDrive đã xóa, nhưng không dọn được bản xuất Music/mnote: ${it.localizedMessage}", it) }
                 app.getSharedPreferences("meetingnote_sync", Context.MODE_PRIVATE).edit()
                     .putBoolean("auto_sync_enabled", false).apply()
-                onDiagnostic("Đã xóa Vault từ xa và dữ liệu cuộc họp cục bộ.")
+                remoteObjectSnapshot = null
+                remoteManifestSnapshot = null
+                deletionTombstonesSynchronized = false
+                onDiagnostic("Đã xóa Vault từ xa và dữ liệu cuộc họp cục bộ; danh mục Delta trong bộ nhớ sẽ được làm mới ở lượt đồng bộ tiếp theo.")
                 VaultResetReport(remoteDeleted, localFilesDeleted, exportedNotesDeleted)
             } finally {
                 provider.close()
