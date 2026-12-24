@@ -23,7 +23,6 @@ import com.donglq.meetingnote.sync.provider.OneDriveGraphStorageProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
@@ -116,7 +115,7 @@ internal class VaultSessionSync(
         audioName: String,
         workspace: MeetingWorkspace,
         transcript: List<TranscriptSegment>
-    ): String = VAULT_MUTEX.withLock {
+    ): String = VaultOperationCoordinator.mutex.withLock {
         withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập kho mã hóa." }
         val audio = app.contentResolver.openInputStream(audioUri)?.use { it.readBytes() }
@@ -351,7 +350,7 @@ internal class VaultSessionSync(
         }
     }
 
-    suspend fun restore(preferredAudioUri: String? = null, targetSessionId: String? = null): RestoredSession = VAULT_MUTEX.withLock { withContext(Dispatchers.IO) {
+    suspend fun restore(preferredAudioUri: String? = null, targetSessionId: String? = null): RestoredSession = VaultOperationCoordinator.mutex.withLock { withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val localMetadata = preferredAudioUri?.let { readSyncMetadata(it)
             ?: error("Thiết bị chưa có định danh đồng bộ cho phiên họp này.") }
@@ -516,7 +515,7 @@ internal class VaultSessionSync(
      */
     suspend fun importMissingRemoteSessions(): VaultImportSummary {
         val waitingSince = System.currentTimeMillis()
-        while (!VAULT_MUTEX.tryLock()) {
+        while (!VaultOperationCoordinator.mutex.tryLock()) {
             val waitedSeconds = (System.currentTimeMillis() - waitingSince) / 1000
             onDiagnostic("Đang chờ khóa Vault: tác vụ khác chưa nhả khóa (${waitedSeconds}s).")
             delay(5000)
@@ -697,14 +696,14 @@ internal class VaultSessionSync(
         }
             }
         } finally {
-            VAULT_MUTEX.unlock()
+            VaultOperationCoordinator.mutex.unlock()
         }
     }
 
     /**
      * Read-only local-to-Vault link diagnostics. Meeting titles and filenames stay on device.
      */
-    suspend fun inspectVaultLinks(): List<VaultLinkGroup> = VAULT_MUTEX.withLock { withContext(Dispatchers.IO) {
+    suspend fun inspectVaultLinks(): List<VaultLinkGroup> = VaultOperationCoordinator.mutex.withLock { withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
         val provider = graphProvider
@@ -1181,7 +1180,7 @@ internal class VaultSessionSync(
      * Candidate metadata probing has a strict aggregate 16 MiB budget.
      */
     /** Full destructive reset: delete every remote Vault object, then app-owned local meeting data. */
-    suspend fun resetAllMeetingData(): VaultResetReport = VAULT_MUTEX.withLock {
+    suspend fun resetAllMeetingData(): VaultResetReport = VaultOperationCoordinator.mutex.withLock {
         withContext(Dispatchers.IO) {
             val provider = graphProvider
             var remoteDeleted = 0
@@ -1226,7 +1225,7 @@ internal class VaultSessionSync(
         }
     }
 
-    suspend fun inspectVaultInventory(): VaultInventoryReport = VAULT_MUTEX.withLock { withContext(Dispatchers.IO) {
+    suspend fun inspectVaultInventory(): VaultInventoryReport = VaultOperationCoordinator.mutex.withLock { withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
         val provider = graphProvider
@@ -1323,7 +1322,7 @@ internal class VaultSessionSync(
      * Compares decrypted audio bytes plus encrypted workspace/transcript payloads;
      * no plaintext leaves this device and no cloud object is modified.
      */
-    suspend fun inspectVaultConflicts(): List<VaultConflictReport> = VAULT_MUTEX.withLock { withContext(Dispatchers.IO) {
+    suspend fun inspectVaultConflicts(): List<VaultConflictReport> = VaultOperationCoordinator.mutex.withLock { withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
         val provider = graphProvider
@@ -1421,7 +1420,7 @@ internal class VaultSessionSync(
         }
     }
 
-    suspend fun hasRemoteUpdate(audioUri: String): Boolean = VAULT_MUTEX.withLock {
+    suspend fun hasRemoteUpdate(audioUri: String): Boolean = VaultOperationCoordinator.mutex.withLock {
         withContext(Dispatchers.IO) {
             val local = readSyncMetadata(audioUri) ?: return@withContext false
             check(vault.hasVault()) { "Thiết bị chưa thiết lập kho mã hóa." }
@@ -1717,9 +1716,6 @@ internal class VaultSessionSync(
     }
 
     companion object {
-        // Serialize every Vault network operation process-wide. Import, restore,
-        // remote-update checks and uploads must not scan or mutate the catalog concurrently.
-        private val VAULT_MUTEX = Mutex()
         private const val CHUNK_BYTES = 2 * 1024 * 1024
         private const val LEGACY_MANIFEST_PROBE_LIMIT_BYTES = 1024 * 1024L
         private val CHUNK_MAGIC = "MNCHUNK1".toByteArray(Charsets.US_ASCII)
