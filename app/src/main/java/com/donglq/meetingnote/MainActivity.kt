@@ -310,7 +310,7 @@ class MainActivity : ComponentActivity() {
                         val result = runCatching {
                             if (!shouldContinueSync()) return@runCatching "Đã dừng đồng bộ vì Auto Sync đang tắt."
                             val sync = VaultSessionSync(
-                                applicationContext, { token },
+                                applicationContext, { oneDriveAuthManager.acquireTokenSilently() },
                                 shouldContinueAutoSync = shouldContinueSync
                             ) { message ->
                                 runOnUiThread { onProgress("Vault: $message") }
