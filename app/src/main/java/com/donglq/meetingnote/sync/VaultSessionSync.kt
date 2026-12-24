@@ -173,6 +173,26 @@ internal class VaultSessionSync(
                 check(latest.revision == localMeta.revision) {
                     "Phiên họp trên OneDrive đã được cập nhật từ thiết bị khác. Hãy khôi phục bản mới nhất trước khi tải thay đổi lên."
                 }
+
+                // Older builds fingerprinted JSONObject maps in iteration order.
+                // The canonical sorted serializer changes that byte representation
+                // without changing note content. Before publishing a new revision,
+                // recompute the remote payload fingerprint from decrypted chunks.
+                // If it matches the local payload, refresh only local sync metadata.
+                if (localMeta.fingerprint != fingerprint) {
+                    val verifiedRemoteFingerprint = inspectManifestPayload(
+                        latest, key, provider, forceRecompute = true
+                    )
+                    if (verifiedRemoteFingerprint == fingerprint) {
+                        writeSyncMetadata(
+                            audioUri.toString(),
+                            SyncMetadata(localMeta.sessionId, latest.revision, fingerprint, createdAt)
+                        )
+                        onDiagnostic("Fingerprint phiên …${localMeta.sessionId.takeLast(8)} chỉ khác định dạng tuần tự hóa cũ; nội dung đã khớp, cập nhật metadata cục bộ không tạo revision mới.")
+                        return@withContext "unchanged"
+                    }
+                }
+
                 sessionId = localMeta.sessionId
                 nextRevision = latest.revision + 1L
             }
@@ -419,6 +439,10 @@ internal class VaultSessionSync(
             onDiagnostic("Đang đọc dấu xóa từ OneDrive…")
             // Apply cloud tombstones locally before taking the meeting snapshot.
             syncDeletionTombstones(provider, key)
+            val deletionResult = applyRemoteTombstonesToLocalSessions()
+            if (deletionResult.first > 0 || deletionResult.second > 0) {
+                onDiagnostic("Đã áp dụng dấu xóa lên thiết bị: xóa ${deletionResult.first} bản ghi cục bộ; tách ${deletionResult.second} liên kết có nội dung khác để bảo toàn note.")
+            }
             onDiagnostic("Đang quét danh mục manifest trên OneDrive…")
             val remote = findRemoteManifests(provider, key)
             // Compare the actual local meeting list with Vault-linked session IDs.
@@ -607,6 +631,69 @@ internal class VaultSessionSync(
             key.fill(0)
             provider.close()
         }
+    }
+
+    /**
+     * Apply received tombstones to already-present local copies.
+     *
+     * A remote URI hash belongs to the deleting device, so it cannot identify the
+     * corresponding local URI on this device. Match by Vault session ID and/or
+     * authenticated payload fingerprint, then recompute the local payload before
+     * deleting anything. If the same session ID now points at different content,
+     * detach its stale link instead of deleting the user's newer note.
+     */
+    private fun applyRemoteTombstonesToLocalSessions(): Pair<Int, Int> {
+        val tombstones = DeletedSessionStore.all(app)
+        if (tombstones.isEmpty()) return 0 to 0
+
+        val sessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
+        var deleted = 0
+        var detached = 0
+        for (session in sessions) {
+            val metadata = readSyncMetadata(session.audioUri) ?: continue
+            val candidates = tombstones.filter { tombstone ->
+                (tombstone.sessionId.isNotBlank() && tombstone.sessionId == metadata.sessionId) ||
+                    (tombstone.fingerprint.isNotBlank() &&
+                        tombstone.fingerprint == metadata.fingerprint)
+            }
+            if (candidates.isEmpty()) continue
+
+            val currentFingerprint = runCatching {
+                val audio = app.contentResolver.openInputStream(Uri.parse(session.audioUri))
+                    ?.use { it.readBytes() } ?: return@runCatching ""
+                try {
+                    val workspace = loadMeetingWorkspace(app, session.audioUri)
+                    val transcript = readTranscriptDraft(session.audioUri)
+                    sessionFingerprint(audio, workspace, transcript)
+                } finally {
+                    audio.fill(0)
+                }
+            }.getOrDefault("")
+
+            val actions = candidates.map { tombstone ->
+                classifyLocalTombstoneMatch(
+                    localSessionId = metadata.sessionId,
+                    localFingerprint = currentFingerprint,
+                    tombstoneSessionId = tombstone.sessionId,
+                    tombstoneFingerprint = tombstone.fingerprint
+                )
+            }
+            when {
+                actions.any { it == LocalTombstoneAction.DELETE } -> {
+                    // Use the same app-owned deletion path as an explicit local delete.
+                    deleteSavedMeetingSession(app, Uri.parse(session.audioUri))
+                    metadataFile(session.audioUri).delete()
+                    deleted++
+                }
+                actions.any { it == LocalTombstoneAction.DETACH } -> {
+                    // The Vault ID was reused by an older duplicate-link bug, but this
+                    // local payload differs from the deleted payload. Preserve the note.
+                    metadataFile(session.audioUri).delete()
+                    detached++
+                }
+            }
+        }
+        return deleted to detached
     }
 
     /**
@@ -1043,12 +1130,15 @@ internal class VaultSessionSync(
     private suspend fun inspectManifestPayload(
         item: RemoteManifest,
         key: ByteArray,
-        provider: OneDriveGraphStorageProvider
+        provider: OneDriveGraphStorageProvider,
+        forceRecompute: Boolean = false
     ): String {
-        // MN-SESSION-2 stores this fingerprint inside the authenticated encrypted
-        // manifest. Reuse it instead of downloading all audio chunks on each scan.
-        // Legacy manifests without the field retain full payload verification.
-        item.manifest.optString("contentFingerprint").takeIf { it.isNotBlank() }?.let { return it }
+        // MN-SESSION-2 stores a fingerprint generated by the writer version that
+        // created the manifest. During a fingerprint-format migration, force a
+        // recomputation from decrypted audio + parsed workspace + transcript.
+        if (!forceRecompute) {
+            item.manifest.optString("contentFingerprint").takeIf { it.isNotBlank() }?.let { return it }
+        }
         val ids = item.manifest.optJSONArray("chunkIds") ?: error("Missing chunks")
         require(ids.length() > 0) { "Empty audio" }
         val seen = BooleanArray(ids.length())
