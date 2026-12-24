@@ -1035,7 +1035,10 @@ internal class VaultSessionSync(
                     continue
                 }
             }
-            if (!usedCachedCiphertext) writeCachedManifestCiphertext(remote, encrypted)
+            if (!usedCachedCiphertext) {
+                runCatching { writeCachedManifestCiphertext(remote, encrypted) }
+                    .onFailure { onDiagnostic("Vault: Không lưu được cache manifest; vẫn tiếp tục đồng bộ.") }
+            }
             encrypted.fill(0)
             try {
                 if (plain.size <= MANIFEST_MAGIC.size ||
