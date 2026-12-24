@@ -687,7 +687,7 @@ internal class VaultSessionSync(
     /**
      * Read-only local-to-Vault link diagnostics. Meeting titles and filenames stay on device.
      */
-    suspend fun inspectVaultLinks(): List<VaultLinkGroup> = withContext(Dispatchers.IO) {
+    suspend fun inspectVaultLinks(): List<VaultLinkGroup> = VAULT_MUTEX.withLock { withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
         val provider = graphProvider
@@ -755,7 +755,7 @@ internal class VaultSessionSync(
             key.fill(0)
             provider.close()
         }
-    }
+    } }
 
     /**
      * Apply received tombstones to already-present local copies.
@@ -1132,7 +1132,7 @@ internal class VaultSessionSync(
         }
     }
 
-    suspend fun inspectVaultInventory(): VaultInventoryReport = withContext(Dispatchers.IO) {
+    suspend fun inspectVaultInventory(): VaultInventoryReport = VAULT_MUTEX.withLock { withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
         val provider = graphProvider
@@ -1222,14 +1222,14 @@ internal class VaultSessionSync(
             key.fill(0)
             provider.close()
         }
-    }
+    } }
 
     /**
      * Read-only inspection of duplicate highest-revision manifests.
      * Compares decrypted audio bytes plus encrypted workspace/transcript payloads;
      * no plaintext leaves this device and no cloud object is modified.
      */
-    suspend fun inspectVaultConflicts(): List<VaultConflictReport> = withContext(Dispatchers.IO) {
+    suspend fun inspectVaultConflicts(): List<VaultConflictReport> = VAULT_MUTEX.withLock { withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
         val provider = graphProvider
@@ -1263,7 +1263,7 @@ internal class VaultSessionSync(
             key.fill(0)
             provider.close()
         }
-    }
+    } }
 
 
     private suspend fun inspectManifestPayload(
