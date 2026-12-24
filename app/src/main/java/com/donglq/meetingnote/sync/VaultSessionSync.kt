@@ -458,22 +458,29 @@ internal class VaultSessionSync(
         }
         val restoredFingerprint = sessionFingerprint(audio, workspace, segments)
         val storedFingerprint = manifest.optString("contentFingerprint")
-        if (storedFingerprint.isNotBlank() && storedFingerprint != restoredFingerprint) {
-            // MN-SESSION-2 manifests written before canonical map ordering may carry
-            // the historical JSONObject iteration-order fingerprint. Accept that
-            // exact legacy representation, but never persist an unverified payload.
-            val legacyFingerprint = sessionFingerprint(
-                audio, workspace, segments, legacyWorkspaceOrder = true
+        // MN-SESSION-2 manifests written before canonical map ordering may carry
+        // the historical JSONObject iteration-order fingerprint. Accept that
+        // exact legacy representation, but never persist an unverified payload.
+        val legacyFingerprint = if (storedFingerprint.isNotBlank() &&
+            storedFingerprint != restoredFingerprint
+        ) {
+            sessionFingerprint(audio, workspace, segments, legacyWorkspaceOrder = true)
+        } else {
+            restoredFingerprint
+        }
+        if (!matchesStoredSessionFingerprint(storedFingerprint, restoredFingerprint, legacyFingerprint)) {
+            audio.fill(0)
+            throw SecurityException(
+                "Dữ liệu tải về không khớp dấu kiểm tra toàn vẹn; bản cục bộ hiện có được giữ nguyên."
             )
-            if (storedFingerprint != legacyFingerprint) {
-                audio.fill(0)
-                throw SecurityException(
-                    "Dữ liệu tải về không khớp dấu kiểm tra toàn vẹn; bản cục bộ hiện có được giữ nguyên."
-                )
-            }
-            onDiagnostic("Payload khôi phục khớp fingerprint định dạng cũ; xác minh toàn vẹn thành công.")
-        } else if (storedFingerprint.isNotBlank()) {
-            onDiagnostic("Payload khôi phục khớp fingerprint; xác minh toàn vẹn thành công.")
+        }
+        if (storedFingerprint.isNotBlank()) {
+            onDiagnostic(
+                if (storedFingerprint == restoredFingerprint)
+                    "Payload khôi phục khớp fingerprint; xác minh toàn vẹn thành công."
+                else
+                    "Payload khôi phục khớp fingerprint định dạng cũ; xác minh toàn vẹn thành công."
+            )
         }
         val createdAt = manifest.optLong("createdAt", 0L).takeIf { it > 0L }
             ?: com.donglq.meetingnote.meetingCreatedAt(name, audioUri.toString()).takeIf { it > 0L }
