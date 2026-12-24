@@ -718,11 +718,14 @@ internal class VaultSessionSync(
                 deleted++
                 continue
             }
+            // Do not use the persisted metadata fingerprint as a gate: it may be
+            // stale after an earlier migration or partial sync. Recompute the current
+            // payload and compare it with every fingerprint tombstone. Session ID remains
+            // the authoritative match even when the local payload was edited offline.
             val candidates = tombstones.filter { tombstone ->
                 (metadata != null && tombstone.sessionId.isNotBlank() &&
                     tombstone.sessionId == metadata.sessionId) ||
-                    (tombstone.fingerprint.isNotBlank() &&
-                        (metadata == null || tombstone.fingerprint == metadata.fingerprint))
+                    tombstone.fingerprint.isNotBlank()
             }
             if (candidates.isEmpty()) continue
 
