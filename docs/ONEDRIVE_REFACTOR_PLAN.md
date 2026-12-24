@@ -78,6 +78,9 @@ This refactor starts from the tested diagnostic head `21d112694b25808fd81a16c272
 - [x] Extract the process-wide operation gate and Vault mutex into `VaultOperationCoordinator`; keep the Activity request gate distinct from the suspend mutex so rejected requests do not queue behind a long catalog pass.
 - [ ] Continue extracting scheduling/cancellation and the explicit reconciliation plan from `VaultSessionSync`; the current extraction centralizes ownership but does not yet make the runtime incremental.
 - [x] Add Graph provider tests for pagination, folder reuse and rejection of non-Graph continuation URLs.
+- [x] Add a transport-only Graph Delta page primitive: initial delta request, opaque nextLink paging, final deltaLink capture, changed-object metadata and deleted-object markers; reject non-Graph links and surface expired checkpoints distinctly.
+- [ ] Persist the deltaLink and per-folder object catalog atomically, scoped to the signed-in drive and Vault folder; commit the checkpoint only after every page is applied.
+- [ ] Integrate delta changes into the runtime catalog cache and fall back to a full catalog rebuild when Graph reports an expired checkpoint. Until these are complete, runtime sync continues using the existing full catalog scan.
 - [ ] Add deterministic tests for no-op, local-new, remote-new, concurrent edits, delete-vs-edit, tombstone propagation, retry ambiguity and legacy manifest compatibility.
 - [ ] Remove or wire unused engine scaffolding; no dead architecture layers left behind.
 - [ ] Update `SYNC_DESIGN.md` and security/architecture docs to describe implemented behavior, not aspirational behavior.
