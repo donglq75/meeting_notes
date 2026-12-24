@@ -42,6 +42,8 @@ This refactor starts from the tested diagnostic head `21d112694b25808fd81a16c272
 ### 4. Graph transport constraints
 
 - The provider lists object files in pages of 200 and follows Graph continuation links.
+- Routine manifest discovery now caches **encrypted manifest ciphertext only**, keyed by opaque object ID plus the Graph eTag. Unchanged manifests are decrypted locally from the app-private cache rather than downloaded again. A changed/missing eTag, absent cache, or invalid cached ciphertext falls back to Graph; Vault reset clears this cache. No decrypted title, notes, transcript, audio, or Vault key is persisted by this optimization.
+- This reduces repeat downloads of unchanged manifest bodies, but it does **not** yet remove the full object-catalog listing or the need to download changed/new manifests. Delta-query persistence and a truly change-driven reconcile pass remain future work; do not describe this as full incremental sync.
 - Audio is split into 2 MiB plaintext chunks before encryption; each encrypted chunk is uploaded as an independent object and the encrypted manifest is uploaded last as the commit point.
 - The provider currently uses simple content upload with a 4 MiB object limit; it does not implement resumable Graph upload sessions or delta queries.
 - GET retries are bounded; PUT/POST/DELETE are not retried automatically because a connection failure can leave completion ambiguous.
@@ -74,7 +76,8 @@ This refactor starts from the tested diagnostic head `21d112694b25808fd81a16c272
 - [x] Serialize all three expensive Vault diagnostics with the existing process-wide Vault mutex.
 - [ ] Finish routing progress/error events from every OneDrive operation into the same log.
 - [ ] Extract a small coordinator and reconciliation plan from `VaultSessionSync`; do not duplicate locks.
-- [ ] Add deterministic tests for no-op, local-new, remote-new, concurrent edits, delete-vs-edit, tombstone propagation, pagination, retry ambiguity and legacy manifest compatibility.
+- [x] Add Graph provider tests for pagination, folder reuse and rejection of non-Graph continuation URLs.
+- [ ] Add deterministic tests for no-op, local-new, remote-new, concurrent edits, delete-vs-edit, tombstone propagation, retry ambiguity and legacy manifest compatibility.
 - [ ] Remove or wire unused engine scaffolding; no dead architecture layers left behind.
 - [ ] Update `SYNC_DESIGN.md` and security/architecture docs to describe implemented behavior, not aspirational behavior.
 - [ ] Run CI and inspect the APK artifact.
