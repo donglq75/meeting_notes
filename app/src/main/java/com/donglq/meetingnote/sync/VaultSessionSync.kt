@@ -698,6 +698,11 @@ internal class VaultSessionSync(
 
         val sessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
         var deleted = 0
+        var matchedBySessionId = 0
+        var matchedByUriHash = 0
+        var matchedByFingerprint = 0
+        var unmatched = 0
+        onDiagnostic("Đối chiếu dấu xóa: ${tombstones.size} marker với ${sessions.size} ghi chú cục bộ.")
         for (session in sessions) {
             // A local note can lose its sync metadata after an older duplicate-link
             // repair. It must still be checked against fingerprint-bearing tombstones:
@@ -713,6 +718,9 @@ internal class VaultSessionSync(
             // originated the delete.
             val exactUriDeletion = tombstones.any { it.uriHash.isNotBlank() && it.uriHash == localUriHash }
             if (exactSessionDeletion || exactUriDeletion) {
+                if (exactSessionDeletion) matchedBySessionId++
+                if (exactUriDeletion) matchedByUriHash++
+                onDiagnostic("Dấu xóa khớp định danh cục bộ (${if (exactSessionDeletion) "sessionId" else "URI"}); xóa bản ghi …${localUriHash.takeLast(6)}.")
                 deleteSavedMeetingSession(app, session.audioUri)
                 metadataFile(session.audioUri).delete()
                 deleted++
@@ -764,13 +772,20 @@ internal class VaultSessionSync(
             }
             when {
                 actions.any { it == LocalTombstoneAction.DELETE } -> {
+                    matchedByFingerprint++
+                    onDiagnostic("Dấu xóa khớp fingerprint nội dung; xóa bản ghi …${localUriHash.takeLast(6)}.")
                     // Use the same app-owned deletion path as an explicit local delete.
                     deleteSavedMeetingSession(app, session.audioUri)
                     metadataFile(session.audioUri).delete()
                     deleted++
                 }
+                else -> {
+                    unmatched++
+                    onDiagnostic("Chưa khớp dấu xóa cho bản ghi …${localUriHash.takeLast(6)} (metadata=${if (metadata == null) "thiếu" else "có"}, đã thử ${currentFingerprints.size} fingerprint).")
+                }
             }
         }
+        onDiagnostic("Kết quả đối chiếu dấu xóa: xóa $deleted; khớp sessionId $matchedBySessionId; khớp URI $matchedByUriHash; khớp fingerprint $matchedByFingerprint; chưa khớp $unmatched.")
         return deleted
     }
 
