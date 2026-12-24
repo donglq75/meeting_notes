@@ -860,7 +860,6 @@ internal class VaultSessionSync(
         // suppressing exact-content manifests during import. Do not scan/decrypt every
         // remote manifest just to expand fingerprint aliases during marker discovery.
         val tombstones = DeletedSessionStore.all(app)
-        val deletedFingerprints = tombstones.mapNotNull { it.fingerprint.takeIf(String::isNotBlank) }.toSet()
 
         // Publish locally known tombstones not already represented in the Vault.
         // IDs are random and each marker is immutable; retries after interruption are safe.
