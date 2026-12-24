@@ -57,6 +57,28 @@ internal fun workspaceToJson(w: MeetingWorkspace) = JSONObject()
         put(JSONObject().put("start", it.start).put("end", it.end))
     } })
 
+// Compatibility serializer for verifying fingerprints written before annotation keys were sorted.
+internal fun workspaceToLegacyJson(w: MeetingWorkspace) = JSONObject()
+    .put("title", w.title).put("notes", w.notes).put("keywords", w.keywords)
+    .put("timedNotes", JSONArray().apply { w.timedNotes.forEach {
+        put(JSONObject().put("timestampMs", it.timestampMs).put("text", it.text))
+    } })
+    .put("segmentAnnotations", JSONObject().apply { w.segmentAnnotations.forEach { (k, v) ->
+        put(k, JSONObject().put("note", v.note).put("category", v.category)
+            .put("highlighted", v.highlighted).put("hashtags", v.hashtags))
+    } })
+    .put("personalReviewNotes", JSONArray().apply { w.personalReviewNotes.forEach {
+        put(JSONObject().put("quote", it.quote).put("type", it.type).put("note", it.note)
+            .put("anchorStart", it.anchorStart).put("anchorEnd", it.anchorEnd)
+            .put("anchorContext", it.anchorContext))
+    } })
+    .put("transcriptHighlights", JSONArray().apply { w.transcriptHighlights.forEach {
+        put(JSONObject().put("start", it.start).put("end", it.end).put("colorHex", it.colorHex))
+    } })
+    .put("hiddenTranscriptRanges", JSONArray().apply { w.hiddenTranscriptRanges.forEach {
+        put(JSONObject().put("start", it.start).put("end", it.end))
+    } })
+
 /**
  * Full meeting-session sync. Every audio chunk and the final manifest is encrypted
  * independently; the manifest is uploaded last and is the commit point.
@@ -658,25 +680,38 @@ internal class VaultSessionSync(
             }
             if (candidates.isEmpty()) continue
 
-            val currentFingerprint = runCatching {
+            val currentFingerprints = runCatching {
                 val audio = app.contentResolver.openInputStream(Uri.parse(session.audioUri))
-                    ?.use { it.readBytes() } ?: return@runCatching ""
+                    ?.use { it.readBytes() } ?: return@runCatching emptySet<String>()
                 try {
                     val workspace = loadMeetingWorkspace(app, session.audioUri)
                     val transcript = readTranscriptDraft(session.audioUri)
-                    sessionFingerprint(audio, workspace, transcript)
+                    setOf(
+                        sessionFingerprint(audio, workspace, transcript),
+                        // A pre-canonical fingerprint may differ only because the old
+                        // serializer followed map iteration order. Verify that form too
+                        // before treating a matching remote tombstone as a true deletion.
+                        sessionFingerprint(audio, workspace, transcript, legacyWorkspaceOrder = true)
+                    )
                 } finally {
                     audio.fill(0)
                 }
-            }.getOrDefault("")
+            }.getOrDefault(emptySet())
 
-            val actions = candidates.map { tombstone ->
-                classifyLocalTombstoneMatch(
-                    localSessionId = metadata.sessionId,
-                    localFingerprint = currentFingerprint,
-                    tombstoneSessionId = tombstone.sessionId,
-                    tombstoneFingerprint = tombstone.fingerprint
-                )
+            val actions = candidates.flatMap { tombstone ->
+                val fingerprintsToCheck = if (tombstone.fingerprint.isNotBlank()) {
+                    currentFingerprints.ifEmpty { setOf("") }
+                } else {
+                    setOf("")
+                }
+                fingerprintsToCheck.map { localFingerprint ->
+                    classifyLocalTombstoneMatch(
+                        localSessionId = metadata.sessionId,
+                        localFingerprint = localFingerprint,
+                        tombstoneSessionId = tombstone.sessionId,
+                        tombstoneFingerprint = tombstone.fingerprint
+                    )
+                }
             }
             when {
                 actions.any { it == LocalTombstoneAction.DELETE } -> {
@@ -1211,10 +1246,20 @@ internal class VaultSessionSync(
         }
     }
 
-    private fun sessionFingerprint(audio: ByteArray, workspace: MeetingWorkspace, transcript: List<TranscriptSegment>): String {
+    private fun sessionFingerprint(
+        audio: ByteArray,
+        workspace: MeetingWorkspace,
+        transcript: List<TranscriptSegment>,
+        legacyWorkspaceOrder: Boolean = false
+    ): String {
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(audio)
-        digest.update(workspaceToJson(workspace).toString().toByteArray(Charsets.UTF_8))
+        val serializedWorkspace = if (legacyWorkspaceOrder) {
+            workspaceToLegacyJson(workspace)
+        } else {
+            workspaceToJson(workspace)
+        }
+        digest.update(serializedWorkspace.toString().toByteArray(Charsets.UTF_8))
         transcript.forEach { segment ->
             digest.update(segment.startMs.toString().toByteArray(Charsets.US_ASCII))
             digest.update(segment.endMs.toString().toByteArray(Charsets.US_ASCII))
