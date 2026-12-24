@@ -51,7 +51,8 @@ internal object GipformerModelStore {
         }
         require(files.map { it.first }.toSet() == allowedFiles) { "Thiếu thành phần mô hình ASR." }
 
-        val directory = File(context.filesDir, "asr-models/$version").apply { mkdirs() }
+        val modelRoot = File(context.filesDir, "asr-models/gipformer").apply { mkdirs() }
+        val directory = File(modelRoot, version).apply { mkdirs() }
         val totalBytes = files.sumOf { it.third }.coerceAtLeast(1L)
         var completedBytes = 0L
         for ((name, expectedHash, expectedSize) in files) {
@@ -107,6 +108,11 @@ internal object GipformerModelStore {
                 connection.disconnect()
                 if (partial.exists()) partial.delete()
             }
+        }
+        // Keep the previous version until the replacement is fully downloaded
+        // and verified. Only then reclaim old Gipformer model directories.
+        modelRoot.listFiles()?.filter { it.isDirectory && it.name != version }?.forEach { old ->
+            old.deleteRecursively()
         }
         onProgress(1f)
         directory
