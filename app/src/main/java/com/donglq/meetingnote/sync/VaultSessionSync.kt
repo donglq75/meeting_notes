@@ -95,6 +95,15 @@ internal class VaultSessionSync(
     private val app = context.applicationContext
     private val vault = LocalVaultStore(app)
     private val random = SecureRandom()
+    // One provider per sync coordinator: retain the resolved Vault folder ID across
+    // import and per-note uploads instead of repeating a Graph folder lookup each time.
+    private val graphProvider by lazy {
+        OneDriveGraphStorageProvider(
+            accessToken,
+            onDiagnostic = onDiagnostic,
+            allowRequest = { shouldContinueAutoSync() }
+        )
+    }
     // One AutoSync instance handles the import pass and every local upload. Reuse its
     // read-only cloud snapshot so each local note does not trigger another full Vault scan.
     private var remoteObjectSnapshot: List<com.donglq.meetingnote.sync.provider.RemoteObject>? = null
@@ -114,11 +123,7 @@ internal class VaultSessionSync(
             ?: error("Không đọc được bản ghi.")
         require(audio.isNotEmpty()) { "Bản ghi âm đang rỗng." }
         val key = vault.unlockOnThisDevice()
-        val provider = OneDriveGraphStorageProvider(
-            accessToken,
-            onDiagnostic = onDiagnostic,
-            allowRequest = { shouldContinueAutoSync() }
-        )
+        val provider = graphProvider
         val chunkIds = mutableListOf<String>()
         var manifestCommitted = false
         var committedRemoteManifest: com.donglq.meetingnote.sync.provider.RemoteObject? = null
@@ -128,28 +133,14 @@ internal class VaultSessionSync(
             syncDeletionTombstones(provider, key)
             var localMeta = readSyncMetadata(audioUri.toString())
             val fingerprint = sessionFingerprint(audio, workspace, transcript)
-            val legacyFingerprint = sessionFingerprint(
-                audio, workspace, transcript, legacyWorkspaceOrder = true
-            )
             val linkedTombstone = localMeta?.let { metadata ->
                 DeletedSessionStore.all(app).firstOrNull { it.sessionId == metadata.sessionId }
             }
             if (linkedTombstone != null) {
-                val deletedFingerprint = linkedTombstone.fingerprint
-                if (deletedFingerprint.isBlank() ||
-                    deletedFingerprint.equals(fingerprint, ignoreCase = true) ||
-                    deletedFingerprint.equals(legacyFingerprint, ignoreCase = true)
-                ) {
-                    return@withContext "deleted"
-                }
-
-                // A legacy bug could link a distinct local note to a session ID that
-                // was later deleted on another URI/device. Compare the actual current
-                // payload (both canonical and legacy forms), not stale sync metadata.
-                // If its content differs from the deleted payload, detach this link.
-                metadataFile(audioUri.toString()).delete()
-                localMeta = null
-                onDiagnostic("Đã tách liên kết Vault cũ bị trùng ID cho một note khác; sẽ tải note này lên như phiên riêng.")
+                // A matching Vault session ID is the durable identity. Content may have
+                // changed while this device was offline; deletion still wins and the
+                // edited copy must never be detached and uploaded as a new session.
+                return@withContext "deleted"
             }
             if (localMeta?.fingerprint == fingerprint) return@withContext "unchanged"
             if (localMeta != null) {
@@ -158,8 +149,13 @@ internal class VaultSessionSync(
                 onDiagnostic("Bản ghi cục bộ chưa có metadata Vault; kiểm tra liên kết an toàn hoặc tạo session mới.")
             }
             val deletedIds = DeletedSessionStore.deletedSessionIds(app)
+            val deletedFingerprints = DeletedSessionStore.all(app)
+                .mapNotNull { it.fingerprint.takeIf(String::isNotBlank) }.toSet()
             val remoteManifests = findRemoteManifests(provider, key)
-                .filterNot { it.sessionId in deletedIds }
+                .filterNot { manifest ->
+                    manifest.sessionId in deletedIds ||
+                        manifest.manifest.optString("contentFingerprint").let { it.isNotBlank() && it in deletedFingerprints }
+                }
             val createdAt = localMeta?.createdAt?.takeIf { it > 0L }
                 ?: com.donglq.meetingnote.meetingCreatedAt(audioName, audioUri.toString()).takeIf { it > 0L }
                 ?: System.currentTimeMillis()
@@ -325,11 +321,7 @@ internal class VaultSessionSync(
         val localMetadata = preferredAudioUri?.let { readSyncMetadata(it)
             ?: error("Thiết bị chưa có định danh đồng bộ cho phiên họp này.") }
         val key = vault.unlockOnThisDevice()
-        val provider = OneDriveGraphStorageProvider(
-            accessToken,
-            onDiagnostic = onDiagnostic,
-            allowRequest = { shouldContinueAutoSync() }
-        )
+        val provider = graphProvider
         try {
             syncDeletionTombstones(provider, key)
             val deletedSessionIds = DeletedSessionStore.deletedSessionIds(app)
@@ -476,18 +468,14 @@ internal class VaultSessionSync(
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         onDiagnostic("Đang mở khóa Vault trên thiết bị…")
         val key = vault.unlockOnThisDevice()
-        val provider = OneDriveGraphStorageProvider(
-            accessToken,
-            onDiagnostic = onDiagnostic,
-            allowRequest = { shouldContinueAutoSync() }
-        )
+        val provider = graphProvider
         try {
             onDiagnostic("Đang đọc dấu xóa từ OneDrive…")
             // Apply cloud tombstones locally before taking the meeting snapshot.
             syncDeletionTombstones(provider, key)
-            val deletionResult = applyRemoteTombstonesToLocalSessions()
-            if (deletionResult.first > 0 || deletionResult.second > 0) {
-                onDiagnostic("Đã áp dụng dấu xóa lên thiết bị: xóa ${deletionResult.first} bản ghi cục bộ; tách ${deletionResult.second} liên kết có nội dung khác để bảo toàn note.")
+            val deletedLocally = applyRemoteTombstonesToLocalSessions()
+            if (deletedLocally > 0) {
+                onDiagnostic("Đã áp dụng dấu xóa lên thiết bị: xóa $deletedLocally bản ghi cục bộ.")
             }
             onDiagnostic("Đang quét danh mục manifest trên OneDrive…")
             val remote = findRemoteManifests(provider, key)
@@ -603,8 +591,29 @@ internal class VaultSessionSync(
                 }
                 remoteOnly++
                 if (identity != null && identity in localDuplicateIdentities) {
+                    // "Already present" must also persist the Vault identity locally.
+                    // Otherwise a later remote deletion cannot identify this legacy
+                    // local-only copy, and the next upload may publish it again.
+                    val localMatch = localSessions
+                        .filter { exactDuplicateKeyForLocal(it) == identity }
+                        .maxByOrNull { it.updatedAt }
+                    if (localMatch != null) {
+                        val localFingerprint = fingerprintForLocalSession(localMatch)
+                        if (localFingerprint != null) {
+                            val createdAt = com.donglq.meetingnote.meetingCreatedAt(
+                                localMatch.audioName, localMatch.audioUri
+                            ).takeIf { it > 0L }
+                                ?: selected.manifest.optLong("createdAt", localMatch.updatedAt)
+                            writeSyncMetadata(
+                                localMatch.audioUri,
+                                SyncMetadata(sessionId, selected.revision, localFingerprint, createdAt)
+                            )
+                            onDiagnostic("Đã liên kết ghi chú cục bộ có nội dung trùng khớp với phiên Vault; lưu định danh để nhận lệnh xóa về sau.")
+                        } else {
+                            onDiagnostic("Có ghi chú trùng nội dung nhưng chưa đọc được audio để xác minh; chưa tự tạo liên kết.")
+                        }
+                    }
                     alreadyPresent++
-                    onDiagnostic("Bỏ qua phiên OneDrive vì đã có note trùng hoàn toàn tên và nội dung trên thiết bị.")
                     continue
                 }
                 runCatching { restoreSelected(selected, null, key, provider) }
@@ -639,11 +648,7 @@ internal class VaultSessionSync(
     suspend fun inspectVaultLinks(): List<VaultLinkGroup> = withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
-        val provider = OneDriveGraphStorageProvider(
-            accessToken,
-            onDiagnostic = onDiagnostic,
-            allowRequest = { shouldContinueAutoSync() }
-        )
+        val provider = graphProvider
         try {
             val remote = findRemoteManifests(provider, key).groupBy { it.sessionId }
             val localSessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
@@ -683,18 +688,21 @@ internal class VaultSessionSync(
      * Apply received tombstones to already-present local copies.
      *
      * A remote URI hash belongs to the deleting device, so it cannot identify the
-     * corresponding local URI on this device. Match by Vault session ID and/or
-     * authenticated payload fingerprint, then recompute the local payload before
-     * deleting anything. If the same session ID now points at different content,
-     * detach its stale link instead of deleting the user's newer note.
+     * corresponding local URI on this device. The shared Vault session ID is
+     * authoritative even if the local payload was edited while offline; a matching
+     * legacy fingerprint is used only when no shared session ID is available.
      */
-    private fun applyRemoteTombstonesToLocalSessions(): Pair<Int, Int> {
+    private fun applyRemoteTombstonesToLocalSessions(): Int {
         val tombstones = DeletedSessionStore.all(app)
-        if (tombstones.isEmpty()) return 0 to 0
+        if (tombstones.isEmpty()) return 0
 
         val sessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
         var deleted = 0
-        var detached = 0
+        var matchedBySessionId = 0
+        var matchedByUriHash = 0
+        var matchedByFingerprint = 0
+        var unmatched = 0
+        onDiagnostic("Đối chiếu dấu xóa: ${tombstones.size} marker với ${sessions.size} ghi chú cục bộ.")
         for (session in sessions) {
             // A local note can lose its sync metadata after an older duplicate-link
             // repair. It must still be checked against fingerprint-bearing tombstones:
@@ -702,20 +710,30 @@ internal class VaultSessionSync(
             // deleted copy without relying on the missing Vault session ID.
             val metadata = readSyncMetadata(session.audioUri)
             val localUriHash = DeletedSessionStore.uriHash(session.audioUri)
-            // The stable per-device URI hash is an exact deletion target. It is
-            // authoritative even when Vault metadata or the note payload changed.
+            // A shared Vault session ID is authoritative even if the local payload
+            // was edited offline after another device deleted the session.
+            val exactSessionDeletion = metadata != null &&
+                tombstones.any { it.sessionId.isNotBlank() && it.sessionId == metadata.sessionId }
+            // URI hashes are device-local, but remain exact for the device that
+            // originated the delete.
             val exactUriDeletion = tombstones.any { it.uriHash.isNotBlank() && it.uriHash == localUriHash }
-            if (exactUriDeletion) {
+            if (exactSessionDeletion || exactUriDeletion) {
+                if (exactSessionDeletion) matchedBySessionId++
+                if (exactUriDeletion) matchedByUriHash++
+                onDiagnostic("Dấu xóa khớp định danh cục bộ (${if (exactSessionDeletion) "sessionId" else "URI"}); xóa bản ghi …${localUriHash.takeLast(6)}.")
                 deleteSavedMeetingSession(app, session.audioUri)
                 metadataFile(session.audioUri).delete()
                 deleted++
                 continue
             }
+            // Do not use the persisted metadata fingerprint as a gate: it may be
+            // stale after an earlier migration or partial sync. Recompute the current
+            // payload and compare it with every fingerprint tombstone. Session ID remains
+            // the authoritative match even when the local payload was edited offline.
             val candidates = tombstones.filter { tombstone ->
                 (metadata != null && tombstone.sessionId.isNotBlank() &&
                     tombstone.sessionId == metadata.sessionId) ||
-                    (tombstone.fingerprint.isNotBlank() &&
-                        (metadata == null || tombstone.fingerprint == metadata.fingerprint))
+                    tombstone.fingerprint.isNotBlank()
             }
             if (candidates.isEmpty()) continue
 
@@ -754,20 +772,21 @@ internal class VaultSessionSync(
             }
             when {
                 actions.any { it == LocalTombstoneAction.DELETE } -> {
+                    matchedByFingerprint++
+                    onDiagnostic("Dấu xóa khớp fingerprint nội dung; xóa bản ghi …${localUriHash.takeLast(6)}.")
                     // Use the same app-owned deletion path as an explicit local delete.
                     deleteSavedMeetingSession(app, session.audioUri)
                     metadataFile(session.audioUri).delete()
                     deleted++
                 }
-                actions.any { it == LocalTombstoneAction.DETACH } -> {
-                    // The Vault ID was reused by an older duplicate-link bug, but this
-                    // local payload differs from the deleted payload. Preserve the note.
-                    metadataFile(session.audioUri).delete()
-                    detached++
+                else -> {
+                    unmatched++
+                    onDiagnostic("Chưa khớp dấu xóa cho bản ghi …${localUriHash.takeLast(6)} (metadata=${if (metadata == null) "thiếu" else "có"}, đã thử ${currentFingerprints.size} fingerprint).")
                 }
             }
         }
-        return deleted to detached
+        onDiagnostic("Kết quả đối chiếu dấu xóa: xóa $deleted; khớp sessionId $matchedBySessionId; khớp URI $matchedByUriHash; khớp fingerprint $matchedByFingerprint; chưa khớp $unmatched.")
+        return deleted
     }
 
     /**
@@ -797,10 +816,10 @@ internal class VaultSessionSync(
             // Legacy untyped IDs can also be 2 MiB audio chunks. Deletion markers
             // are tiny metadata objects, so never download large untyped objects
             // during tombstone discovery.
-            if (remote.objectId.startsWith("c_") || remote.objectId.startsWith("m_")) continue
-            if (!remote.objectId.startsWith("d_") && remote.sizeBytes > LEGACY_MANIFEST_PROBE_LIMIT_BYTES) {
-                continue
-            }
+            // All supported deletion markers use the reserved d_ prefix. Do not
+            // download untyped legacy objects here: they may be large encrypted
+            // manifests/audio fragments and are not deletion markers.
+            if (!remote.objectId.startsWith("d_")) continue
             val encrypted = provider.downloadObject(remote.objectId)
             val plain = try {
                 VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
@@ -840,31 +859,9 @@ internal class VaultSessionSync(
             }
         }
 
-        // Match content fingerprints as well as session IDs. Older releases could
-        // create multiple Vault IDs for the same recording on different devices.
-        // A deletion must cover those aliases, otherwise the "other" copy resurrects.
-        val tombstones = DeletedSessionStore.all(app)
-        val deletedFingerprints = tombstones.mapNotNull { it.fingerprint.takeIf(String::isNotBlank) }.toSet()
-        if (deletedFingerprints.isNotEmpty()) {
-            val manifests = findRemoteManifests(provider, key)
-            for (manifest in manifests) {
-                if (manifest.sessionId in remoteDeletedIds) continue
-                // Never download legacy audio merely to match a deletion fingerprint.
-                // Older manifests without an embedded fingerprint remain covered by their session ID.
-                val fingerprint = manifest.manifest.optString("contentFingerprint")
-                if (fingerprint.isNotBlank() && fingerprint in deletedFingerprints) {
-                    remoteDeletedIds += manifest.sessionId
-                    remoteDeletedFingerprints += fingerprint
-                    DeletedSessionStore.add(app, DeletedSessionStore.Tombstone(
-                        sessionId = manifest.sessionId,
-                        uriHash = "",
-                        deletedAt = System.currentTimeMillis(),
-                        fingerprint = fingerprint
-                    ))
-                }
-            }
-        }
-
+        // Fingerprints remain a legacy fallback for matching local copies and for
+        // suppressing exact-content manifests during import. Do not scan/decrypt every
+        // remote manifest just to expand fingerprint aliases during marker discovery.
         // Publish locally known tombstones not already represented in the Vault.
         // IDs are random and each marker is immutable; retries after interruption are safe.
         for (tombstone in DeletedSessionStore.all(app)) {
@@ -900,31 +897,12 @@ internal class VaultSessionSync(
                 encrypted.fill(0)
             }
         }
-        // A delete command is authoritative: remove the encrypted manifest and
-        // every audio chunk it references from OneDrive. Keep the tiny encrypted
-        // deletion marker so an offline device can still learn that the note is gone.
+        // Keep this phase marker-only. Walking manifests and deleting chunk objects
+        // here couples deletion propagation to a full payload scan and can exhaust
+        // the Microsoft session. Cloud garbage collection must run as a separate,
+        // resumable maintenance task after every device has observed the marker.
         if (remoteDeletedIds.isNotEmpty()) {
-            val manifestsToDelete = findRemoteManifests(provider, key)
-                .filter { it.sessionId in remoteDeletedIds }
-            var cloudSessionsDeleted = 0
-            var cloudObjectsDeleted = 0
-            for (manifest in manifestsToDelete) {
-                if (!shouldContinueAutoSync()) throw kotlinx.coroutines.CancellationException("Dừng đồng bộ theo yêu cầu.")
-                val chunks = manifest.manifest.optJSONArray("chunkIds") ?: JSONArray()
-                for (index in 0 until chunks.length()) {
-                    val chunkId = chunks.optString(index)
-                    if (chunkId.isNotBlank()) {
-                        provider.deleteObject(chunkId)
-                        cloudObjectsDeleted++
-                    }
-                }
-                provider.deleteObject(manifest.remote.objectId)
-                cloudObjectsDeleted++
-                cloudSessionsDeleted++
-            }
-            if (cloudSessionsDeleted > 0) {
-                onDiagnostic("Đã xóa dữ liệu OneDrive của $cloudSessionsDeleted phiên ($cloudObjectsDeleted object); giữ lại dấu xóa để bảo vệ máy offline.")
-            }
+            onDiagnostic("Đã phát hành/nhận dấu xóa cho ${remoteDeletedIds.size} phiên; chưa dọn object dữ liệu OneDrive trong luồng đồng bộ chính.")
         }
         onDiagnostic("Dấu xóa Vault: đọc $remoteMarkerCount marker từ OneDrive; phát hành $publishedMarkerCount marker mới/bổ sung; nhận diện ${remoteDeletedIds.size} sessionId và ${remoteDeletedFingerprints.size} fingerprint.")
         deletionTombstonesSynchronized = true
@@ -1038,11 +1016,7 @@ internal class VaultSessionSync(
     /** Full destructive reset: delete every remote Vault object, then app-owned local meeting data. */
     suspend fun resetAllMeetingData(): VaultResetReport = VAULT_MUTEX.withLock {
         withContext(Dispatchers.IO) {
-            val provider = OneDriveGraphStorageProvider(
-            accessToken,
-            onDiagnostic = onDiagnostic,
-            allowRequest = { shouldContinueAutoSync() }
-        )
+            val provider = graphProvider
             var remoteDeleted = 0
             try {
                 onDiagnostic("Đang đọc toàn bộ danh mục Vault trước khi xóa…")
@@ -1088,11 +1062,7 @@ internal class VaultSessionSync(
     suspend fun inspectVaultInventory(): VaultInventoryReport = withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
-        val provider = OneDriveGraphStorageProvider(
-            accessToken,
-            onDiagnostic = onDiagnostic,
-            allowRequest = { shouldContinueAutoSync() }
-        )
+        val provider = graphProvider
         try {
             val objects = mutableListOf<com.donglq.meetingnote.sync.provider.RemoteObject>()
             var token: String? = null
@@ -1189,11 +1159,7 @@ internal class VaultSessionSync(
     suspend fun inspectVaultConflicts(): List<VaultConflictReport> = withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
-        val provider = OneDriveGraphStorageProvider(
-            accessToken,
-            onDiagnostic = onDiagnostic,
-            allowRequest = { shouldContinueAutoSync() }
-        )
+        val provider = graphProvider
         try {
             findRemoteManifests(provider, key).groupBy { it.sessionId }.flatMap { (sessionId, versions) ->
                 val highest = versions.maxOfOrNull { it.revision } ?: return@flatMap emptyList()
@@ -1294,11 +1260,7 @@ internal class VaultSessionSync(
             val local = readSyncMetadata(audioUri) ?: return@withContext false
             check(vault.hasVault()) { "Thiết bị chưa thiết lập kho mã hóa." }
             val key = vault.unlockOnThisDevice()
-            val provider = OneDriveGraphStorageProvider(
-            accessToken,
-            onDiagnostic = onDiagnostic,
-            allowRequest = { shouldContinueAutoSync() }
-        )
+            val provider = graphProvider
             try {
                 syncDeletionTombstones(provider, key)
                 if (local.sessionId in DeletedSessionStore.deletedSessionIds(app)) return@withContext false
@@ -1389,6 +1351,21 @@ internal class VaultSessionSync(
         val revision: Long,
         val updatedAt: Long
     )
+
+    private fun fingerprintForLocalSession(session: com.donglq.meetingnote.SavedMeetingSession): String? {
+        val audio = runCatching {
+            app.contentResolver.openInputStream(Uri.parse(session.audioUri))?.use { it.readBytes() }
+        }.getOrNull() ?: return null
+        return try {
+            val workspace = loadMeetingWorkspace(app, session.audioUri)
+            val transcript = readTranscriptDraft(session.audioUri)
+            sessionFingerprint(audio, workspace, transcript)
+        } catch (_: Exception) {
+            null
+        } finally {
+            audio.fill(0)
+        }
+    }
 
     /** Computes the note-level duplicate key from the current workspace, never stale sync metadata. */
     private fun exactDuplicateKeyForLocal(session: com.donglq.meetingnote.SavedMeetingSession): String? {

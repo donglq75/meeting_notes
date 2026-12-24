@@ -103,7 +103,9 @@ class OneDriveGraphStorageProvider(
     }
 
     override suspend fun close() {
-        cachedFolderId = null
+        // This provider is reused by a VaultSessionSync coordinator across import
+        // and per-note uploads. There are no open sockets to release here; retain
+        // the resolved folder ID so later operations do not repeat a Graph lookup.
         onDiagnostic(
             "Graph: Tổng lượt ${requestCount.get()}, tải xuống ${formatBytes(downloadedBytes.get())}, " +
                 "tải lên ${formatBytes(uploadedBytes.get())}."

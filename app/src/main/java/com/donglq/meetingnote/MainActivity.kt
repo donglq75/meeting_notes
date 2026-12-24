@@ -310,7 +310,7 @@ class MainActivity : ComponentActivity() {
                         val result = runCatching {
                             if (!shouldContinueSync()) return@runCatching "Đã dừng đồng bộ vì Auto Sync đang tắt."
                             val sync = VaultSessionSync(
-                                applicationContext, { token },
+                                applicationContext, { oneDriveAuthManager.acquireTokenSilently() },
                                 shouldContinueAutoSync = shouldContinueSync
                             ) { message ->
                                 runOnUiThread { onProgress("Vault: $message") }
@@ -387,7 +387,7 @@ class MainActivity : ComponentActivity() {
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
-                        val report = VaultSessionSync(applicationContext, { token }) { message ->
+                        val report = VaultSessionSync(applicationContext, { oneDriveAuthManager.acquireTokenSilently() }) { message ->
                             runOnUiThread { oneDriveStatus.value = message }
                         }.resetAllMeetingData()
                         "Đã reset xong: xóa ${report.remoteObjectsDeleted} object OneDrive, ${report.localFilesDeleted} nhóm tệp cục bộ. " +
@@ -407,7 +407,7 @@ class MainActivity : ComponentActivity() {
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
-                        VaultSessionSync(applicationContext, { token }) { message ->
+                        VaultSessionSync(applicationContext, { oneDriveAuthManager.acquireTokenSilently() }) { message ->
                             runOnUiThread { oneDriveStatus.value = message }
                         }.inspectVaultInventory()
                     }
@@ -422,7 +422,7 @@ class MainActivity : ComponentActivity() {
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
-                        VaultSessionSync(applicationContext, { token }).inspectVaultLinks()
+                        VaultSessionSync(applicationContext, { oneDriveAuthManager.acquireTokenSilently() }).inspectVaultLinks()
                     }
                     runOnUiThread { onComplete(result) }
                 }
@@ -435,7 +435,7 @@ class MainActivity : ComponentActivity() {
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
-                        VaultSessionSync(applicationContext, { token }).inspectVaultConflicts()
+                        VaultSessionSync(applicationContext, { oneDriveAuthManager.acquireTokenSilently() }).inspectVaultConflicts()
                     }
                     runOnUiThread { onComplete(result) }
                 }
@@ -540,15 +540,64 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun importRemoteSessions(onComplete: (Result<com.donglq.meetingnote.sync.VaultImportSummary>) -> Unit) {
-        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
-            tokenResult.onSuccess { token ->
-                CoroutineScope(Dispatchers.IO).launch {
-                    val result = runCatching {
-                        VaultSessionSync(applicationContext, { token }).importMissingRemoteSessions()
+        // The standalone import action must share the same process-wide gate as
+        // AutoSync and revision polling. Without this, a manual import can start a
+        // second full Graph catalog scan while another sync is already running.
+        if (!autoSyncInFlight.compareAndSet(false, true)) {
+            onComplete(Result.failure(
+                IllegalStateException("Một tác vụ đồng bộ Vault khác đang chạy. Hãy đợi tác vụ đó hoàn tất.")
+            ))
+            return
+        }
+
+        val mainHandler = Handler(Looper.getMainLooper())
+        val callbackResolved = AtomicBoolean(false)
+        val tokenTimeout = Runnable {
+            if (callbackResolved.compareAndSet(false, true)) {
+                autoSyncInFlight.set(false)
+                onComplete(Result.failure(
+                    IllegalStateException("MSAL không phản hồi yêu cầu token sau 45 giây. Khóa đồng bộ đã được giải phóng.")
+                ))
+            }
+        }
+        mainHandler.postDelayed(tokenTimeout, 45_000L)
+
+        try {
+            oneDriveAuthManager.acquireTokenSilently { tokenResult ->
+                if (!callbackResolved.compareAndSet(false, true)) return@acquireTokenSilently
+                mainHandler.removeCallbacks(tokenTimeout)
+                tokenResult.onSuccess {
+                    CoroutineScope(Dispatchers.IO).launch {
+                        val result = runCatching {
+                            VaultSessionSync(
+                                applicationContext,
+                                { oneDriveAuthManager.acquireTokenSilently() }
+                            ).importMissingRemoteSessions()
+                        }
+                        runOnUiThread {
+                            try {
+                                onComplete(result)
+                            } finally {
+                                autoSyncInFlight.set(false)
+                            }
+                        }
                     }
-                    runOnUiThread { onComplete(result) }
+                }.onFailure { error ->
+                    runOnUiThread {
+                        try {
+                            onComplete(Result.failure(error))
+                        } finally {
+                            autoSyncInFlight.set(false)
+                        }
+                    }
                 }
-            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
+            }
+        } catch (error: Throwable) {
+            if (callbackResolved.compareAndSet(false, true)) {
+                mainHandler.removeCallbacks(tokenTimeout)
+                autoSyncInFlight.set(false)
+                runOnUiThread { onComplete(Result.failure(error)) }
+            }
         }
     }
 
