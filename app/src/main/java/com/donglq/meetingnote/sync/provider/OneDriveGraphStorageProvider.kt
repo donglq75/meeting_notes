@@ -59,6 +59,48 @@ class OneDriveGraphStorageProvider(
         ObjectPage(objects, json.optString("@odata.nextLink").takeIf { it.isNotBlank() && it != "null" })
     }
 
+    /**
+     * Reads one Graph delta page. Pass null to start a fresh delta enumeration;
+     * otherwise pass the opaque nextLink/deltaLink returned by the previous page.
+     * The caller must persist the final deltaLink only after every page is applied.
+     */
+    suspend fun listDeltaPage(link: String? = null): GraphDeltaPage = withContext(Dispatchers.IO) {
+        val folderId = ensureFolder()
+        val url = link?.also(::requireGraphUrl)
+            ?: "$GRAPH_ROOT/me/drive/items/$folderId/delta?\$select=id,name,size,lastModifiedDateTime,eTag,file"
+        val response = request("GET", url)
+        if (response.status == 410 || response.status == 404) {
+            throw GraphDeltaLinkExpiredException("Checkpoint Graph Delta đã hết hạn hoặc không còn hợp lệ.")
+        }
+        requireSuccess(response, "Không thể đọc thay đổi Vault trên OneDrive.")
+        val json = JSONObject(response.body.toString(Charsets.UTF_8))
+        val values = json.optJSONArray("value") ?: JSONArray()
+        val upserts = mutableListOf<RemoteObject>()
+        val deleted = mutableListOf<String>()
+        for (i in 0 until values.length()) {
+            val item = values.optJSONObject(i) ?: continue
+            val name = item.optString("name")
+            if (!name.matches(OBJECT_FILE_PATTERN)) continue
+            val objectId = name.removeSuffix(OBJECT_SUFFIX)
+            if (item.optJSONObject("deleted") != null) {
+                deleted += objectId
+                continue
+            }
+            val modified = item.optString("lastModifiedDateTime").takeIf { it.isNotBlank() }
+                ?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+            upserts += RemoteObject(
+                objectId,
+                item.optString("eTag").takeIf { it.isNotBlank() },
+                item.optLong("size"),
+                modified
+            )
+        }
+        val next = json.optString("@odata.nextLink").takeIf { it.isNotBlank() && it != "null" }
+        val delta = json.optString("@odata.deltaLink").takeIf { it.isNotBlank() && it != "null" }
+        require(next == null || delta == null) { "Graph Delta trả đồng thời nextLink và deltaLink." }
+        GraphDeltaPage(upserts, deleted.distinct(), next, delta)
+    }
+
     override suspend fun uploadObject(
         objectId: String,
         ciphertext: ByteArray,
@@ -223,6 +265,15 @@ class OneDriveGraphStorageProvider(
         private val OBJECT_FILE_PATTERN = Regex("[A-Za-z0-9_-]{16,128}\\.mnv")
     }
 }
+
+data class GraphDeltaPage(
+    val upserts: List<RemoteObject>,
+    val deletedObjectIds: List<String>,
+    val nextLink: String?,
+    val deltaLink: String?
+)
+
+class GraphDeltaLinkExpiredException(message: String) : IllegalStateException(message)
 
 data class GraphHttpResponse(val status: Int, val body: ByteArray)
 
