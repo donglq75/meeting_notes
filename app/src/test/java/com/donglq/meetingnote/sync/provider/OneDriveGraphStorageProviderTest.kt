@@ -17,6 +17,11 @@ class OneDriveGraphStorageProviderTest {
             when {
                 url.endsWith("/me/drive/root:/MeetingNoteVault") ->
                     GraphHttpResponse(200, """{"id":"folder-1"}""".toByteArray())
+                url == nextLink ->
+                    GraphHttpResponse(
+                        200,
+                        """{"value":[{"name":"d_0123456789abcdef.mnv","size":90,"eTag":"etag-3"}]}""".toByteArray()
+                    )
                 url.contains("/children?") ->
                     GraphHttpResponse(
                         200,
@@ -25,11 +30,6 @@ class OneDriveGraphStorageProviderTest {
                             {"name":"c_0123456789abcdef.mnv","size":2048,"eTag":"etag-2"},
                             {"name":"not-a-vault-object.txt","size":1}
                         ],"@odata.nextLink":"$nextLink"}""".toByteArray()
-                    )
-                url == nextLink ->
-                    GraphHttpResponse(
-                        200,
-                        """{"value":[{"name":"d_0123456789abcdef.mnv","size":90,"eTag":"etag-3"}]}""".toByteArray()
                     )
                 else -> error("Unexpected Graph request: $method $url")
             }
