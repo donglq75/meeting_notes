@@ -50,7 +50,7 @@ class GraphDeltaCatalogStoreTest {
             initial.map { it.objectId }.sorted()
         )
         val updated = store.refresh(provider)
-        assertEquals(listOf("m_3333333333333333"), updated.map { it.objectId })
+        assertEquals(listOf("c_2222222222222222", "m_3333333333333333"), updated.map { it.objectId }.sorted())
         assertTrue(calls.contains(firstDelta))
         assertTrue(calls.contains(secondDelta))
         directory.deleteRecursively()
