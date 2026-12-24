@@ -893,12 +893,27 @@ internal class VaultSessionSync(
             // download untyped legacy objects here: they may be large encrypted
             // manifests/audio fragments and are not deletion markers.
             if (!remote.objectId.startsWith("d_")) continue
-            val encrypted = provider.downloadObject(remote.objectId)
+            val cachedCiphertext = readCachedManifestCiphertext(remote)
+            var encrypted = cachedCiphertext ?: provider.downloadObject(remote.objectId)
+            var usedCachedCiphertext = cachedCiphertext != null
             val plain = try {
                 VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
             } catch (_: Exception) {
                 encrypted.fill(0)
-                continue
+                if (cachedCiphertext == null) continue
+                onDiagnostic("Vault: Cache dấu xóa không hợp lệ; tải lại marker …${remote.objectId.takeLast(8)}.")
+                usedCachedCiphertext = false
+                encrypted = provider.downloadObject(remote.objectId)
+                try {
+                    VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
+                } catch (_: Exception) {
+                    encrypted.fill(0)
+                    continue
+                }
+            }
+            if (!usedCachedCiphertext) {
+                runCatching { writeCachedManifestCiphertext(remote, encrypted) }
+                    .onFailure { onDiagnostic("Vault: Không lưu được cache dấu xóa; vẫn tiếp tục đồng bộ.") }
             }
             encrypted.fill(0)
             try {
