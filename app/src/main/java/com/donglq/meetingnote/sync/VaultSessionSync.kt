@@ -125,26 +125,30 @@ internal class VaultSessionSync(
             // an old local copy from being re-linked or re-published after another device deleted it.
             syncDeletionTombstones(provider, key)
             var localMeta = readSyncMetadata(audioUri.toString())
+            val fingerprint = sessionFingerprint(audio, workspace, transcript)
+            val legacyFingerprint = sessionFingerprint(
+                audio, workspace, transcript, legacyWorkspaceOrder = true
+            )
             val linkedTombstone = localMeta?.let { metadata ->
                 DeletedSessionStore.all(app).firstOrNull { it.sessionId == metadata.sessionId }
             }
             if (linkedTombstone != null) {
                 val deletedFingerprint = linkedTombstone.fingerprint
-                val localFingerprint = localMeta?.fingerprint.orEmpty()
-                if (deletedFingerprint.isBlank() || localFingerprint.isBlank() ||
-                    deletedFingerprint.equals(localFingerprint, ignoreCase = true)) {
+                if (deletedFingerprint.isBlank() ||
+                    deletedFingerprint.equals(fingerprint, ignoreCase = true) ||
+                    deletedFingerprint.equals(legacyFingerprint, ignoreCase = true)
+                ) {
                     return@withContext "deleted"
                 }
 
                 // A legacy bug could link a distinct local note to a session ID that
-                // was later deleted on another URI/device. If its authenticated content
-                // fingerprint differs from the deleted payload, detach this stale link
-                // and upload it as a new session instead of silently skipping it.
+                // was later deleted on another URI/device. Compare the actual current
+                // payload (both canonical and legacy forms), not stale sync metadata.
+                // If its content differs from the deleted payload, detach this link.
                 metadataFile(audioUri.toString()).delete()
                 localMeta = null
                 onDiagnostic("Đã tách liên kết Vault cũ bị trùng ID cho một note khác; sẽ tải note này lên như phiên riêng.")
             }
-            val fingerprint = sessionFingerprint(audio, workspace, transcript)
             if (localMeta?.fingerprint == fingerprint) return@withContext "unchanged"
             if (localMeta != null) {
                 onDiagnostic("Phiên …${localMeta.sessionId.takeLast(8)} cần cập nhật revision ${localMeta.revision}: fingerprint nội dung note/transcript đã thay đổi.")
@@ -454,8 +458,8 @@ internal class VaultSessionSync(
     }
 
     /**
-     * Imports every remote-only session into the local recordings/workspace catalog.
-     * It never deletes local or cloud data. Duplicate heads are reported as conflicts.
+     * Imports remote-only sessions and applies authenticated deletion markers to
+     * matching local copies. Cloud objects are never deleted by this import pass.
      */
     suspend fun importMissingRemoteSessions(): VaultImportSummary {
         val waitingSince = System.currentTimeMillis()
