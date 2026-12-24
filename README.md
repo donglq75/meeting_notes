@@ -45,5 +45,6 @@
 
 - [Kiến trúc](docs/ARCHITECTURE.md)
 - [Chính sách bảo mật](docs/SECURITY.md)
+- [Rà soát và tái cấu trúc OneDrive](docs/ONEDRIVE_REFACTOR_PLAN.md)
 - [Lộ trình](docs/ROADMAP.md)
 - [Ký APK Release](docs/RELEASE_SIGNING.md)

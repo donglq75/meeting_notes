@@ -9,6 +9,12 @@ on:
 permissions:
   contents: write
 
+# A new commit supersedes an older build for the same PR/branch.
+# Avoid several expensive model/runtime downloads and Gradle test jobs running in parallel.
+concurrency:
+  group: android-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -45,18 +51,29 @@ jobs:
           cp -v /tmp/sherpa-onnx/android/SherpaOnnxAar/sherpa_onnx/src/main/java/com/k2fsa/sherpa/onnx/*.kt \
             app/src/main/java/com/k2fsa/sherpa/onnx/
 
-          # Pin model weights to an immutable Hugging Face revision.
-          model_dir="app/src/main/assets/gipformer"
+          # Pin model weights to an immutable Hugging Face revision, but never package
+          # the weights in the APK. The APK receives only a tiny manifest containing
+          # the exact file sizes and SHA-256 values used by the on-device installer.
           model_revision="dd9227dcd8705c13f33bdbe59728d546ab94480f"
+          model_version="gipformer1.5-68M-rnnt-dd9227d"
           model_base="https://huggingface.co/g-group-ai-lab/gipformer1.5-68M-rnnt/resolve/${model_revision}"
-          mkdir -p "${model_dir}"
+          model_dir="app/src/main/assets/gipformer"
+          model_tmp="/tmp/gipformer-model"
+          rm -rf "${model_dir}" "${model_tmp}"
+          mkdir -p "${model_dir}" "${model_tmp}"
           for model_file in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do
             curl --fail --location --retry 3 --retry-delay 2 \
               "${model_base}/${model_file}?download=true" \
-              --output "${model_dir}/${model_file}"
-            test -s "${model_dir}/${model_file}"
+              --output "${model_tmp}/${model_file}"
+            test -s "${model_tmp}/${model_file}"
           done
-          printf '%s\n' "${model_revision}" > "${model_dir}/MODEL_REVISION.txt"
+          files_json=$(for model_file in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do
+            printf '%s\t%s\t%s\n' "${model_file}" "$(sha256sum "${model_tmp}/${model_file}" | cut -d' ' -f1)" "$(stat -c%s "${model_tmp}/${model_file}")"
+          done | jq -Rn '[inputs | split("\t") | {name:.[0], sha256:.[1], size:(.[2] | tonumber)}]')
+          jq -n --arg version "${model_version}" --arg base "${model_base}" --argjson files "${files_json}" \
+            '{modelVersion:$version, baseUrl:$base, files:$files}' > "${model_dir}/MODEL_MANIFEST.json"
+          test -s "${model_dir}/MODEL_MANIFEST.json"
+          rm -rf "${model_tmp}"
 
           # Network access is limited to MSAL sign-in and encrypted cloud transport.
           # Keep cleartext traffic disabled in AndroidManifest.xml.

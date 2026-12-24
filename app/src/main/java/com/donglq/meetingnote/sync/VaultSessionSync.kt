@@ -125,6 +125,7 @@ internal class VaultSessionSync(
         val key = vault.unlockOnThisDevice()
         val provider = graphProvider
         val chunkIds = mutableListOf<String>()
+        var manifestUploadAttempted = false
         var manifestCommitted = false
         var committedRemoteManifest: com.donglq.meetingnote.sync.provider.RemoteObject? = null
         try {
@@ -305,6 +306,11 @@ internal class VaultSessionSync(
             val encryptedManifest = VaultCrypto.encryptObject(key, manifestBytes, MANIFEST_AAD)
             val manifestId = newObjectId("m")
             try {
+                // Once the manifest request starts, a lost response is ambiguous:
+                // Graph may have committed it even if the client saw an I/O error.
+                // Preserve all referenced chunks until a later catalog pass resolves
+                // whether the manifest became visible.
+                manifestUploadAttempted = true
                 committedRemoteManifest = provider.uploadObject(manifestId, encryptedManifest)
                 manifestCommitted = true
             } finally {
@@ -324,8 +330,19 @@ internal class VaultSessionSync(
             }
             manifestId
         } finally {
-            if (!manifestCommitted) {
-                chunkIds.forEach { id -> runCatching { provider.deleteObject(id) } }
+            when (chunkCleanupDisposition(manifestUploadAttempted, manifestCommitted)) {
+                ChunkCleanupDisposition.DELETE_UNCOMMITTED -> {
+                    // The manifest was never submitted, so these chunks cannot be
+                    // referenced by a committed session and are safe to clean up.
+                    chunkIds.forEach { id -> runCatching { provider.deleteObject(id) } }
+                }
+                ChunkCleanupDisposition.PRESERVE_AMBIGUOUS -> {
+                    // The manifest PUT may have succeeded remotely despite a lost
+                    // response. Orphaned chunks are safer than a committed manifest
+                    // whose audio has been deleted.
+                    onDiagnostic("Kết quả commit manifest chưa xác định; giữ ${chunkIds.size} chunk để bảo toàn khả năng khôi phục. Lượt đồng bộ sau sẽ đối chiếu lại Vault.")
+                }
+                ChunkCleanupDisposition.NONE -> Unit
             }
             audio.fill(0)
             key.fill(0)
@@ -395,7 +412,6 @@ internal class VaultSessionSync(
             "Phiên họp có định dạng không được hỗ trợ."
         }
         val ids = manifest.optJSONArray("chunkIds") ?: error("Manifest thiếu danh sách audio.")
-        val output = ByteArrayOutputStream(manifest.optInt("audioLength").coerceAtLeast(0))
         val chunkParts = mutableMapOf<Int, ByteArray>()
         val seen = BooleanArray(ids.length())
         for (i in 0 until ids.length()) {
@@ -458,6 +474,31 @@ internal class VaultSessionSync(
             }
         }
         val restoredFingerprint = sessionFingerprint(audio, workspace, segments)
+        val storedFingerprint = manifest.optString("contentFingerprint")
+        // MN-SESSION-2 manifests written before canonical map ordering may carry
+        // the historical JSONObject iteration-order fingerprint. Accept that
+        // exact legacy representation, but never persist an unverified payload.
+        val legacyFingerprint = if (storedFingerprint.isNotBlank() &&
+            storedFingerprint != restoredFingerprint
+        ) {
+            sessionFingerprint(audio, workspace, segments, legacyWorkspaceOrder = true)
+        } else {
+            restoredFingerprint
+        }
+        if (!matchesStoredSessionFingerprint(storedFingerprint, restoredFingerprint, legacyFingerprint)) {
+            audio.fill(0)
+            throw SecurityException(
+                "Dữ liệu tải về không khớp dấu kiểm tra toàn vẹn; bản cục bộ hiện có được giữ nguyên."
+            )
+        }
+        if (storedFingerprint.isNotBlank()) {
+            onDiagnostic(
+                if (storedFingerprint == restoredFingerprint)
+                    "Payload khôi phục khớp fingerprint; xác minh toàn vẹn thành công."
+                else
+                    "Payload khôi phục khớp fingerprint định dạng cũ; xác minh toàn vẹn thành công."
+            )
+        }
         val createdAt = manifest.optLong("createdAt", 0L).takeIf { it > 0L }
             ?: com.donglq.meetingnote.meetingCreatedAt(name, audioUri.toString()).takeIf { it > 0L }
             ?: selected.updatedAt
@@ -663,7 +704,7 @@ internal class VaultSessionSync(
     /**
      * Read-only local-to-Vault link diagnostics. Meeting titles and filenames stay on device.
      */
-    suspend fun inspectVaultLinks(): List<VaultLinkGroup> = withContext(Dispatchers.IO) {
+    suspend fun inspectVaultLinks(): List<VaultLinkGroup> = VAULT_MUTEX.withLock { withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
         val provider = graphProvider
@@ -731,7 +772,7 @@ internal class VaultSessionSync(
             key.fill(0)
             provider.close()
         }
-    }
+    } }
 
     /**
      * Apply received tombstones to already-present local copies.
@@ -869,12 +910,27 @@ internal class VaultSessionSync(
             // download untyped legacy objects here: they may be large encrypted
             // manifests/audio fragments and are not deletion markers.
             if (!remote.objectId.startsWith("d_")) continue
-            val encrypted = provider.downloadObject(remote.objectId)
+            val cachedCiphertext = readCachedManifestCiphertext(remote)
+            var encrypted = cachedCiphertext ?: provider.downloadObject(remote.objectId)
+            var usedCachedCiphertext = cachedCiphertext != null
             val plain = try {
                 VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
             } catch (_: Exception) {
                 encrypted.fill(0)
-                continue
+                if (cachedCiphertext == null) continue
+                onDiagnostic("Vault: Cache dấu xóa không hợp lệ; tải lại marker …${remote.objectId.takeLast(8)}.")
+                usedCachedCiphertext = false
+                encrypted = provider.downloadObject(remote.objectId)
+                try {
+                    VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
+                } catch (_: Exception) {
+                    encrypted.fill(0)
+                    continue
+                }
+            }
+            if (!usedCachedCiphertext) {
+                runCatching { writeCachedManifestCiphertext(remote, encrypted) }
+                    .onFailure { onDiagnostic("Vault: Không lưu được cache dấu xóa; vẫn tiếp tục đồng bộ.") }
             }
             encrypted.fill(0)
             try {
@@ -993,12 +1049,27 @@ internal class VaultSessionSync(
                 skippedLargeLegacyObjects++
                 continue
             }
-            val encrypted = provider.downloadObject(remote.objectId)
+            val cachedCiphertext = readCachedManifestCiphertext(remote)
+            var encrypted = cachedCiphertext ?: provider.downloadObject(remote.objectId)
+            var usedCachedCiphertext = cachedCiphertext != null
             val plain = try {
                 VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
             } catch (_: Exception) {
                 encrypted.fill(0)
-                continue
+                if (cachedCiphertext == null) continue
+                onDiagnostic("Vault: Cache manifest không hợp lệ; tải lại object …${remote.objectId.takeLast(8)}.")
+                usedCachedCiphertext = false
+                encrypted = provider.downloadObject(remote.objectId)
+                try {
+                    VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
+                } catch (_: Exception) {
+                    encrypted.fill(0)
+                    continue
+                }
+            }
+            if (!usedCachedCiphertext) {
+                runCatching { writeCachedManifestCiphertext(remote, encrypted) }
+                    .onFailure { onDiagnostic("Vault: Không lưu được cache manifest; vẫn tiếp tục đồng bộ.") }
             }
             encrypted.fill(0)
             try {
@@ -1029,6 +1100,53 @@ internal class VaultSessionSync(
         }
         onDiagnostic("Vault: Đã nhận diện ${found.size} manifest; bỏ qua $skippedLargeLegacyObjects object legacy lớn.")
         return found.toList().also { remoteManifestSnapshot = it }
+    }
+
+    /**
+     * Cache only encrypted manifest bytes, keyed by opaque object ID and Graph eTag.
+     * The cache never contains decrypted meeting data or Vault keys. A cache miss,
+     * missing eTag, corruption, or changed eTag falls back to Graph transparently.
+     */
+    private fun manifestCacheFile(remote: com.donglq.meetingnote.sync.provider.RemoteObject): File {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(remote.objectId.toByteArray(Charsets.UTF_8))
+            .take(16).joinToString("") { "%02x".format(it) }
+        return File(File(app.filesDir, "remote_manifest_cache").apply { mkdirs() }, "$digest.json")
+    }
+
+    private fun readCachedManifestCiphertext(
+        remote: com.donglq.meetingnote.sync.provider.RemoteObject
+    ): ByteArray? {
+        val eTag = remote.revision?.takeIf { it.isNotBlank() } ?: return null
+        return runCatching {
+            val file = manifestCacheFile(remote)
+            if (!file.isFile) return null
+            val json = JSONObject(file.readText(Charsets.UTF_8))
+            if (json.optString("eTag") != eTag) return null
+            Base64.getDecoder().decode(json.getString("ciphertext"))
+        }.getOrNull()
+    }
+
+    private fun writeCachedManifestCiphertext(
+        remote: com.donglq.meetingnote.sync.provider.RemoteObject,
+        ciphertext: ByteArray
+    ) {
+        val eTag = remote.revision?.takeIf { it.isNotBlank() } ?: return
+        val file = manifestCacheFile(remote)
+        val temporary = File(file.parentFile, file.name + ".tmp")
+        try {
+            temporary.writeText(
+                JSONObject().put("eTag", eTag)
+                    .put("ciphertext", Base64.getEncoder().encodeToString(ciphertext)).toString(),
+                Charsets.UTF_8
+            )
+            if (!temporary.renameTo(file)) {
+                file.writeText(temporary.readText(Charsets.UTF_8), Charsets.UTF_8)
+                temporary.delete()
+            }
+        } finally {
+            temporary.delete()
+        }
     }
 
     private suspend fun resolveEquivalentHead(
@@ -1087,7 +1205,7 @@ internal class VaultSessionSync(
                     }
                 }
 
-                val directories = listOf("recordings", "workspaces", "transcripts", "session_sync", "deleted_sessions")
+                val directories = listOf("recordings", "workspaces", "transcripts", "session_sync", "deleted_sessions", "remote_manifest_cache")
                 var localFilesDeleted = 0
                 directories.forEach { name ->
                     val directory = File(app.filesDir, name)
@@ -1108,7 +1226,7 @@ internal class VaultSessionSync(
         }
     }
 
-    suspend fun inspectVaultInventory(): VaultInventoryReport = withContext(Dispatchers.IO) {
+    suspend fun inspectVaultInventory(): VaultInventoryReport = VAULT_MUTEX.withLock { withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
         val provider = graphProvider
@@ -1198,14 +1316,14 @@ internal class VaultSessionSync(
             key.fill(0)
             provider.close()
         }
-    }
+    } }
 
     /**
      * Read-only inspection of duplicate highest-revision manifests.
      * Compares decrypted audio bytes plus encrypted workspace/transcript payloads;
      * no plaintext leaves this device and no cloud object is modified.
      */
-    suspend fun inspectVaultConflicts(): List<VaultConflictReport> = withContext(Dispatchers.IO) {
+    suspend fun inspectVaultConflicts(): List<VaultConflictReport> = VAULT_MUTEX.withLock { withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
         val provider = graphProvider
@@ -1239,7 +1357,7 @@ internal class VaultSessionSync(
             key.fill(0)
             provider.close()
         }
-    }
+    } }
 
 
     private suspend fun inspectManifestPayload(

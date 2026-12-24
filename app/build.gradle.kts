@@ -73,9 +73,11 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     // Microsoft Entra public-client authentication; no client secret is shipped in the APK.
-    implementation("com.microsoft.identity.client:msal:5.+")
+    implementation("com.microsoft.identity.client:msal:5.10.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+    // Android's mockable org.json stubs throw in local JVM tests; use the JVM implementation.
+    testImplementation("org.json:json:20240303")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
     androidTestImplementation(platform("androidx.compose:compose-bom:2025.02.00"))
