@@ -230,8 +230,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     ,
-                        onUploadSyncTest = ::uploadSyncTestRecording,
-                        onRestoreSyncTest = ::restoreSyncTestRecording,
                         onImportRemoteSessions = ::importRemoteSessions,
                         onInspectVaultLinks = ::inspectVaultLinks,
                         onInspectVaultInventory = ::inspectVaultInventory,
@@ -239,28 +237,13 @@ class MainActivity : ComponentActivity() {
                         onInspectVaultConflicts = ::inspectVaultConflicts,
                         onNetworkDiagnostic = ::runNetworkDiagnostic,
                         onAutoSyncCheck = ::checkAndRestoreRemoteUpdate,
-                        onAutoSyncAll = ::autoSyncAllSessions
+                        onAutoSyncAll = ::autoSyncAllSessions,
+                        onManualVaultSync = { onProgress, onComplete ->
+                            autoSyncAllSessions(onProgress, onComplete, forceManual = true)
+                        }
                     )
                 }
             }
-        }
-    }
-
-    private fun uploadSyncTestRecording(uri: Uri, onComplete: (Result<String>) -> Unit) {
-        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
-            tokenResult.onSuccess { token ->
-                CoroutineScope(Dispatchers.IO).launch {
-                    val result = runCatching {
-                        val audio = describeAudio(uri)
-                        val workspace = loadMeetingWorkspace(applicationContext, uri.toString())
-                        val transcript = loadTranscriptDraft(applicationContext, audio).orEmpty()
-                        VaultSessionSync(applicationContext, { token }).upload(
-                            uri, audio.name, workspace, transcript
-                        )
-                    }
-                    runOnUiThread { onComplete(result) }
-                }
-            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
         }
     }
 
@@ -273,10 +256,14 @@ class MainActivity : ComponentActivity() {
         applicationContext.getSharedPreferences("meetingnote_sync", android.content.Context.MODE_PRIVATE)
             .getBoolean("auto_sync_enabled", false)
 
-    private fun autoSyncAllSessions(onProgress: (String) -> Unit, onComplete: (Result<String>) -> Unit) {
-        // Re-read the persisted kill switch: callbacks may arrive after the user
-        // switched Auto Sync off, so Compose state alone is not sufficient.
-        if (!isAutoSyncEnabledNow()) {
+    private fun autoSyncAllSessions(
+        onProgress: (String) -> Unit,
+        onComplete: (Result<String>) -> Unit,
+        forceManual: Boolean = false
+    ) {
+        // Manual runs bypass the Auto Sync preference but share its in-process gate.
+        val shouldContinueSync = { forceManual || isAutoSyncEnabledNow() }
+        if (!shouldContinueSync()) {
             onProgress("Tự đồng bộ đang tắt; bỏ qua lượt quét OneDrive.")
             return
         }
@@ -313,7 +300,7 @@ class MainActivity : ComponentActivity() {
                 mainHandler.removeCallbacks(tokenTimeout)
 
                 tokenResult.onSuccess { token ->
-                    if (!isAutoSyncEnabledNow()) {
+                    if (!shouldContinueSync()) {
                         autoSyncInFlight.set(false)
                         onProgress("Tự đồng bộ đã được tắt trong lúc chờ token; không truy cập OneDrive.")
                         return@onSuccess
@@ -321,16 +308,16 @@ class MainActivity : ComponentActivity() {
                     runOnUiThread { onProgress("Đã lấy token. Đang đọc danh mục và tìm phiên mới trên OneDrive…") }
                     CoroutineScope(Dispatchers.IO).launch {
                         val result = runCatching {
-                            if (!isAutoSyncEnabledNow()) return@runCatching "Đã dừng đồng bộ vì Auto Sync đang tắt."
+                            if (!shouldContinueSync()) return@runCatching "Đã dừng đồng bộ vì Auto Sync đang tắt."
                             val sync = VaultSessionSync(
                                 applicationContext, { token },
-                                shouldContinueAutoSync = ::isAutoSyncEnabledNow
+                                shouldContinueAutoSync = shouldContinueSync
                             ) { message ->
                                 runOnUiThread { onProgress("Vault: $message") }
                             }
                             val imported = sync.importMissingRemoteSessions()
                             runOnUiThread { onProgress("Đã đọc danh mục OneDrive: ${imported.remoteSessions} phiên. Đang đối chiếu dữ liệu cục bộ…") }
-                            if (!isAutoSyncEnabledNow()) return@runCatching "Đã dừng sau bước kiểm tra Vault vì Auto Sync đã tắt."
+                            if (!shouldContinueSync()) return@runCatching "Đã dừng sau bước kiểm tra Vault vì Auto Sync đã tắt."
                             val sessions = listSavedMeetingSessions(applicationContext)
                             var uploaded = 0
                             var unchanged = 0
@@ -338,7 +325,7 @@ class MainActivity : ComponentActivity() {
                             var conflicts = imported.conflicts
                             var failed = imported.failed
                             for ((index, session) in sessions.withIndex()) {
-                                if (!isAutoSyncEnabledNow()) {
+                                if (!shouldContinueSync()) {
                                     runOnUiThread { onProgress("Đã dừng trước khi xử lý phiên tiếp theo vì Auto Sync đã tắt.") }
                                     break
                                 }
@@ -552,20 +539,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun restoreSyncTestRecording(preferredAudioUri: Uri?, onComplete: (Result<AudioSelection>) -> Unit) {
-        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
-            tokenResult.onSuccess { token ->
-                CoroutineScope(Dispatchers.IO).launch {
-                    val result = runCatching {
-                        val restored = VaultSessionSync(applicationContext, { token }).restore(preferredAudioUri?.toString())
-                        AudioSelection(restored.audioUri, restored.audioName, restored.audioSize)
-                    }
-                    runOnUiThread { onComplete(result) }
-                }
-            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
-        }
-    }
-
     private fun importRemoteSessions(onComplete: (Result<com.donglq.meetingnote.sync.VaultImportSummary>) -> Unit) {
         oneDriveAuthManager.acquireTokenSilently { tokenResult ->
             tokenResult.onSuccess { token ->
@@ -662,8 +635,6 @@ private fun MeetingNoteHome(
     oneDriveStatus: String,
     lastUserInteractionElapsed: Long,
     onConnectOneDrive: () -> Unit,
-    onUploadSyncTest: (Uri, (Result<String>) -> Unit) -> Unit,
-    onRestoreSyncTest: (Uri?, (Result<AudioSelection>) -> Unit) -> Unit,
     onImportRemoteSessions: ((Result<com.donglq.meetingnote.sync.VaultImportSummary>) -> Unit) -> Unit,
     onInspectVaultLinks: ((Result<List<com.donglq.meetingnote.sync.VaultLinkGroup>>) -> Unit) -> Unit,
     onInspectVaultInventory: ((Result<com.donglq.meetingnote.sync.VaultInventoryReport>) -> Unit) -> Unit,
@@ -671,7 +642,8 @@ private fun MeetingNoteHome(
     onInspectVaultConflicts: ((Result<List<com.donglq.meetingnote.sync.VaultConflictReport>>) -> Unit) -> Unit,
     onNetworkDiagnostic: ((Result<String>) -> Unit) -> Unit,
     onAutoSyncCheck: (Uri, (Result<AudioSelection?>) -> Unit) -> Unit,
-    onAutoSyncAll: ((String) -> Unit, (Result<String>) -> Unit) -> Unit
+    onAutoSyncAll: ((String) -> Unit, (Result<String>) -> Unit) -> Unit,
+    onManualVaultSync: ((String) -> Unit, (Result<String>) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
@@ -2251,6 +2223,32 @@ private fun MeetingNoteHome(
                     }
                     OutlinedButton(
                         onClick = {
+                            syncErrorDetails = null
+                            syncTestStatus = "Đang bắt đầu đồng bộ toàn bộ Vault thủ công…"
+                            onManualVaultSync(
+                                { message -> syncTestStatus = message }
+                            ) { result ->
+                                syncTestStatus = result.fold(
+                                    onSuccess = { syncErrorDetails = null; it },
+                                    onFailure = {
+                                        recordSyncFailure("Đồng bộ Vault thủ công", it)
+                                        "Đồng bộ Vault chưa hoàn tất: ${it.localizedMessage ?: "Lỗi OneDrive."}"
+                                    }
+                                )
+                                scope.launch {
+                                    savedMeetingSessions = withContext(Dispatchers.IO) {
+                                        listSavedMeetingSessions(context)
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text("ĐỒNG BỘ TOÀN BỘ VAULT NGAY", textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                    OutlinedButton(
+                        onClick = {
                             syncTestStatus = "Đang kiểm tra DNS hệ thống và HTTPS tới Microsoft Graph…"
                             onNetworkDiagnostic { result ->
                                 syncTestStatus = result.fold(
@@ -2261,49 +2259,6 @@ private fun MeetingNoteHome(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Chẩn đoán kết nối Microsoft Graph (chỉ đọc)") }
-                    OutlinedButton(
-                        onClick = {
-                            val audio = selectedAudio
-                            if (audio != null) {
-                                syncTestStatus = "Đang mã hóa và tải toàn bộ phiên họp lên OneDrive…"
-                                onUploadSyncTest(audio.uri) { result ->
-                                    syncTestStatus = result.fold(
-                                        onSuccess = { "Đã đồng bộ phiên họp mã hóa lên OneDrive. Có thể mở thiết bị còn lại và tải phiên bản mới nhất về." },
-                                        onFailure = { "Tải phiên họp thất bại: ${it.localizedMessage ?: "Lỗi đồng bộ."}" }
-                                    )
-                                }
-                            }
-                        },
-                        enabled = selectedAudio != null && !isRecording && !isRecordingPaused
-                    ) { Text("Tải toàn bộ phiên họp lên (mã hóa)") }
-                    OutlinedButton(onClick = {
-                        syncTestStatus = "Đang tìm và giải mã phiên họp…"
-                        onRestoreSyncTest(selectedAudio?.uri) { result ->
-                            result.onSuccess { restored ->
-                                suppressAutoUploadForUri = restored.uri.toString()
-                                workspaceLoadedFor = null
-                                selectedAudio = restored
-                                remoteRefreshVersion += 1
-                                syncTestStatus = "Thành công: đã khôi phục audio, transcript, highlight, note và hashtag. Bạn có thể mở phiên họp để kiểm tra."
-                            }.onFailure { error ->
-                                syncTestStatus = "Chưa khôi phục được: ${error.localizedMessage ?: "Chưa tìm thấy phiên họp."}"
-                            }
-                        }
-                    }) { Text("Khôi phục phiên đang chọn từ OneDrive") }
-                    OutlinedButton(onClick = {
-                        syncTestStatus = "Đang tìm phiên họp mới nhất trên OneDrive…"
-                        onRestoreSyncTest(null) { result ->
-                            result.onSuccess { restored ->
-                                suppressAutoUploadForUri = restored.uri.toString()
-                                workspaceLoadedFor = null
-                                selectedAudio = restored
-                                remoteRefreshVersion += 1
-                                syncTestStatus = "Đã nhập và mở phiên họp mới nhất từ OneDrive: ${restored.name}"
-                            }.onFailure { error ->
-                                syncTestStatus = "Chưa nhập được phiên họp mới: ${error.localizedMessage ?: "Chưa tìm thấy phiên họp."}"
-                            }
-                        }
-                    }) { Text("Nhập phiên họp mới nhất từ OneDrive") }
                     OutlinedButton(
                         onClick = {
                             vaultInventorySummary = null
@@ -2324,7 +2279,7 @@ private fun MeetingNoteHome(
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Text(
-                            "Nhập tất cả phiên mới\ntừ OneDrive",
+                            "Chỉ nhập phiên mới\ntừ OneDrive",
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             softWrap = true,
                             maxLines = 2
