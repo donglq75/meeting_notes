@@ -21,9 +21,9 @@ class LocalTombstoneMatchTest {
     }
 
     @Test
-    fun reusedSessionIdWithDifferentContentIsDetachedNotDeleted() {
+    fun matchingSessionIdDeletesEvenWhenLocalContentWasEditedOffline() {
         assertEquals(
-            LocalTombstoneAction.DETACH,
+            LocalTombstoneAction.DELETE,
             classifyLocalTombstoneMatch("session-a", "fp-new", "session-a", "fp-old")
         )
     }
