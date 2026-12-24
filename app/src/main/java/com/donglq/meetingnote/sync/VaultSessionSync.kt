@@ -1021,7 +1021,7 @@ internal class VaultSessionSync(
         if (!shouldContinueAutoSync()) throw kotlinx.coroutines.CancellationException("Auto Sync đã tắt.")
         onDiagnostic("Đang cập nhật danh mục OneDrive bằng Graph Delta…")
         val objects = graphDeltaCatalogStore.refresh(provider)
-        onDiagnostic("Graph Delta: danh mục cục bộ có ${'{'}objects.size} object sau khi áp dụng thay đổi; checkpoint đã lưu an toàn.")
+        onDiagnostic("Graph Delta: danh mục cục bộ có ${objects.size} object sau khi áp dụng thay đổi; checkpoint đã lưu an toàn.")
         return objects.also { remoteObjectSnapshot = it }
     }
 
