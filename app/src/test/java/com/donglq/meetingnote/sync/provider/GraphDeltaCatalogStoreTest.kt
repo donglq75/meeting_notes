@@ -34,6 +34,8 @@ class GraphDeltaCatalogStoreTest {
                         {"id":"item-3","name":"m_3333333333333333.mnv","size":300,"eTag":"e3"}
                     ],"@odata.deltaLink":"$secondDelta"}""".toByteArray())
                 }
+                url == secondDelta ->
+                    GraphHttpResponse(200, """{"value":[],"@odata.deltaLink":"$secondDelta"}""".toByteArray())
                 url.contains("/delta?") && !incrementalRound ->
                     GraphHttpResponse(200, """{"value":[
                         {"id":"item-1","name":"m_1111111111111111.mnv","size":100,"eTag":"e1"}
@@ -51,6 +53,7 @@ class GraphDeltaCatalogStoreTest {
         )
         val updated = store.refresh(provider)
         assertEquals(listOf("c_2222222222222222", "m_3333333333333333"), updated.map { it.objectId }.sorted())
+        assertEquals(updated, store.refresh(provider))
         assertTrue(calls.contains(firstDelta))
         assertTrue(calls.contains(secondDelta))
         directory.deleteRecursively()
