@@ -133,6 +133,7 @@ import com.donglq.meetingnote.security.LocalVaultStore
 import com.donglq.meetingnote.sync.auth.OneDriveAuthManager
 import com.donglq.meetingnote.sync.provider.OneDriveGraphStorageProvider
 import com.donglq.meetingnote.sync.VaultSessionSync
+import com.donglq.meetingnote.sync.VaultOperationCoordinator
 import com.donglq.meetingnote.core.asr.TranscriptSegment
 import java.io.File
 import java.io.FileInputStream
@@ -163,11 +164,6 @@ class MainActivity : ComponentActivity() {
     private lateinit var oneDriveAuthManager: OneDriveAuthManager
     private val oneDriveStatus = androidx.compose.runtime.mutableStateOf("Đang khởi tạo đăng nhập Microsoft…")
     private val lastUserInteractionElapsed = androidx.compose.runtime.mutableStateOf(0L)
-    // Process-wide gate: Activity recreation must not create a second owner while
-    // an IO coroutine from the previous Activity is still running.
-    companion object {
-        private val autoSyncInFlight = AtomicBoolean(false)
-    }
 
     override fun onUserInteraction() {
         super.onUserInteraction()
@@ -268,7 +264,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         onProgress("Đang yêu cầu quyền truy cập Microsoft / OneDrive…")
-        if (!autoSyncInFlight.compareAndSet(false, true)) {
+        if (!VaultOperationCoordinator.tryAcquireActivityGate()) {
             // A previous catalog pass is still running. Do not publish a fake
             // "sync result" every 30 seconds: that overwrites the useful status
             // of the in-flight pass and makes a long scan look permanently stuck.
@@ -284,7 +280,7 @@ class MainActivity : ComponentActivity() {
         val tokenRequestResolved = AtomicBoolean(false)
         val tokenTimeout = Runnable {
             if (tokenRequestResolved.compareAndSet(false, true)) {
-                autoSyncInFlight.set(false)
+                VaultOperationCoordinator.releaseActivityGate()
                 onComplete(Result.failure(
                     IllegalStateException("MSAL không phản hồi yêu cầu token sau 45 giây. Khóa AutoSync đã được giải phóng; hãy kiểm tra kết nối OneDrive.")
                 ))
@@ -301,7 +297,7 @@ class MainActivity : ComponentActivity() {
 
                 tokenResult.onSuccess { token ->
                     if (!shouldContinueSync()) {
-                        autoSyncInFlight.set(false)
+                        VaultOperationCoordinator.releaseActivityGate()
                         onProgress("Tự đồng bộ đã được tắt trong lúc chờ token; không truy cập OneDrive.")
                         return@onSuccess
                     }
@@ -358,7 +354,7 @@ class MainActivity : ComponentActivity() {
                             try {
                                 onComplete(result)
                             } finally {
-                                autoSyncInFlight.set(false)
+                                VaultOperationCoordinator.releaseActivityGate()
                             }
                         }
                     }
@@ -367,7 +363,7 @@ class MainActivity : ComponentActivity() {
                         try {
                             onComplete(Result.failure(error))
                         } finally {
-                            autoSyncInFlight.set(false)
+                            VaultOperationCoordinator.releaseActivityGate()
                         }
                     }
                 }
@@ -375,7 +371,7 @@ class MainActivity : ComponentActivity() {
         } catch (error: Throwable) {
             mainHandler.removeCallbacks(tokenTimeout)
             if (tokenRequestResolved.compareAndSet(false, true)) {
-                autoSyncInFlight.set(false)
+                VaultOperationCoordinator.releaseActivityGate()
                 runOnUiThread { onComplete(Result.failure(error)) }
             }
         }
@@ -486,7 +482,7 @@ class MainActivity : ComponentActivity() {
         }
         // The revision poll and full-catalog pass share one process-wide gate.
         // A read-only poll must not race a catalog pass or queue behind another poll.
-        if (!autoSyncInFlight.compareAndSet(false, true)) {
+        if (!VaultOperationCoordinator.tryAcquireActivityGate()) {
             onComplete(Result.success(null))
             return
         }
@@ -496,7 +492,7 @@ class MainActivity : ComponentActivity() {
                 if (!callbackResolved.compareAndSet(false, true)) return@acquireTokenSilently
                 tokenResult.onSuccess { token ->
                     if (!isAutoSyncEnabledNow()) {
-                        autoSyncInFlight.set(false)
+                        VaultOperationCoordinator.releaseActivityGate()
                         onComplete(Result.success(null))
                         return@onSuccess
                     }
@@ -517,7 +513,7 @@ class MainActivity : ComponentActivity() {
                             try {
                                 onComplete(result)
                             } finally {
-                                autoSyncInFlight.set(false)
+                                VaultOperationCoordinator.releaseActivityGate()
                             }
                         }
                     }
@@ -526,14 +522,14 @@ class MainActivity : ComponentActivity() {
                         try {
                             onComplete(Result.failure(error))
                         } finally {
-                            autoSyncInFlight.set(false)
+                            VaultOperationCoordinator.releaseActivityGate()
                         }
                     }
                 }
             }
         } catch (error: Throwable) {
             if (callbackResolved.compareAndSet(false, true)) {
-                autoSyncInFlight.set(false)
+                VaultOperationCoordinator.releaseActivityGate()
                 runOnUiThread { onComplete(Result.failure(error)) }
             }
         }
@@ -543,7 +539,7 @@ class MainActivity : ComponentActivity() {
         // The standalone import action must share the same process-wide gate as
         // AutoSync and revision polling. Without this, a manual import can start a
         // second full Graph catalog scan while another sync is already running.
-        if (!autoSyncInFlight.compareAndSet(false, true)) {
+        if (!VaultOperationCoordinator.tryAcquireActivityGate()) {
             onComplete(Result.failure(
                 IllegalStateException("Một tác vụ đồng bộ Vault khác đang chạy. Hãy đợi tác vụ đó hoàn tất.")
             ))
@@ -554,7 +550,7 @@ class MainActivity : ComponentActivity() {
         val callbackResolved = AtomicBoolean(false)
         val tokenTimeout = Runnable {
             if (callbackResolved.compareAndSet(false, true)) {
-                autoSyncInFlight.set(false)
+                VaultOperationCoordinator.releaseActivityGate()
                 onComplete(Result.failure(
                     IllegalStateException("MSAL không phản hồi yêu cầu token sau 45 giây. Khóa đồng bộ đã được giải phóng.")
                 ))
@@ -578,7 +574,7 @@ class MainActivity : ComponentActivity() {
                             try {
                                 onComplete(result)
                             } finally {
-                                autoSyncInFlight.set(false)
+                                VaultOperationCoordinator.releaseActivityGate()
                             }
                         }
                     }
@@ -587,7 +583,7 @@ class MainActivity : ComponentActivity() {
                         try {
                             onComplete(Result.failure(error))
                         } finally {
-                            autoSyncInFlight.set(false)
+                            VaultOperationCoordinator.releaseActivityGate()
                         }
                     }
                 }
@@ -595,7 +591,7 @@ class MainActivity : ComponentActivity() {
         } catch (error: Throwable) {
             if (callbackResolved.compareAndSet(false, true)) {
                 mainHandler.removeCallbacks(tokenTimeout)
-                autoSyncInFlight.set(false)
+                VaultOperationCoordinator.releaseActivityGate()
                 runOnUiThread { onComplete(Result.failure(error)) }
             }
         }
