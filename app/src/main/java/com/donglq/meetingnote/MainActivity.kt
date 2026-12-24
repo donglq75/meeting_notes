@@ -212,7 +212,7 @@ class MainActivity : ComponentActivity() {
                                                 runOnUiThread {
                                                     oneDriveStatus.value = connectionResult.fold(
                                                         onSuccess = { page ->
-                                                            "Kết nối OneDrive thành công. Thư mục Vault đã sẵn sàng; hiện có ${page.objects.size} object mã hóa."
+                                                            "Kết nối OneDrive thành công. Thư mục Vault đã sẵn sàng."
                                                         },
                                                         onFailure = { error ->
                                                             "Đăng nhập thành công nhưng kiểm tra OneDrive chưa xong: ${error.message ?: "Lỗi kết nối Graph."}"
@@ -820,7 +820,7 @@ private fun MeetingNoteHome(
             val entry = buildString {
                 append("[").append(timestamp).append("] ").append(status)
                 syncErrorDetails?.takeIf { it.isNotBlank() }?.let {
-                    append("\\n").append(it)
+                    append("\n").append(it)
                 }
             }
             if (syncDiagnosticLog.lastOrNull() != entry) {
