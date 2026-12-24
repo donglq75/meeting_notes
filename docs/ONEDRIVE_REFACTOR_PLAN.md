@@ -14,6 +14,12 @@ This refactor starts from the tested diagnostic head `21d112694b25808fd81a16c272
 - The full-catalog path caches remote objects/manifests within one `VaultSessionSync` instance. Preserve this optimization and verify that the cache is updated after a committed manifest.
 - AutoSync is currently scheduled every 15 minutes while the app is foregrounded and not recording/paused. It is not a 30-second poll.
 
+### 1a. Concurrent diagnostic scans found and serialized
+
+- Upload, restore, reset and the import pass already use the process-wide Vault mutex, but the three expensive read-only diagnostics (link inspection, inventory and duplicate-head inspection) did not.
+- Those diagnostics could therefore scan/download from Graph while AutoSync or another diagnostic was active, defeating the intended single-operation policy and adding avoidable Graph traffic.
+- This branch now puts all three diagnostics behind the same `VAULT_MUTEX`. It does not add another lock or change remote/local data.
+
 ### 2. The new engine package is scaffolding, not the runtime engine
 
 - `EncryptedUploadCoordinator` is only referenced by its unit test; production upload bypasses it.
@@ -65,6 +71,7 @@ This refactor starts from the tested diagnostic head `21d112694b25808fd81a16c272
 - [x] Create an isolated refactor branch from the green diagnostic build.
 - [x] Begin routing OneDrive operation outcomes into the shared copyable log.
 - [x] Verify restored payloads against the manifest fingerprint, retaining the legacy serializer compatibility path and adding unit tests.
+- [x] Serialize all three expensive Vault diagnostics with the existing process-wide Vault mutex.
 - [ ] Finish routing progress/error events from every OneDrive operation into the same log.
 - [ ] Extract a small coordinator and reconciliation plan from `VaultSessionSync`; do not duplicate locks.
 - [ ] Add deterministic tests for no-op, local-new, remote-new, concurrent edits, delete-vs-edit, tombstone propagation, pagination, retry ambiguity and legacy manifest compatibility.
