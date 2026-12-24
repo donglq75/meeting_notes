@@ -387,7 +387,7 @@ class MainActivity : ComponentActivity() {
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
-                        val report = VaultSessionSync(applicationContext, { token }) { message ->
+                        val report = VaultSessionSync(applicationContext, { oneDriveAuthManager.acquireTokenSilently() }) { message ->
                             runOnUiThread { oneDriveStatus.value = message }
                         }.resetAllMeetingData()
                         "Đã reset xong: xóa ${report.remoteObjectsDeleted} object OneDrive, ${report.localFilesDeleted} nhóm tệp cục bộ. " +
@@ -407,7 +407,7 @@ class MainActivity : ComponentActivity() {
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
-                        VaultSessionSync(applicationContext, { token }) { message ->
+                        VaultSessionSync(applicationContext, { oneDriveAuthManager.acquireTokenSilently() }) { message ->
                             runOnUiThread { oneDriveStatus.value = message }
                         }.inspectVaultInventory()
                     }
@@ -422,7 +422,7 @@ class MainActivity : ComponentActivity() {
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
-                        VaultSessionSync(applicationContext, { token }).inspectVaultLinks()
+                        VaultSessionSync(applicationContext, { oneDriveAuthManager.acquireTokenSilently() }).inspectVaultLinks()
                     }
                     runOnUiThread { onComplete(result) }
                 }
@@ -435,7 +435,7 @@ class MainActivity : ComponentActivity() {
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
-                        VaultSessionSync(applicationContext, { token }).inspectVaultConflicts()
+                        VaultSessionSync(applicationContext, { oneDriveAuthManager.acquireTokenSilently() }).inspectVaultConflicts()
                     }
                     runOnUiThread { onComplete(result) }
                 }
@@ -544,7 +544,7 @@ class MainActivity : ComponentActivity() {
             tokenResult.onSuccess { token ->
                 CoroutineScope(Dispatchers.IO).launch {
                     val result = runCatching {
-                        VaultSessionSync(applicationContext, { token }).importMissingRemoteSessions()
+                        VaultSessionSync(applicationContext, { oneDriveAuthManager.acquireTokenSilently() }).importMissingRemoteSessions()
                     }
                     runOnUiThread { onComplete(result) }
                 }

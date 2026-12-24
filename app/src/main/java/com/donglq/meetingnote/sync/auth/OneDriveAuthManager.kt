@@ -10,6 +10,7 @@ import com.microsoft.identity.client.ISingleAccountPublicClientApplication
 import com.microsoft.identity.client.PublicClientApplication
 import com.microsoft.identity.client.SignInParameters
 import com.microsoft.identity.client.exception.MsalException
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * Microsoft Entra sign-in only. This class never reads meeting files or Vault keys.
@@ -126,6 +127,13 @@ class OneDriveAuthManager(context: Context) {
             })
             .build()
         client.signIn(parameters)
+    }
+
+    /** Obtain a current token from MSAL's cache; MSAL refreshes it when needed. */
+    suspend fun acquireTokenSilently(): String = suspendCancellableCoroutine { continuation ->
+        acquireTokenSilently { result ->
+            if (continuation.isActive) continuation.resumeWith(result)
+        }
     }
 
     fun acquireTokenSilently(onResult: (Result<String>) -> Unit) {
