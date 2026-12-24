@@ -90,14 +90,15 @@ internal class GraphDeltaCatalogStore(private val filesDir: File) {
         return File(directory, "catalog_$digest.json")
     }
 
-    private fun readState(file: File, expectedScope: String): StoredState? = runCatching {
-        if (!file.isFile) return null
+    private fun readState(file: File, expectedScope: String): StoredState? {
+        return runCatching {
+        if (!file.isFile) return@runCatching null
         val root = JSONObject(file.readText(Charsets.UTF_8))
         if (root.optInt("version") != STATE_VERSION || root.optString("scope") != expectedScope) {
-            return null
+            return@runCatching null
         }
-        val deltaLink = root.optString("deltaLink").takeIf { it.isNotBlank() }
-            ?: return null
+        val deltaLink = root.optString("deltaLink").takeIf { it.isNotBlank() && it != "null" }
+            ?: return@runCatching null
         val array = root.optJSONArray("objects") ?: JSONArray()
         val objects = buildList {
             for (index in 0 until array.length()) {
@@ -107,17 +108,17 @@ internal class GraphDeltaCatalogStore(private val filesDir: File) {
                 add(
                     RemoteObject(
                         objectId = objectId,
-                        revision = item.optString("revision").takeIf { it.isNotBlank() },
+                        revision = item.optString("revision").takeIf { it.isNotBlank() && it != "null" },
                         sizeBytes = item.optLong("sizeBytes"),
-                        modifiedAtEpochMillis = item.optLong("modifiedAt", Long.MIN_VALUE)
-                            .takeUnless { it == Long.MIN_VALUE },
-                        graphItemId = item.optString("graphItemId").takeIf { it.isNotBlank() }
+                        modifiedAtEpochMillis = if (item.isNull("modifiedAt")) null else item.optLong("modifiedAt"),
+                        graphItemId = item.optString("graphItemId").takeIf { it.isNotBlank() && it != "null" }
                     )
                 )
             }
         }
         StoredState(deltaLink, objects)
-    }.getOrNull()
+        }.getOrNull()
+    }
 
     private fun writeState(
         file: File,
