@@ -26,7 +26,7 @@ class OneDriveGraphStorageProviderTest {
                     GraphHttpResponse(
                         200,
                         """{"value":[
-                            {"name":"m_0123456789abcdef.mnv","size":120,"eTag":"etag-1"},
+                            {"id":"item-manifest-1","name":"m_0123456789abcdef.mnv","size":120,"eTag":"etag-1"},
                             {"name":"c_0123456789abcdef.mnv","size":2048,"eTag":"etag-2"},
                             {"name":"not-a-vault-object.txt","size":1}
                         ],"@odata.nextLink":"$nextLink"}""".toByteArray()
@@ -85,8 +85,8 @@ class OneDriveGraphStorageProviderTest {
                 url.endsWith("/me/drive/root:/MeetingNoteVault") ->
                     GraphHttpResponse(200, """{"id":"folder-1"}""".toByteArray())
                 url == next -> GraphHttpResponse(200, """{"value":[
-                    {"name":"c_0123456789abcdef.mnv","size":2048,"eTag":"etag-2"},
-                    {"name":"m_0123456789abcdef.mnv","deleted":{}}
+                    {"id":"item-chunk-2","name":"c_0123456789abcdef.mnv","size":2048,"eTag":"etag-2"},
+                    {"id":"item-manifest-1","deleted":{}}
                 ],"@odata.deltaLink":"$delta"}""".toByteArray())
                 url.contains("/delta?") -> GraphHttpResponse(200, """{"value":[
                     {"name":"m_0123456789abcdef.mnv","size":120,"eTag":"etag-1"}
@@ -100,10 +100,11 @@ class OneDriveGraphStorageProviderTest {
         val second = provider.listDeltaPage(first.nextLink)
 
         assertEquals(listOf("m_0123456789abcdef"), first.upserts.map { it.objectId })
+        assertEquals("item-manifest-1", first.upserts.single().graphItemId)
         assertEquals(next, first.nextLink)
         assertNull(first.deltaLink)
         assertEquals(listOf("c_0123456789abcdef"), second.upserts.map { it.objectId })
-        assertEquals(listOf("m_0123456789abcdef"), second.deletedObjectIds)
+        assertEquals(listOf("item-manifest-1"), second.deletedItemIds)
         assertNull(second.nextLink)
         assertEquals(delta, second.deltaLink)
         assertEquals(3, calls.size)
