@@ -73,7 +73,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                 require(sampleCount > 0L) { "Tệp âm thanh không có dữ liệu tiếng nói có thể giải mã." }
                 onProgress(0.45f)
 
-                val activeRecognizer = recognizer ?: createRecognizer().also { recognizer = it }
+                val activeRecognizer = recognizer ?: createRecognizer(modelDirectory).also { recognizer = it }
                 // Read fixed-size PCM windows from disk. Memory use stays bounded
                 // regardless of source recording length or compressed file size.
                 val chunkSamples = TARGET_SAMPLE_RATE * CHUNK_SECONDS
@@ -124,7 +124,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
         }
     }
 
-    private fun createRecognizer(): OfflineRecognizer {
+    private fun createRecognizer(modelDirectory: File): OfflineRecognizer {
         val model = OfflineModelConfig(
             transducer = OfflineTransducerModelConfig(
                 encoder = File(modelDirectory, "encoder.int8.onnx").absolutePath,
