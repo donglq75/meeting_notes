@@ -497,8 +497,7 @@ class MainActivity : ComponentActivity() {
                 try {
                     val status = connection.responseCode
                     val httpsLine = if (status == 401 || status == 403) {
-                        "HTTPS/TLS: OK (Graph phản hồi HTTP " + status + "; chưa gửi thông tin đăng nhập)."                    } else {
-                        "HTTPS/TLS: đã kết nối được (Graph phản hồi HTTP " + status + ")."
+                        "HTTPS/TLS: OK (Graph phản hồi HTTP " + status + "; chưa gửi thông tin đăng nhập)."                    } else {                        "HTTPS/TLS: đã kết nối được (Graph phản hồi HTTP " + status + ")."
                     }
                     dnsLine + "\n" + httpsLine + "\nPhép thử chỉ đọc; không truy cập Vault và không gửi dữ liệu cuộc họp."
                 } catch (error: Throwable) {
@@ -997,8 +996,7 @@ private fun MeetingNoteHome(
     }
 
     LaunchedEffect(Unit) {        if (publicStorageTree == null) {
-            publicStorageStatus = "Chọn thư mục Music để MeetingNote lưu audio và ghi chú."
-            musicFolderPicker.launch(null)
+            publicStorageStatus = "Chọn thư mục Music để MeetingNote lưu audio và ghi chú."            musicFolderPicker.launch(null)
         }
         // Resume only an actively recording session. Do not auto-open the newest
         // downloaded/completed meeting on cold start; the user chooses it explicitly.
@@ -1312,6 +1310,11 @@ private fun MeetingNoteHome(
             }
             IconButton(onClick = {
                 val audio = selectedAudio ?: return@IconButton
+                val targetAudioUri = audio.uri.toString()
+                val previousTranscript = transcriptText
+                val previousHighlights = transcriptHighlights.toList()
+                val previousHiddenRanges = hiddenTranscriptRanges.toList()
+                val previousPersonalNotes = personalReviewNotes.toList()
                 scope.launch {
                     isRecognizing = true; asrProgress = 0f; transcriptError = null
                     // Keep the last successful transcript and its annotations visible while
@@ -1326,36 +1329,58 @@ private fun MeetingNoteHome(
                             asrEngine.transcribe(stream, "audio/*") { value ->
                                 scope.launch(Dispatchers.Main) {
                                     asrProgress = value.coerceIn(0f, 1f)
-                                    transcriptStatus = if (value <= 0.20f) {
-                                        "Đang tải/kiểm tra mô hình ASR trên thiết bị…"
-                                    } else {
-                                        "Đang nhận dạng offline…"
+                                    if (selectedAudio?.uri?.toString() == targetAudioUri) {
+                                        transcriptStatus = if (value <= 0.20f) {
+                                            "Đang tải/kiểm tra mô hình ASR trên thiết bị…"
+                                        } else {
+                                            "Đang nhận dạng offline…"
+                                        }
                                     }
                                 }
                             }
                         }
-                        val previousTranscript = transcriptText
                         val regeneratedText = formatTranscriptSegments(result.segments)
                         if (regeneratedText.isBlank() && previousTranscript.isNotBlank()) {
                             // Empty ASR output is not permission to replace a previously
                             // successful transcript. Keep both transcript and workspace intact.
                             transcriptStatus = "ASR mới không nhận ra lời nói rõ ràng; giữ nguyên transcript và chú thích trước đó."
                         } else {
-                            markSessionEdited()
-                            transcriptHighlights = reanchorTranscriptHighlights(
-                                previousTranscript, regeneratedText, transcriptHighlights
+                            val rebasedHighlights = reanchorTranscriptHighlights(
+                                previousTranscript, regeneratedText, previousHighlights
                             )
-                            hiddenTranscriptRanges = reanchorHiddenTranscriptRanges(
-                                previousTranscript, regeneratedText, hiddenTranscriptRanges
+                            val rebasedHiddenRanges = reanchorHiddenTranscriptRanges(
+                                previousTranscript, regeneratedText, previousHiddenRanges
                             )
-                            personalReviewNotes = reanchorPersonalReviewNotes(
-                                previousTranscript, regeneratedText, personalReviewNotes
+                            val rebasedPersonalNotes = reanchorPersonalReviewNotes(
+                                previousTranscript, regeneratedText, previousPersonalNotes
                             )
-                            transcriptSegments = result.segments
-                            transcriptText = regeneratedText
-                            withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
-                            transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng."
-                                else "Hoàn tất · ${result.segments.size} đoạn"
+                            if (selectedAudio?.uri?.toString() == targetAudioUri) {
+                                markSessionEdited()
+                                transcriptHighlights = rebasedHighlights
+                                hiddenTranscriptRanges = rebasedHiddenRanges
+                                personalReviewNotes = rebasedPersonalNotes
+                                transcriptSegments = result.segments
+                                transcriptText = regeneratedText
+                                withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
+                                transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng."
+                                    else "Hoàn tất · ${result.segments.size} đoạn"
+                            } else {
+                                // The user switched meetings while ASR was running. Persist
+                                // the result against its original audio/workspace, never the
+                                // currently displayed meeting.
+                                withContext(Dispatchers.IO) {
+                                    saveTranscriptDraft(context, audio, result.segments)
+                                    val oldWorkspace = loadMeetingWorkspace(context, targetAudioUri)
+                                    saveMeetingWorkspace(
+                                        context, targetAudioUri,
+                                        oldWorkspace.copy(
+                                            transcriptHighlights = rebasedHighlights,
+                                            hiddenTranscriptRanges = rebasedHiddenRanges,
+                                            personalReviewNotes = rebasedPersonalNotes
+                                        )
+                                    )
+                                }
+                            }
                         }
                     } catch (error: Exception) {
                         transcriptError = error.localizedMessage ?: "Nhận dạng thất bại."
@@ -1497,8 +1522,7 @@ private fun MeetingNoteHome(
                                 )
                             }
                             // On tablets, keep the complete markup toolbar on one line.
-                            // Phones retain the separate color row below to avoid cramped targets.
-                            if (isWideTablet || isTabletPortrait) {
+                            // Phones retain the separate color row below to avoid cramped targets.                            if (isWideTablet || isTabletPortrait) {
                                 listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
                                     val swatch = Color(android.graphics.Color.parseColor(hex))
                                     IconButton(onClick = { selectedHighlightColor = hex; activeMarkupTool = "highlight" }, modifier = Modifier.size(30.dp)) {
@@ -1998,7 +2022,6 @@ private fun MeetingNoteHome(
             }
         }
     }
-
     if (selectedTranscriptText.isNotBlank()) {
         Surface(
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp),
@@ -2497,8 +2520,7 @@ private fun MeetingNoteHome(
                             confirmButton = {
                                 TextButton(onClick = {
                                     showVaultResetDialog = false
-                                    vaultResetStatus = "Đang xóa Vault và toàn bộ dữ liệu cuộc họp…"
-                                    onResetAllData { result ->
+                                    vaultResetStatus = "Đang xóa Vault và toàn bộ dữ liệu cuộc họp…"                                    onResetAllData { result ->
                                         vaultResetStatus = result.fold(
                                             onSuccess = { it },
                                             onFailure = { "Reset chưa hoàn tất: ${it.localizedMessage ?: "Lỗi OneDrive."}" }
@@ -2997,8 +3019,7 @@ private class TranscriptNoteMarkerTransformation(
     private val notes: List<PersonalReviewNote>,
     private val markerTransparent: Boolean = false
 ) : VisualTransformation {
-    override fun filter(text: AnnotatedString): TransformedText {
-        val positions = resolvePersonalNoteAnchors(text.text, notes).map { it.second }.distinct().sorted()
+    override fun filter(text: AnnotatedString): TransformedText {        val positions = resolvePersonalNoteAnchors(text.text, notes).map { it.second }.distinct().sorted()
         if (positions.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
         val marker = " ▲"
         val transformed = buildAnnotatedString {
