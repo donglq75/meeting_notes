@@ -74,4 +74,33 @@ class TranscriptMarkupTest {
         )
         assertEquals(emptyList<TranscriptHighlight>(), eraseMarkupRange(existing, 0, 10))
     }
+
+    @Test fun reanchorsHighlightAfterTranscriptPrefixIsInserted() {
+        val oldText = "Mình sẽ chạy bộ sáng mai."
+        val newText = "Hôm nay, mình sẽ chạy bộ sáng mai."
+        val range = reanchorTranscriptRange(oldText, newText, 9, 17)
+        assertEquals("chạy bộ", newText.substring(range!!.first, range.last + 1))
+        assertEquals(18, range.first)
+    }
+
+    @Test fun repeatedQuoteUsesSurroundingContextToChooseCorrectOccurrence() {
+        val oldText = "Quyết định A. Giữ nguyên ngân sách. Sau đó chuyển sang mục B."
+        val newText = "Ghi chú cũ. Quyết định A. Giữ nguyên ngân sách. Sau đó chuyển sang mục B. Nhắc lại: Giữ nguyên ngân sách."
+        val start = oldText.indexOf("Giữ nguyên ngân sách")
+        val end = start + "Giữ nguyên ngân sách".length
+        val range = reanchorTranscriptRange(oldText, newText, start, end)
+        assertEquals(newText.indexOf("Giữ nguyên ngân sách"), range!!.first)
+    }
+
+    @Test fun unmatchedRangeIsNotAttachedToAnUnrelatedSentence() {
+        val range = reanchorTranscriptRange("Cần giữ nguyên ngân sách.", "Cần xem lại tiến độ.", 4, 24)
+        assertNull(range)
+    }
+
+    @Test fun reanchoringPreservesAnnotationIdentity() {
+        val item = TranscriptHighlight(4, 12, "#3988E8", "stable-id")
+        val moved = reanchorTranscriptHighlights("abc một hai xyz", "phần mở đầu abc một hai xyz", listOf(item)).single()
+        assertEquals("stable-id", moved.id)
+        assertEquals("một hai", "phần mở đầu abc một hai xyz".substring(moved.start, moved.end))
+    }
 }
