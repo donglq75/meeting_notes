@@ -216,7 +216,7 @@ internal class VaultSessionSync(
                 // metadata, a newer cloud revision should already have been restored.
                 val currentLocalFingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
                 if (localMeta.fingerprint == currentLocalFingerprint &&
-                    highestRevision > localMeta.revision
+                    highestRevision > localMeta.revision && highestHeads.size == 1
                 ) {
                     throw IllegalStateException(
                         "OneDrive có revision mới hơn; thiết bị cần nhận bản mới trước khi tải lên."
