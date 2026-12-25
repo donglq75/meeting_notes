@@ -771,6 +771,8 @@ private fun MeetingNoteHome(
     var learnedPhrases by remember { mutableStateOf<List<AsrLearningStore.LearnedPhrase>>(emptyList()) }
     var sourcePreviewText by remember { mutableStateOf("") }
     var transcriptSegments by remember { mutableStateOf<List<TranscriptSegment>>(emptyList()) }
+    // Invalidates an in-flight draft restore if a newer ASR pass starts first.
+    var transcriptLoadGeneration by remember { mutableStateOf(0) }
     var transcriptStatus by remember { mutableStateOf<String?>(null) }
     var transcriptError by remember { mutableStateOf<String?>(null) }
     var meetingTitle by remember { mutableStateOf("") }
@@ -1014,6 +1016,7 @@ private fun MeetingNoteHome(
     LaunchedEffect(selectedAudio?.uri, remoteRefreshVersion) {
         val audio = selectedAudio ?: return@LaunchedEffect
         val audioKey = audio.uri.toString()
+        val loadGeneration = transcriptLoadGeneration
 
         // Clear the previous meeting immediately. Never leave its transcript or
         // important content visible while a different session is being loaded.
@@ -1042,7 +1045,9 @@ private fun MeetingNoteHome(
         val loaded = withContext(Dispatchers.IO) {
             loadMeetingWorkspace(context, audioKey) to loadTranscriptDraft(context, audio)
         }
-        if (selectedAudio?.uri == audio.uri) {
+        // ASR may have completed while the initial draft read was still in flight.
+        // Never let that older, empty draft overwrite the newly recognized transcript.
+        if (selectedAudio?.uri == audio.uri && transcriptLoadGeneration == loadGeneration) {
             val workspace = loaded.first
             val draft = loaded.second
             meetingTitle = workspace.title
@@ -1749,6 +1754,8 @@ private fun MeetingNoteHome(
                 val previousHighlights = transcriptHighlights.toList()
                 val previousHiddenRanges = hiddenTranscriptRanges.toList()
                 val previousPersonalNotes = personalReviewNotes.toList()
+                // Invalidate any slower initial draft restore before it can replace this ASR result.
+                transcriptLoadGeneration++
                 scope.launch {
                     isRecognizing = true; asrProgress = 0f; transcriptError = null
                     // Keep the last successful transcript and its annotations visible while
