@@ -1098,9 +1098,9 @@ internal class VaultSessionSync(
         }
 
         if (candidates.isNotEmpty()) {
-            onDiagnostic("Vault: Đang xử lý ${candidates.size} manifest chưa có cache; tối đa 6 lượt tải song song.")
+            onDiagnostic("Vault: Đang xử lý ${candidates.size} manifest chưa có cache; tối đa 8 lượt tải song song.")
             val completed = AtomicInteger(0)
-            val permits = Semaphore(6)
+            val permits = Semaphore(8)
             val parsed = coroutineScope {
                 candidates.map { (remote, parsedCacheKey) ->
                     async(Dispatchers.IO) {
