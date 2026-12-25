@@ -157,7 +157,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 private data class MarkupUndoSnapshot(
     val highlights: List<TranscriptHighlight>,
     val importantContent: String,
-    val hiddenRanges: List<TranscriptHiddenRange>
+    val hiddenRanges: List<TranscriptHiddenRange>,
+    val deletedIds: Set<String>
 )
 
 class MainActivity : ComponentActivity() {
@@ -753,6 +754,7 @@ private fun MeetingNoteHome(
     var personalReviewNotes by remember { mutableStateOf<List<PersonalReviewNote>>(emptyList()) }
     var transcriptHighlights by remember { mutableStateOf<List<TranscriptHighlight>>(emptyList()) }
     var hiddenTranscriptRanges by remember { mutableStateOf<List<TranscriptHiddenRange>>(emptyList()) }
+    var deletedAnnotationIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showHiddenTranscript by remember { mutableStateOf(false) }
     var showReviewDialog by remember { mutableStateOf(false) }
     var showSavedNotesDialog by remember { mutableStateOf(false) }
@@ -778,7 +780,7 @@ private fun MeetingNoteHome(
     var markupUndoStack by remember { mutableStateOf<List<MarkupUndoSnapshot>>(emptyList()) }
     var markupRedoStack by remember { mutableStateOf<List<MarkupUndoSnapshot>>(emptyList()) }
     val currentMarkupSnapshot: () -> MarkupUndoSnapshot = {
-        MarkupUndoSnapshot(transcriptHighlights.toList(), meetingNotes, hiddenTranscriptRanges.toList())
+        MarkupUndoSnapshot(transcriptHighlights.toList(), meetingNotes, hiddenTranscriptRanges.toList(), deletedAnnotationIds.toSet())
     }
     val saveMarkupUndo: () -> Unit = {
         markupUndoStack = (markupUndoStack + currentMarkupSnapshot()).takeLast(30)
@@ -788,7 +790,7 @@ private fun MeetingNoteHome(
     var selectedMainText by remember { mutableStateOf("") }
     var mainContentExpanded by remember { mutableStateOf(false) }
     var transcriptExpanded by remember { mutableStateOf(false) }
-    var editingReviewNoteIndex by remember { mutableStateOf<Int?>(null) }
+    var editingReviewNoteId by remember { mutableStateOf<String?>(null) }
     var meetingKeywords by remember { mutableStateOf("") }
     var timedNotes by remember { mutableStateOf<List<TimedMeetingNote>>(emptyList()) }
     var quickNoteText by remember { mutableStateOf("") }
@@ -951,7 +953,7 @@ private fun MeetingNoteHome(
         mutableStateOf(lifecycleActivity?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true)
     }
     DisposableEffect(lifecycleActivity, selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords,
-        timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges,
+        timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges, deletedAnnotationIds,
         transcriptSegments, workspaceLoadedFor, isRecording, isRecordingPaused) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START) {
@@ -961,7 +963,7 @@ private fun MeetingNoteHome(
                 val audio = selectedAudio
                 if (audio != null && workspaceLoadedFor == audio.uri.toString()) {
                     val workspace = MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords,
-                        timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges)
+                        timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges, deletedAnnotationIds)
                     val transcriptSnapshot = transcriptSegments.toList()
                     lifecycleActivity?.lifecycleScope?.launch(Dispatchers.IO) {
                         runCatching {
@@ -1026,6 +1028,7 @@ private fun MeetingNoteHome(
         transcriptSegments = emptyList()
         transcriptHighlights = emptyList()
         hiddenTranscriptRanges = emptyList()
+        deletedAnnotationIds = emptySet()
         showHiddenTranscript = false
         transcriptStatus = "Đang mở phiên họp…"
         transcriptError = null
@@ -1052,6 +1055,7 @@ private fun MeetingNoteHome(
             personalReviewNotes = workspace.personalReviewNotes
             transcriptHighlights = workspace.transcriptHighlights
             hiddenTranscriptRanges = workspace.hiddenTranscriptRanges
+            deletedAnnotationIds = workspace.deletedAnnotationIds
             transcriptSegments = draft.orEmpty()
             transcriptText = formatTranscriptSegments(transcriptSegments)
             transcriptStatus = when {
@@ -1064,7 +1068,7 @@ private fun MeetingNoteHome(
         }
     }
 
-    LaunchedEffect(selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges, workspaceLoadedFor, transcriptSegments, isRecording, isRecordingPaused, publicStorageTree) {
+    LaunchedEffect(selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges, deletedAnnotationIds, workspaceLoadedFor, transcriptSegments, isRecording, isRecordingPaused, publicStorageTree) {
         val audio = selectedAudio ?: return@LaunchedEffect
         if (workspaceLoadedFor != audio.uri.toString()) return@LaunchedEffect
         delay(500)
@@ -1566,23 +1570,25 @@ private fun MeetingNoteHome(
                                                             selection = TextRange(start, end)
                                                         )
                                                         reviewNoteDraft = ""
-                                                        editingReviewNoteIndex = null
+                                                        editingReviewNoteId = null
                                                         showReviewDialog = true
                                                     } else {
                                                         saveMarkupUndo()
+                                                        val previousMarkupIds = transcriptHighlights.map { it.id }.toSet()
                                                         val erased = transcriptHighlights.filter { it.start < end && it.end > start }
                                                         transcriptHighlights = eraseMarkupRange(transcriptHighlights, start, end)
                                                         if (erased.isEmpty()) {
                                                             if (activeMarkupTool == "pencil") {
                                                                 transcriptHighlights = mergeAdjacentMarkupRanges(
-                                                                    transcriptHighlights, TranscriptHighlight(start, end, "__STRIKE__"), transcriptText
+                                                                    transcriptHighlights, TranscriptHighlight(start, end, "__STRIKE__", newNoteItemId()), transcriptText
                                                                 )
                                                             } else {
                                                                 transcriptHighlights = mergeAdjacentMarkupRanges(
-                                                                    transcriptHighlights, TranscriptHighlight(start, end, selectedHighlightColor), transcriptText
+                                                                    transcriptHighlights, TranscriptHighlight(start, end, selectedHighlightColor, newNoteItemId()), transcriptText
                                                                 )
                                                             }
                                                         }
+                                                        deletedAnnotationIds = deletedAnnotationIds + previousMarkupIds - transcriptHighlights.map { it.id }.toSet()
                                                         // NDQT is a projection of the surviving highlight ranges, not a list
                                                         // of whole old quotes to delete. Rebuild it after a partial recolor/erase
                                                         // so the uncovered fragments keep their own color and text.
@@ -1987,7 +1993,7 @@ private fun MeetingNoteHome(
                             if (quote.isNotBlank()) {
                                 markSessionEdited()
                                 saveMarkupUndo()
-                                transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex)
+                                transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex, newNoteItemId())
                                 meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
                                 transcriptFieldValue = TextFieldValue(
                                     buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
@@ -2009,9 +2015,11 @@ private fun MeetingNoteHome(
                         if (end > start) {
                             markSessionEdited()
                             saveMarkupUndo()
-                            hiddenTranscriptRanges = if (showHiddenTranscript)
+                            hiddenTranscriptRanges = if (showHiddenTranscript) {
+                            val removed = hiddenTranscriptRanges.filter { it.start < end && it.end > start }
+                            deletedAnnotationIds = deletedAnnotationIds + removed.map { it.id }
                             hiddenTranscriptRanges.filterNot { it.start < end && it.end > start }
-                        else (hiddenTranscriptRanges + TranscriptHiddenRange(start, end)).distinctBy { it.start to it.end }
+                        } else (hiddenTranscriptRanges + TranscriptHiddenRange(start, end, newNoteItemId())).distinctBy { it.start to it.end }
                         }
                         selectedTranscriptText = ""
                         transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
@@ -2022,7 +2030,7 @@ private fun MeetingNoteHome(
                         contentDescription = if (showHiddenTranscript) "Bỏ ẩn đoạn đã chọn" else "Ẩn đoạn đã chọn",
                         modifier = Modifier.size(22.dp))
                 }
-                IconButton(onClick = { editingReviewNoteIndex = null; reviewNoteDraft = ""; showReviewDialog = true },
+                IconButton(onClick = { editingReviewNoteId = null; reviewNoteDraft = ""; showReviewDialog = true },
                     modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Default.Edit, contentDescription = "Ghi chú cho đoạn chọn", modifier = Modifier.size(22.dp))
                 }
@@ -2172,8 +2180,8 @@ private fun MeetingNoteHome(
             text = { Text("Chỉ ghi chú cá nhân này và dấu đánh dấu của nó sẽ bị xóa. Bản chép lời và nội dung cuộc họp vẫn được giữ nguyên.") },
             confirmButton = {
                 TextButton(onClick = {
-                    val index = personalReviewNotes.indexOfFirst { it == note }
-                    if (index >= 0) { markSessionEdited(); personalReviewNotes = personalReviewNotes.toMutableList().also { it.removeAt(index) } }
+                    val exists = personalReviewNotes.any { it.id == note.id }
+                    if (exists) { markSessionEdited(); deletedAnnotationIds = deletedAnnotationIds + note.id; personalReviewNotes = personalReviewNotes.filterNot { it.id == note.id } }
                     if (personalNotePreview == note) personalNotePreview = null
                     notePendingDeletion = null
                 }) { Text("Xóa") }
@@ -2706,8 +2714,7 @@ private fun MeetingNoteHome(
             confirmButton = {
                 TextButton(onClick = {
                     if (selectedTranscriptText.isNotBlank() && reviewNoteDraft.isNotBlank()) {
-                        val editIndex = editingReviewNoteIndex
-                        val existing = editIndex?.takeIf { it in personalReviewNotes.indices }?.let { personalReviewNotes[it] }
+                        val existing = editingReviewNoteId?.let { id -> personalReviewNotes.firstOrNull { it.id == id } }
                         val resolvedExisting = existing?.let { resolvePersonalNoteAnchors(transcriptText, listOf(it)).firstOrNull()?.second }
                         val selection = transcriptFieldValue.selection
                         val start = existing?.anchorStart?.takeIf { it >= 0 }
@@ -2721,13 +2728,12 @@ private fun MeetingNoteHome(
                         val anchorContext = transcriptText.substring(contextStart, contextEnd)
                         val updated = PersonalReviewNote(
                             selectedTranscriptText.trim(), "Ghi chú", reviewNoteDraft.trim(),
-                            start, end, anchorContext
+                            start, end, anchorContext, newNoteItemId()
                         )
                         markSessionEdited()
-                        personalReviewNotes = if (editIndex != null && editIndex in personalReviewNotes.indices) {
-                            personalReviewNotes.toMutableList().also { it[editIndex] = updated }
-                        } else personalReviewNotes + updated
-                        editingReviewNoteIndex = null
+                        if (existing != null) deletedAnnotationIds = deletedAnnotationIds + existing.id
+                        personalReviewNotes = personalReviewNotes.filterNot { existing != null && it.id == existing.id } + updated
+                        editingReviewNoteId = null
                         reviewNoteDraft = ""; selectedTranscriptText = ""
                     }
                     showReviewDialog = false
@@ -2751,7 +2757,7 @@ private fun MeetingNoteHome(
                                 TextButton(onClick = {
                                     selectedTranscriptText = item.quote
                                     reviewNoteDraft = item.note
-                                    editingReviewNoteIndex = index
+                                    editingReviewNoteId = item.id
                                     showSavedNotesDialog = false
                                     showReviewDialog = true
                                 }) { Text("Sửa") }
