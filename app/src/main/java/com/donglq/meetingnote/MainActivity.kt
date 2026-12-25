@@ -1056,6 +1056,7 @@ private fun MeetingNoteHome(
             deletedAnnotationIds = workspace.deletedAnnotationIds
             transcriptSegments = draft.orEmpty()
             transcriptText = formatTranscriptSegments(transcriptSegments)
+            transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights, if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges))
             transcriptStatus = when {
                 !draft.isNullOrEmpty() -> "Đã mở phụ đề đã lưu trên thiết bị."
                 audio.uri.scheme == "file" && audio.uri.path?.let { File(it).exists() } == true ->
@@ -1798,6 +1799,7 @@ private fun MeetingNoteHome(
                                 personalReviewNotes = rebasedPersonalNotes
                                 transcriptSegments = result.segments
                                 transcriptText = regeneratedText
+                                transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(regeneratedText, rebasedHighlights, if (showHiddenTranscript) emptyList() else rebasedHiddenRanges))
                                 withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
                                 transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng."
                                     else "Hoàn tất · ${result.segments.size} đoạn"
