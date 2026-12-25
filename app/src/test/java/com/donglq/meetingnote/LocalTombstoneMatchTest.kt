@@ -67,4 +67,32 @@ class LocalTombstoneMatchTest {
             classifyLocalTombstoneMatch("session-a", "", "session-a", "fp-a")
         )
     }
+
+    @Test
+    fun remoteManifestWithDifferentSessionIdSurvivesMatchingFingerprintTombstone() {
+        val marker = DeletedSessionStore.Tombstone("deleted-session", "uri-a", 10L, "shared-fingerprint")
+        assertEquals(
+            false,
+            isSessionCoveredByDeletionTombstone("independent-session", "shared-fingerprint", marker)
+        )
+    }
+
+    @Test
+    fun remoteManifestWithExactSessionIdIsSuppressedAfterOfflineContentEdit() {
+        val marker = DeletedSessionStore.Tombstone("deleted-session", "uri-a", 10L, "old-fingerprint")
+        assertEquals(
+            true,
+            isSessionCoveredByDeletionTombstone("deleted-session", "new-fingerprint", marker)
+        )
+    }
+
+    @Test
+    fun legacyFingerprintMarkerStillSuppressesMatchingRemoteManifest() {
+        val marker = DeletedSessionStore.Tombstone("", "uri-a", 10L, "legacy-fingerprint")
+        assertEquals(
+            true,
+            isSessionCoveredByDeletionTombstone("session-a", "legacy-fingerprint", marker)
+        )
+    }
+
 }
