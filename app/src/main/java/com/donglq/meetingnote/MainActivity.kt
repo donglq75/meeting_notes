@@ -3206,7 +3206,9 @@ internal fun mergeAdjacentMarkupRanges(
     val retained = existing.filterNot {
         it.colorHex == incoming.colorHex && rangesTouchAcrossWhitespace(it.start, it.end, start, end, transcriptText)
     }
-    return (retained + TranscriptHighlight(start, end, incoming.colorHex))
+    val retainedIdentity = mergeable.firstOrNull { rangesTouchAcrossWhitespace(it.start, it.end, start, end, transcriptText) }?.id
+        ?: incoming.id
+    return (retained + TranscriptHighlight(start, end, incoming.colorHex, retainedIdentity))
         .sortedWith(compareBy<TranscriptHighlight> { it.start }.thenBy { it.end })
 }
 
@@ -3216,7 +3218,9 @@ internal fun eraseMarkupRange(
 ): List<TranscriptHighlight> = existing.flatMap { item ->
     if (item.end <= eraseStart || item.start >= eraseEnd) listOf(item)
     else buildList {
-        if (item.start < eraseStart) add(item.copy(end = eraseStart))
-        if (item.end > eraseEnd) add(item.copy(start = eraseEnd))
+        val keepLeft = item.start < eraseStart
+        val keepRight = item.end > eraseEnd
+        if (keepLeft) add(item.copy(end = eraseStart))
+        if (keepRight) add(item.copy(start = eraseEnd, id = if (keepLeft) newNoteItemId() else item.id))
     }
 }.filter { it.end > it.start }.sortedBy { it.start }
