@@ -1,0 +1,340 @@
+package com.donglq.meetingnote.asr
+
+import android.content.Context
+import android.media.AudioFormat
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import com.donglq.meetingnote.core.asr.AsrCapabilities
+import com.donglq.meetingnote.core.asr.AsrEngine
+import com.donglq.meetingnote.core.asr.AsrResult
+import com.donglq.meetingnote.core.asr.TranscriptSegment
+import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
+import java.io.File
+import java.io.FileOutputStream
+import java.io.FileInputStream
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/**
+ * Gipformer 1.5 INT8 using the locally installed, integrity-verified model.
+ */
+class GipformerAsrEngine(context: Context) : AsrEngine {
+    private val appContext = context.applicationContext
+    private val recognizerMutex = Mutex()
+    @Volatile private var recognizer: OfflineRecognizer? = null
+
+    override val engineId: String = "gipformer-1.5"
+    override val engineVersion: String = "68M-int8 / sherpa-onnx-2.0.4"
+    override val capabilities = AsrCapabilities(
+        segmentTimestamps = true,
+        wordTimestamps = false,
+        streaming = false,
+        speakerLabels = false
+    )
+
+    override suspend fun transcribe(
+        audio: java.io.InputStream,
+        mimeType: String?,
+        onProgress: (Float) -> Unit
+    ): AsrResult = withContext(Dispatchers.IO) {
+        recognizerMutex.withLock {
+            val startedAt = System.nanoTime()
+            val temporaryAudio = File.createTempFile("meetingnote-asr-", ".audio", appContext.cacheDir)
+            val temporaryPcm = File.createTempFile("meetingnote-asr-", ".pcm", appContext.cacheDir)
+            try {
+                onProgress(0.01f)
+                val modelDirectory = GipformerModelStore.ensureInstalled(appContext) { fraction ->
+                    onProgress(0.02f + 0.18f * fraction.coerceIn(0f, 1f))
+                }
+                onProgress(0.20f)
+                audio.use { input ->
+                    FileOutputStream(temporaryAudio).buffered().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+
+                onProgress(0.22f)
+                val sampleCount = AndroidAudioDecoder.decodeToMono16k(temporaryAudio, temporaryPcm) { fraction ->
+                    onProgress(0.22f + 0.22f * fraction.coerceIn(0f, 1f))
+                }
+                require(sampleCount > 0L) { "Tệp âm thanh không có dữ liệu tiếng nói có thể giải mã." }
+                onProgress(0.45f)
+
+                val activeRecognizer = recognizer ?: createRecognizer(modelDirectory).also { recognizer = it }
+                // Read fixed-size PCM windows from disk. Memory use stays bounded
+                // regardless of source recording length or compressed file size.
+                val chunkSamples = TARGET_SAMPLE_RATE * CHUNK_SECONDS
+                val rawChunks = ArrayList<TranscriptSegment>()
+                var samplesRead = 0L
+                DataInputStream(BufferedInputStream(FileInputStream(temporaryPcm))).use { pcm ->
+                    while (samplesRead < sampleCount) {
+                        val count = minOf(chunkSamples.toLong(), sampleCount - samplesRead).toInt()
+                        val chunk = FloatArray(count) { pcm.readShort().toFloat() / 32768.0f }
+                        val stream = activeRecognizer.createStream()
+                        try {
+                            stream.acceptWaveform(chunk, TARGET_SAMPLE_RATE)
+                            activeRecognizer.decode(stream)
+                            val rawText = activeRecognizer.getResult(stream).text.trim()
+                            // Keep each recognizer chunk unchanged first. Normalization runs
+                            // after decoding with short neighboring context, so phrases split at
+                            // a 10-second boundary (for example "nhịp tim ở John" + "hai") survive.
+                            if (rawText.isNotEmpty()) {
+                                rawChunks += TranscriptSegment(
+                                    startMs = samplesRead * 1000L / TARGET_SAMPLE_RATE,
+                                    endMs = (samplesRead + count) * 1000L / TARGET_SAMPLE_RATE,
+                                    text = rawText,
+                                    rawText = rawText
+                                )
+                            }
+                        } finally {
+                            stream.release()
+                        }
+                        samplesRead += count
+                        onProgress(0.45f + 0.52f * samplesRead.toFloat() / sampleCount.toFloat())
+                    }
+                }
+
+                val segments = AsrChunkNormalizer.normalize(rawChunks).map { segment ->
+                    segment.copy(text = AsrLearningStore.apply(appContext, segment.text))
+                }
+
+                AsrResult(
+                    segments = segments,
+                    processingTimeMs = (System.nanoTime() - startedAt) / 1_000_000L,
+                    engineId = engineId,
+                    engineVersion = engineVersion
+                )
+            } finally {
+                temporaryAudio.delete()
+                temporaryPcm.delete()
+            }
+        }
+    }
+
+    private fun createRecognizer(modelDirectory: File): OfflineRecognizer {
+        val model = OfflineModelConfig(
+            transducer = OfflineTransducerModelConfig(
+                encoder = File(modelDirectory, "encoder.int8.onnx").absolutePath,
+                decoder = File(modelDirectory, "decoder.int8.onnx").absolutePath,
+                joiner = File(modelDirectory, "joiner.int8.onnx").absolutePath
+            ),
+            tokens = File(modelDirectory, "tokens.txt").absolutePath,
+            numThreads = minOf(4, Runtime.getRuntime().availableProcessors().coerceAtLeast(2)),
+            modelType = "transducer"
+        )
+        val config = OfflineRecognizerConfig(
+            featConfig = FeatureConfig(sampleRate = TARGET_SAMPLE_RATE, featureDim = 80),
+            modelConfig = model,
+            decodingMethod = "modified_beam_search",
+            maxActivePaths = 4
+        )
+        return OfflineRecognizer(config = config)
+    }
+
+    private companion object {
+        const val TARGET_SAMPLE_RATE = 16_000
+        const val CHUNK_SECONDS = 10
+    }
+}
+
+/**
+ * Uses Android's local MediaExtractor/MediaCodec decoder, then streams PCM
+ * frames through a small linear resampler. No external audio service/library.
+ */
+private object AndroidAudioDecoder {
+    fun decodeToMono16k(file: File, pcmOutput: File, onProgress: (Float) -> Unit = {}): Long {
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        var decoderStarted = false
+        var pcmStream: DataOutputStream? = null
+        try {
+            extractor.setDataSource(file.absolutePath)
+            var audioTrack = -1
+            var inputFormat: MediaFormat? = null
+            for (index in 0 until extractor.trackCount) {
+                val candidate = extractor.getTrackFormat(index)
+                val mime = candidate.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("audio/")) {
+                    audioTrack = index
+                    inputFormat = candidate
+                    break
+                }
+            }
+            require(audioTrack >= 0 && inputFormat != null) {
+                "Không tìm thấy track âm thanh trong tệp đã chọn."
+            }
+
+            extractor.selectTrack(audioTrack)
+            val mime = inputFormat.getString(MediaFormat.KEY_MIME)
+                ?: error("Không xác định được định dạng âm thanh.")
+            decoder = MediaCodec.createDecoderByType(mime)
+            decoder.configure(inputFormat, null, null, 0)
+            decoder.start()
+            decoderStarted = true
+
+            var sampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var channelCount = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            val durationUs = if (inputFormat.containsKey(MediaFormat.KEY_DURATION))
+                inputFormat.getLong(MediaFormat.KEY_DURATION).coerceAtLeast(1L) else 0L
+            var lastReportedProgress = 0f
+            var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
+            val pcmOutputStream = DataOutputStream(BufferedOutputStream(FileOutputStream(pcmOutput)))
+            pcmStream = pcmOutputStream
+            val resampler = StreamingMonoResampler(sampleRate, TARGET_RATE, pcmOutputStream)
+            val info = MediaCodec.BufferInfo()
+            var inputEnded = false
+            var outputEnded = false
+
+            while (!outputEnded) {
+                if (!inputEnded) {
+                    val inputIndex = decoder.dequeueInputBuffer(TIMEOUT_US)
+                    if (inputIndex >= 0) {
+                        val inputBuffer = decoder.getInputBuffer(inputIndex)
+                            ?: error("Không lấy được input buffer của bộ giải mã.")
+                        inputBuffer.clear()
+                        val sampleSize = extractor.readSampleData(inputBuffer, 0)
+                        if (sampleSize < 0) {
+                            decoder.queueInputBuffer(
+                                inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                            )
+                            inputEnded = true
+                        } else {
+                            val sampleTimeUs = extractor.sampleTime
+                            decoder.queueInputBuffer(
+                                inputIndex, 0, sampleSize, sampleTimeUs, 0
+                            )
+                            if (durationUs > 0L) {
+                                val fraction = (sampleTimeUs.toFloat() / durationUs.toFloat()).coerceIn(0f, 1f)
+                                if (fraction - lastReportedProgress >= 0.005f) {
+                                    lastReportedProgress = fraction
+                                    onProgress(fraction)
+                                }
+                            }
+                            extractor.advance()
+                        }
+                    }
+                }
+
+                when (val outputIndex = decoder.dequeueOutputBuffer(info, TIMEOUT_US)) {
+                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val outputFormat = decoder.outputFormat
+                        sampleRate = outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        channelCount = outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        if (outputFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = outputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }
+                        resampler.verifyInputRate(sampleRate)
+                    }
+                    MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
+                    else -> if (outputIndex >= 0) {
+                        val outputBuffer = decoder.getOutputBuffer(outputIndex)
+                        if (outputBuffer != null && info.size > 0) {
+                            val data = outputBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+                            data.position(info.offset)
+                            data.limit(info.offset + info.size)
+                            resampler.consume(
+                                data.slice().order(ByteOrder.LITTLE_ENDIAN),
+                                channelCount,
+                                pcmEncoding
+                            )
+                        }
+                        outputEnded = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        decoder.releaseOutputBuffer(outputIndex, false)
+                    }
+                }
+            }
+
+            pcmOutputStream.flush()
+            val sampleCount = pcmOutput.length() / 2L
+            require(sampleCount > 0L) { "Không giải mã được dữ liệu PCM từ tệp âm thanh." }
+            return sampleCount
+        } finally {
+            runCatching { pcmStream?.close() }
+            if (decoderStarted) runCatching { decoder?.stop() }
+            runCatching { decoder?.release() }
+            extractor.release()
+        }
+    }
+
+    private const val TARGET_RATE = 16_000
+    private const val TIMEOUT_US = 10_000L
+}
+
+/** Downmixes PCM to mono and resamples without retaining the full-rate source. */
+private class StreamingMonoResampler(
+    private val inputRate: Int,
+    private val outputRate: Int,
+    private val output: DataOutputStream
+) {
+    private val step = inputRate.toDouble() / outputRate.toDouble()
+    private var sourceIndex = 0L
+    private var previousSample: Float? = null
+    private var nextOutputPosition = 0.0
+
+    fun verifyInputRate(actualRate: Int) {
+        require(actualRate == inputRate) {
+            "Tần số lấy mẫu thay đổi trong khi giải mã âm thanh."
+        }
+    }
+
+    fun consume(buffer: ByteBuffer, channels: Int, encoding: Int) {
+        require(channels > 0) { "Số kênh âm thanh không hợp lệ." }
+        val bytesPerSample = when (encoding) {
+            AudioFormat.ENCODING_PCM_16BIT -> 2
+            AudioFormat.ENCODING_PCM_FLOAT -> 4
+            AudioFormat.ENCODING_PCM_8BIT -> 1
+            else -> error("Định dạng PCM chưa được hỗ trợ: " + encoding)
+        }
+        val frameBytes = bytesPerSample * channels
+        while (buffer.remaining() >= frameBytes) {
+            var mono = 0f
+            repeat(channels) {
+                val value = when (encoding) {
+                    AudioFormat.ENCODING_PCM_16BIT -> buffer.short.toFloat() / 32768.0f
+                    AudioFormat.ENCODING_PCM_FLOAT -> buffer.float
+                    else -> ((buffer.get().toInt() and 0xff) - 128) / 128.0f
+                }
+                mono += value
+            }
+            push(mono / channels)
+        }
+    }
+
+    private fun push(sample: Float) {
+        val previous = previousSample
+        if (previous == null) {
+            previousSample = sample
+            writeSample(sample)
+            nextOutputPosition = step
+            sourceIndex = 1L
+            return
+        }
+
+        val currentIndex = sourceIndex.toDouble()
+        while (nextOutputPosition <= currentIndex) {
+            val fraction = (nextOutputPosition - (currentIndex - 1.0)).coerceIn(0.0, 1.0)
+            writeSample((previous + (sample - previous) * fraction.toFloat()).coerceIn(-1f, 1f))
+            nextOutputPosition += step
+        }
+        previousSample = sample
+        sourceIndex++
+    }
+
+    private fun writeSample(sample: Float) {
+        output.writeShort((sample.coerceIn(-1f, 1f) * 32767.0f).toInt())
+    }
+}
+
