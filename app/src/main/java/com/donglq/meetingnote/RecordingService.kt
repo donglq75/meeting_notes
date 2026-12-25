@@ -155,6 +155,8 @@ class RecordingService : Service() {
                 BufferedOutputStream(FileOutputStream(spool, true), 64 * 1024).use { output ->
                     while (!stopRequested.get()) {
                         if (paused) {
+                            output.flush()
+                            committedBytes = capturedBytes
                             try { Thread.sleep(30) } catch (_: InterruptedException) { }
                             continue
                         }
