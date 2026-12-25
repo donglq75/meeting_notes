@@ -78,9 +78,9 @@ class TranscriptMarkupTest {
     @Test fun reanchorsHighlightAfterTranscriptPrefixIsInserted() {
         val oldText = "Mình sẽ chạy bộ sáng mai."
         val newText = "Hôm nay, mình sẽ chạy bộ sáng mai."
-        val range = reanchorTranscriptRange(oldText, newText, 9, 17)
+        val range = reanchorTranscriptRange(oldText, newText, 8, 16)
         assertEquals("chạy bộ", newText.substring(range!!.first, range.last + 1))
-        assertEquals(18, range.first)
+        assertEquals(17, range.first)
     }
 
     @Test fun repeatedQuoteUsesSurroundingContextToChooseCorrectOccurrence() {
