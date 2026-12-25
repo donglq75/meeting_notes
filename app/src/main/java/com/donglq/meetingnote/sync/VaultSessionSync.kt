@@ -67,7 +67,7 @@ internal fun workspaceToJson(w: MeetingWorkspace) = JSONObject()
     .put("hiddenTranscriptRanges", JSONArray().apply { w.hiddenTranscriptRanges.forEach {
         put(JSONObject().put("id", it.id).put("start", it.start).put("end", it.end))
     } })
-    .put("deletedAnnotationIds", JSONArray().apply { w.deletedAnnotationIds.sorted().forEach(::put) })
+    .put("deletedAnnotationIds", JSONArray().apply { w.deletedAnnotationIds.sorted().forEach { put(it) } })
 
 
 /** Previous canonical MN-SESSION-2 serializer: sorted map keys, but no item IDs. */

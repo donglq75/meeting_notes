@@ -397,7 +397,7 @@ internal fun saveMeetingWorkspace(
             }
         })
         .put("deletedAnnotationIds", JSONArray().apply {
-            workspace.deletedAnnotationIds.sorted().forEach(::put)
+            workspace.deletedAnnotationIds.sorted().forEach { put(it) }
         })
     val serialized = root.toString()
     // Reopening an unchanged meeting must not touch its modified time.
