@@ -164,6 +164,17 @@ class MainActivity : ComponentActivity() {
     private lateinit var oneDriveAuthManager: OneDriveAuthManager
     private val oneDriveStatus = androidx.compose.runtime.mutableStateOf("Đang khởi tạo đăng nhập Microsoft…")
     private val lastUserInteractionElapsed = androidx.compose.runtime.mutableStateOf(0L)
+    private val activityForeground = AtomicBoolean(false)
+
+    override fun onStart() {
+        super.onStart()
+        activityForeground.set(true)
+    }
+
+    override fun onStop() {
+        activityForeground.set(false)
+        super.onStop()
+    }
 
     override fun onUserInteraction() {
         super.onUserInteraction()
@@ -255,7 +266,7 @@ class MainActivity : ComponentActivity() {
     private fun shouldContinueAutoSyncNow(): Boolean =
         com.donglq.meetingnote.sync.shouldRunAutoSync(
             enabled = isAutoSyncEnabledNow(),
-            foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            foreground = activityForeground.get()
         )
 
     private fun autoSyncAllSessions(
