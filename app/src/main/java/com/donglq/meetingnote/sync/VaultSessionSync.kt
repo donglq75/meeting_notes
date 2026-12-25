@@ -6,6 +6,7 @@ import com.donglq.meetingnote.MeetingWorkspace
 import com.donglq.meetingnote.DeletedSessionStore
 import com.donglq.meetingnote.LocalTombstoneAction
 import com.donglq.meetingnote.classifyLocalTombstoneMatch
+import com.donglq.meetingnote.isSessionCoveredByDeletionTombstone
 import com.donglq.meetingnote.PersonalReviewNote
 import com.donglq.meetingnote.SegmentAnnotation
 import com.donglq.meetingnote.TimedMeetingNote
@@ -150,13 +151,17 @@ internal class VaultSessionSync(
             } else {
                 onDiagnostic("Bản ghi cục bộ chưa có metadata Vault; kiểm tra liên kết an toàn hoặc tạo session mới.")
             }
-            val deletedIds = DeletedSessionStore.deletedSessionIds(app)
-            val deletedFingerprints = DeletedSessionStore.all(app)
-                .mapNotNull { it.fingerprint.takeIf(String::isNotBlank) }.toSet()
+            val deletionMarkers = DeletedSessionStore.all(app)
             val remoteManifests = findRemoteManifests(provider, key)
                 .filterNot { manifest ->
-                    manifest.sessionId in deletedIds ||
-                        manifest.manifest.optString("contentFingerprint").let { it.isNotBlank() && it in deletedFingerprints }
+                    val remoteFingerprint = manifest.manifest.optString("contentFingerprint")
+                    deletionMarkers.any { marker ->
+                        isSessionCoveredByDeletionTombstone(
+                            sessionId = manifest.sessionId,
+                            fingerprint = remoteFingerprint,
+                            tombstone = marker
+                        )
+                    }
                 }
             val createdAt = localMeta?.createdAt?.takeIf { it > 0L }
                 ?: com.donglq.meetingnote.meetingCreatedAt(audioName, audioUri.toString()).takeIf { it > 0L }
@@ -554,26 +559,28 @@ internal class VaultSessionSync(
             val localDuplicateIdentities = localSessions.mapNotNull { session ->
                 exactDuplicateKeyForLocal(session)
             }.toMutableSet()
-            val deletedSessionIds = DeletedSessionStore.deletedSessionIds(app)
-            // Session IDs alone are insufficient for older duplicate aliases: the
-            // deletion ledger may only know the content fingerprint when local
-            // sync metadata was incomplete. Filter every remote manifest by both.
-            val deletedFingerprints = DeletedSessionStore.all(app)
-                .mapNotNull { it.fingerprint.takeIf(String::isNotBlank) }
-                .toSet()
+            val deletionMarkers = DeletedSessionStore.all(app)
             var imported = 0
             var alreadyPresent = 0
             var conflicts = 0
             var failed = 0
             val suppressedByDeletion = remote.count { manifest ->
-                manifest.sessionId in deletedSessionIds ||
-                    (manifest.manifest.optString("contentFingerprint").isNotBlank() &&
-                        manifest.manifest.optString("contentFingerprint") in deletedFingerprints)
+                deletionMarkers.any { marker ->
+                    isSessionCoveredByDeletionTombstone(
+                        manifest.sessionId,
+                        manifest.manifest.optString("contentFingerprint"),
+                        marker
+                    )
+                }
             }
             val groupedRemote = remote.filterNot { manifest ->
-                manifest.sessionId in deletedSessionIds ||
-                    (manifest.manifest.optString("contentFingerprint").isNotBlank() &&
-                        manifest.manifest.optString("contentFingerprint") in deletedFingerprints)
+                deletionMarkers.any { marker ->
+                    isSessionCoveredByDeletionTombstone(
+                        manifest.sessionId,
+                        manifest.manifest.optString("contentFingerprint"),
+                        marker
+                    )
+                }
             }.groupBy { it.sessionId }
             onDiagnostic("Lọc dấu xóa: chặn $suppressedByDeletion manifest từ ${remote.size} manifest; còn ${groupedRemote.size} session để đối chiếu.")
             val remoteSessions = groupedRemote.size
