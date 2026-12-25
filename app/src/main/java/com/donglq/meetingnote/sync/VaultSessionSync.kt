@@ -696,7 +696,15 @@ internal class VaultSessionSync(
                             restored.audioUri.toString(), restored.transcript
                         )
                     }
-                    .onFailure { failed++ }
+                    .onFailure { error ->
+                        failed++
+                        val reason = error.localizedMessage
+                            ?.takeIf { it.isNotBlank() }
+                            ?: error.javaClass.simpleName
+                        onDiagnostic(
+                            "Không khôi phục được phiên Vault …${sessionId.takeLast(8)}: $reason"
+                        )
+                    }
             }
             if (refreshed > 0 || consolidated > 0) {
                 onDiagnostic("Đã cập nhật $refreshed phiên từ bản OneDrive mới hơn; hợp nhất an toàn $consolidated bản ghi trùng audio.")
