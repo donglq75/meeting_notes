@@ -991,7 +991,10 @@ private fun MeetingNoteHome(
         if (isRecordingPaused) return@LaunchedEffect
         val livePcm = RecordingService.currentPcmFile() ?: return@LaunchedEffect
         activeWorkspacePage = "workspace"
-        var offset = liveAsrProcessedBytes
+        val cursorPreferences = context.getSharedPreferences("meetingnote_live_asr", android.content.Context.MODE_PRIVATE)
+        val cursorKey = "pcm_cursor_" + audio.uri.toString()
+        var offset = maxOf(liveAsrProcessedBytes, cursorPreferences.getLong(cursorKey, 0L))
+        liveAsrProcessedBytes = offset
         val windowBytes = 16_000 * 2 * 10
         try {
             if (isRecording) transcriptStatus = "Đang khởi tạo Gipformer offline…"
@@ -1008,6 +1011,7 @@ private fun MeetingNoteHome(
                         val segment = asrEngine.transcribePcmWindow(pcm, offset / 2)
                         offset += pcm.size
                         liveAsrProcessedBytes = offset
+                        cursorPreferences.edit().putLong(cursorKey, offset).apply()
                         if (segment != null) {
                             markSessionEdited()
                             transcriptSegments = transcriptSegments + segment
@@ -1033,6 +1037,7 @@ private fun MeetingNoteHome(
                     val segment = asrEngine.transcribePcmWindow(pcm, offset / 2)
                     offset += pcm.size
                     liveAsrProcessedBytes = offset
+                    cursorPreferences.edit().putLong(cursorKey, offset).apply()
                     if (segment != null) {
                         markSessionEdited()
                         transcriptSegments = transcriptSegments + segment
@@ -1050,6 +1055,7 @@ private fun MeetingNoteHome(
                         val segment = asrEngine.transcribePcmWindow(pcm, offset / 2)
                         offset += pcm.size
                         liveAsrProcessedBytes = offset
+                        cursorPreferences.edit().putLong(cursorKey, offset).apply()
                         if (segment != null) {
                             markSessionEdited()
                             transcriptSegments = transcriptSegments + segment
@@ -1067,6 +1073,7 @@ private fun MeetingNoteHome(
                     "Hoàn tất phụ đề trực tiếp · ${transcriptSegments.size} đoạn"
                 }
                 RecordingService.releasePcmSpool()
+                cursorPreferences.edit().remove(cursorKey).apply()
             }
         } catch (error: Exception) {
             transcriptError = error.localizedMessage ?: "ASR trực tiếp gặp lỗi."
@@ -1288,6 +1295,8 @@ private fun MeetingNoteHome(
             isRecordingPaused = false
             if (isRecording) {
                 liveAsrProcessedBytes = 0L
+                context.getSharedPreferences("meetingnote_live_asr", android.content.Context.MODE_PRIVATE)
+                    .edit().remove("pcm_cursor_" + activeRecordingSelection()?.uri.toString()).apply()
                 transcriptText = ""
                 transcriptSegments = emptyList()
                 transcriptHighlights = emptyList()
