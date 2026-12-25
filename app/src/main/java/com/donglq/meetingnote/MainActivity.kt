@@ -497,8 +497,7 @@ class MainActivity : ComponentActivity() {
                 try {
                     val status = connection.responseCode
                     val httpsLine = if (status == 401 || status == 403) {
-                        "HTTPS/TLS: OK (Graph phản hồi HTTP " + status + "; chưa gửi thông tin đăng nhập)."
-                    } else {
+                        "HTTPS/TLS: OK (Graph phản hồi HTTP " + status + "; chưa gửi thông tin đăng nhập)."                    } else {
                         "HTTPS/TLS: đã kết nối được (Graph phản hồi HTTP " + status + ")."
                     }
                     dnsLine + "\n" + httpsLine + "\nPhép thử chỉ đọc; không truy cập Vault và không gửi dữ liệu cuộc họp."
@@ -997,8 +996,7 @@ private fun MeetingNoteHome(
         learnedPhrases = withContext(Dispatchers.IO) { AsrLearningStore.load(context) }
     }
 
-    LaunchedEffect(Unit) {
-        if (publicStorageTree == null) {
+    LaunchedEffect(Unit) {        if (publicStorageTree == null) {
             publicStorageStatus = "Chọn thư mục Music để MeetingNote lưu audio và ghi chú."
             musicFolderPicker.launch(null)
         }
@@ -1316,27 +1314,52 @@ private fun MeetingNoteHome(
                 val audio = selectedAudio ?: return@IconButton
                 scope.launch {
                     isRecognizing = true; asrProgress = 0f; transcriptError = null
-                    transcriptStatus = "Đang chuẩn bị mô hình nhận dạng offline…"; transcriptText = ""; transcriptSegments = emptyList(); transcriptHighlights = emptyList()
+                    // Keep the last successful transcript and its annotations visible while
+                    // the new offline ASR pass runs. A failed/cancelled pass must not erase them.
+                    transcriptStatus = "Đang chuẩn bị mô hình nhận dạng offline…"
                     try {
                         val input = withContext(Dispatchers.IO) {
                             if (audio.uri.scheme == "file") FileInputStream(File(audio.uri.path ?: error("Không đọc được bản ghi.")))
                             else context.contentResolver.openInputStream(audio.uri) ?: error("Không mở được tệp audio.")
                         }
-                        val result = asrEngine.transcribe(input, "audio/*") { value ->
-                            scope.launch(Dispatchers.Main) {
-                                asrProgress = value.coerceIn(0f, 1f)
-                                transcriptStatus = if (value <= 0.20f) {
-                                    "Đang tải/kiểm tra mô hình ASR trên thiết bị…"
-                                } else {
-                                    "Đang nhận dạng offline…"
+                        val result = input.use { stream ->
+                            asrEngine.transcribe(stream, "audio/*") { value ->
+                                scope.launch(Dispatchers.Main) {
+                                    asrProgress = value.coerceIn(0f, 1f)
+                                    transcriptStatus = if (value <= 0.20f) {
+                                        "Đang tải/kiểm tra mô hình ASR trên thiết bị…"
+                                    } else {
+                                        "Đang nhận dạng offline…"
+                                    }
                                 }
                             }
                         }
-                        markSessionEdited(); transcriptSegments = result.segments; transcriptText = formatTranscriptSegments(result.segments)
-                        withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
-                        transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng." else "Hoàn tất · ${result.segments.size} đoạn"
+                        val previousTranscript = transcriptText
+                        val regeneratedText = formatTranscriptSegments(result.segments)
+                        if (regeneratedText.isBlank() && previousTranscript.isNotBlank()) {
+                            // Empty ASR output is not permission to replace a previously
+                            // successful transcript. Keep both transcript and workspace intact.
+                            transcriptStatus = "ASR mới không nhận ra lời nói rõ ràng; giữ nguyên transcript và chú thích trước đó."
+                        } else {
+                            markSessionEdited()
+                            transcriptHighlights = reanchorTranscriptHighlights(
+                                previousTranscript, regeneratedText, transcriptHighlights
+                            )
+                            hiddenTranscriptRanges = reanchorHiddenTranscriptRanges(
+                                previousTranscript, regeneratedText, hiddenTranscriptRanges
+                            )
+                            personalReviewNotes = reanchorPersonalReviewNotes(
+                                previousTranscript, regeneratedText, personalReviewNotes
+                            )
+                            transcriptSegments = result.segments
+                            transcriptText = regeneratedText
+                            withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
+                            transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng."
+                                else "Hoàn tất · ${result.segments.size} đoạn"
+                        }
                     } catch (error: Exception) {
-                        transcriptError = error.localizedMessage ?: "Nhận dạng thất bại."; transcriptStatus = null
+                        transcriptError = error.localizedMessage ?: "Nhận dạng thất bại."
+                        transcriptStatus = "ASR thất bại; giữ nguyên transcript và chú thích đã lưu."
                     } finally { isRecognizing = false }
                 }
             }, modifier = Modifier.widthIn(min = 64.dp), enabled = selectedAudio != null && !isRecording && !isRecordingPaused && !isRecognizing) {
@@ -1497,8 +1520,7 @@ private fun MeetingNoteHome(
                             }
                         }
                     }
-                    if (transcriptText.isBlank()) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    if (transcriptText.isBlank()) {                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("Ghi âm hoặc chọn file, sau đó nhấn ASR", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
                     } else {
@@ -1997,8 +2019,7 @@ private fun MeetingNoteHome(
                         if (!range.collapsed) {
                             val quote = transcriptText.substring(range.min, range.max).trim()
                             if (quote.isNotBlank()) {
-                                markSessionEdited()
-                                saveMarkupUndo()
+                                markSessionEdited()                                saveMarkupUndo()
                                 transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex, newNoteItemId())
                                 meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
                                 transcriptFieldValue = TextFieldValue(
@@ -2497,8 +2518,7 @@ private fun MeetingNoteHome(
                             vaultLinkDiagnosticStatus = "Đang đối chiếu liên kết cục bộ với Vault…"
                             onInspectVaultLinks { result ->
                                 result.onSuccess { groups ->
-                                    vaultLinkDiagnostics = groups
-                                    vaultLinkDiagnosticStatus = "Đã kiểm tra ${groups.size} mã Vault. Chỉ đọc, không thay đổi dữ liệu."
+                                    vaultLinkDiagnostics = groups                                    vaultLinkDiagnosticStatus = "Đã kiểm tra ${groups.size} mã Vault. Chỉ đọc, không thay đổi dữ liệu."
                                     syncTestStatus = buildString {
                                         appendLine("ĐỐI CHIẾU LIÊN KẾT VAULT – CHỈ ĐỌC")
                                         appendLine("Đã kiểm tra ${groups.size} mã Vault.")
@@ -2997,8 +3017,7 @@ private class TranscriptNoteMarkerTransformation(
                 return safe + positions.count { it <= safe } * marker.length
             }
             override fun transformedToOriginal(offset: Int): Int {
-                val safe = offset.coerceIn(0, transformed.length)
-                var removed = 0
+                val safe = offset.coerceIn(0, transformed.length)                var removed = 0
                 for (position in positions) {
                     val markerStart = position + removed
                     if (safe < markerStart) break
