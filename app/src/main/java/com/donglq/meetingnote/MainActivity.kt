@@ -2837,7 +2837,6 @@ private fun MeetingNoteHome(
 
 }
 }
-}
 
 @Composable
 private fun VaultSetupDialog(onDismiss: () -> Unit) {
