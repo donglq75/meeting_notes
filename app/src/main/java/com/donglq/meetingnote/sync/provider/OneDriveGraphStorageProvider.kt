@@ -339,7 +339,7 @@ class UrlConnectionGraphHttpClient : GraphHttpClient {
                 connectTimeout = 20_000
                 readTimeout = 35_000
                 useCaches = false
-                setRequestProperty("Connection", "close")
+                // Keep Graph HTTPS connections reusable across manifest reads.
                 setRequestProperty("Authorization", "Bearer $bearerToken")
                 setRequestProperty("Accept", "application/json")
                 if (body != null) {
