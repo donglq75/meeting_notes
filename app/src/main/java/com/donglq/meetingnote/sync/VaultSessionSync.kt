@@ -141,7 +141,8 @@ internal class VaultSessionSync(
             syncDeletionTombstones(provider, key)
             var localMeta = readSyncMetadata(audioUri.toString())
             var effectiveWorkspace = workspace
-            var fingerprint = sessionFingerprint(audio, effectiveWorkspace, transcript)
+            var effectiveTranscript = transcript
+            var fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
             val linkedTombstone = localMeta?.let { metadata ->
                 DeletedSessionStore.all(app).firstOrNull { it.sessionId == metadata.sessionId }
             }
@@ -213,7 +214,7 @@ internal class VaultSessionSync(
                 // Do not overwrite an unuploaded local edit with a newer cloud revision.
                 // AutoSync imports first; if the local payload still matches its saved
                 // metadata, a newer cloud revision should already have been restored.
-                val currentLocalFingerprint = sessionFingerprint(audio, effectiveWorkspace, transcript)
+                val currentLocalFingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
                 if (localMeta.fingerprint == currentLocalFingerprint &&
                     highestRevision > localMeta.revision
                 ) {
@@ -228,30 +229,39 @@ internal class VaultSessionSync(
                     // A workspace-only divergence is mergeable: preserve local and every
                     // authenticated remote annotation. Audio and transcript must match
                     // byte-for-byte; otherwise stop rather than combine unrelated sessions.
-                    val localBreakdown = fingerprintBreakdown(audio, effectiveWorkspace, transcript)
+                    val localBreakdown = fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript)
                     val verifiedHeads = highestHeads.map { item ->
                         item to inspectManifestPayload(item, key, provider, forceRecompute = true)
                     }
-                    val incompatible = verifiedHeads.any { (_, remoteParts) ->
-                        remoteParts.audioFingerprint != localBreakdown.audioFingerprint ||
-                            remoteParts.transcriptFingerprint != localBreakdown.transcriptFingerprint
+                    val incompatibleAudio = verifiedHeads.any { (_, remoteParts) ->
+                        remoteParts.audioFingerprint != localBreakdown.audioFingerprint
                     }
-                    if (incompatible) {
+                    if (incompatibleAudio) {
                         onDiagnostic(
-                            "Không thể hợp nhất phiên …${localMeta.sessionId.takeLast(8)}: audio hoặc transcript khác nhau; giữ nguyên dữ liệu hai phía."
+                            "Không thể hợp nhất phiên …${localMeta.sessionId.takeLast(8)}: audio khác nhau; giữ nguyên dữ liệu hai phía."
                         )
                         throw IllegalStateException(
-                            "Audio hoặc transcript trên thiết bị khác với OneDrive; đã dừng hợp nhất để bảo toàn dữ liệu."
+                            "Audio trên thiết bị khác với OneDrive; đã dừng hợp nhất để bảo toàn dữ liệu."
                         )
                     }
 
                     val remoteWorkspaces = verifiedHeads.map { (item, _) ->
                         workspaceFromJson(item.manifest.optJSONObject("workspace") ?: JSONObject())
                     }
+                    val remoteTranscripts = verifiedHeads.map { (item, _) -> transcriptFromManifest(item) }
+                    effectiveTranscript = mergeCompatibleTranscripts(listOf(effectiveTranscript) + remoteTranscripts)
+                        ?: run {
+                            onDiagnostic(
+                                "Không thể hợp nhất phiên …${localMeta.sessionId.takeLast(8)}: transcript có các đoạn sửa khác nhau; giữ nguyên dữ liệu hai phía."
+                            )
+                            throw IllegalStateException(
+                                "Transcript trên thiết bị khác nội dung và không phải bản đầy đủ hơn; đã dừng hợp nhất để bảo toàn dữ liệu."
+                            )
+                        }
                     effectiveWorkspace = mergeWorkspaceVariants(listOf(effectiveWorkspace) + remoteWorkspaces)
-                    fingerprint = sessionFingerprint(audio, effectiveWorkspace, transcript)
+                    fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
                     onDiagnostic(
-                        "Đã hợp nhất workspace cục bộ với ${remoteWorkspaces.size} bản Vault cho phiên …${localMeta.sessionId.takeLast(8)}; audio và transcript đều khớp."
+                        "Đã hợp nhất workspace và transcript tương thích từ ${remoteWorkspaces.size} bản Vault cho phiên …${localMeta.sessionId.takeLast(8)}; audio đều khớp."
                     )
                 }
 
@@ -295,7 +305,7 @@ internal class VaultSessionSync(
                 .put("chunkIds", JSONArray(chunkIds))
                 .put("workspace", workspaceToJson(effectiveWorkspace))
                 .put("transcript", JSONArray().apply {
-                    transcript.forEach { segment ->
+                    effectiveTranscript.forEach { segment ->
                         put(JSONObject()
                             .put("startMs", segment.startMs)
                             .put("endMs", segment.endMs)
@@ -322,6 +332,10 @@ internal class VaultSessionSync(
             if (effectiveWorkspace != workspace) {
                 saveMeetingWorkspace(app, audioUri.toString(), effectiveWorkspace, createdAt)
                 onDiagnostic("Đã lưu workspace hợp nhất vào thiết bị sau khi revision mới được xác nhận.")
+            }
+            if (effectiveTranscript != transcript) {
+                saveTranscriptDraft(audioUri.toString(), audioName, effectiveTranscript, createdAt)
+                onDiagnostic("Đã lưu transcript đầy đủ hơn vào thiết bị sau khi revision mới được xác nhận.")
             }
             writeSyncMetadata(audioUri.toString(), committedMetadata)
             committedRemoteManifest?.let { remote ->
@@ -1242,6 +1256,45 @@ internal class VaultSessionSync(
         } finally {
             temporary.delete()
         }
+    }
+
+    private fun transcriptFromManifest(item: RemoteManifest): List<TranscriptSegment> {
+        val array = item.manifest.optJSONArray("transcript") ?: JSONArray()
+        return buildList {
+            for (index in 0 until array.length()) {
+                val segment = array.optJSONObject(index) ?: continue
+                add(
+                    TranscriptSegment(
+                        segment.optLong("startMs"), segment.optLong("endMs"),
+                        segment.optString("text"),
+                        segment.optString("speakerId").takeIf { it.isNotBlank() && it != "null" }
+                    )
+                )
+            }
+        }
+    }
+
+    /** Returns the most complete sequence only when every shorter sequence is an exact ordered subset. */
+    private fun mergeCompatibleTranscripts(
+        variants: List<List<TranscriptSegment>>
+    ): List<TranscriptSegment>? {
+        val distinct = variants.distinct()
+        if (distinct.isEmpty()) return emptyList()
+        fun isOrderedSubset(shorter: List<TranscriptSegment>, longer: List<TranscriptSegment>): Boolean {
+            if (shorter.isEmpty()) return true
+            var cursor = 0
+            for (segment in longer) {
+                if (segment == shorter[cursor]) {
+                    cursor++
+                    if (cursor == shorter.size) return true
+                }
+            }
+            return false
+        }
+        val longest = distinct.maxByOrNull { it.size } ?: return emptyList()
+        return if (distinct.all { candidate ->
+            candidate === longest || candidate == longest || isOrderedSubset(candidate, longest)
+        }) longest else null
     }
 
     private fun mergeWorkspaceVariants(workspaces: List<MeetingWorkspace>): MeetingWorkspace {
