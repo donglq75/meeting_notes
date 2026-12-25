@@ -124,6 +124,39 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
         }
     }
 
+    /**
+     * Recognizes one already-committed PCM window from the live recorder.
+     * Windows are processed sequentially by the caller; timestamps use the
+     * absolute sample offset in the recording (excluding paused intervals).
+     */
+    suspend fun transcribePcmWindow(pcmBytes: ByteArray, startSample: Long): TranscriptSegment? =
+        withContext(Dispatchers.IO) {
+            recognizerMutex.withLock {
+                val sampleCount = pcmBytes.size / 2
+                if (sampleCount <= 0) return@withLock null
+                val modelDirectory = GipformerModelStore.ensureInstalled(appContext)
+                val activeRecognizer = recognizer ?: createRecognizer(modelDirectory).also { recognizer = it }
+                val buffer = ByteBuffer.wrap(pcmBytes, 0, sampleCount * 2).order(ByteOrder.LITTLE_ENDIAN)
+                val samples = FloatArray(sampleCount) { buffer.short.toFloat() / 32768.0f }
+                val stream = activeRecognizer.createStream()
+                try {
+                    stream.acceptWaveform(samples, TARGET_SAMPLE_RATE)
+                    activeRecognizer.decode(stream)
+                    val rawText = activeRecognizer.getResult(stream).text.trim()
+                    if (rawText.isEmpty()) null else {
+                        val startMs = startSample * 1000L / TARGET_SAMPLE_RATE
+                        val endMs = (startSample + sampleCount) * 1000L / TARGET_SAMPLE_RATE
+                        val normalized = AsrChunkNormalizer.normalize(
+                            listOf(TranscriptSegment(startMs, endMs, rawText, rawText = rawText))
+                        ).firstOrNull() ?: return@withLock null
+                        normalized.copy(text = AsrLearningStore.apply(appContext, normalized.text))
+                    }
+                } finally {
+                    stream.release()
+                }
+            }
+        }
+
     private fun createRecognizer(modelDirectory: File): OfflineRecognizer {
         val model = OfflineModelConfig(
             transducer = OfflineTransducerModelConfig(
