@@ -359,10 +359,21 @@ class MainActivity : ComponentActivity() {
                                         else -> uploaded++
                                     }
                                 }.onFailure { error ->
-                                    val message = error.localizedMessage.orEmpty()
+                                    val message = error.localizedMessage
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: error.javaClass.simpleName
                                     if (message.contains("thiết bị khác", ignoreCase = true) ||
-                                        message.contains("phiên bản Vault", ignoreCase = true)) conflicts++
-                                    else failed++
+                                        message.contains("phiên bản Vault", ignoreCase = true)) {
+                                        conflicts++
+                                        runOnUiThread {
+                                            onProgress("Xung đột khi xử lý phiên cục bộ ${index + 1}/${sessions.size}: $message")
+                                        }
+                                    } else {
+                                        failed++
+                                        runOnUiThread {
+                                            onProgress("Lỗi khi xử lý phiên cục bộ ${index + 1}/${sessions.size}: $message")
+                                        }
+                                    }
                                 }
                             }
                             runOnUiThread { onProgress("Đã xử lý các phiên cục bộ. Đang tổng hợp kết quả đồng bộ…") }
