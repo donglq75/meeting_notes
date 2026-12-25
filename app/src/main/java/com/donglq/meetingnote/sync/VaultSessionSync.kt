@@ -315,7 +315,10 @@ internal class VaultSessionSync(
                             "Transcript trên thiết bị không khớp nhánh OneDrive nào; đã dừng hợp nhất để bảo toàn dữ liệu."
                         )
                     }
-                    effectiveWorkspace = mergeWorkspaceVariants(listOf(effectiveWorkspace) + remoteWorkspaces)
+                    effectiveWorkspace = mergeWorkspaceVariants(
+                        listOf(effectiveWorkspace) + remoteWorkspaces,
+                        effectiveTranscript.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+                    )
                     fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
                     onDiagnostic(
                         "Đã hợp nhất workspace và transcript tương thích từ ${remoteWorkspaces.size} bản Vault cho phiên …${localMeta.sessionId.takeLast(8)}; audio đều khớp."
@@ -1351,7 +1354,10 @@ internal class VaultSessionSync(
         }) longest else null
     }
 
-    private fun mergeWorkspaceVariants(workspaces: List<MeetingWorkspace>): MeetingWorkspace {
+    private fun mergeWorkspaceVariants(
+        workspaces: List<MeetingWorkspace>,
+        transcriptText: String
+    ): MeetingWorkspace {
         require(workspaces.isNotEmpty()) { "Không có workspace để hợp nhất." }
         fun mergeText(values: List<String>, separator: String): String =
             values.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(separator)
@@ -1375,12 +1381,30 @@ internal class VaultSessionSync(
             }
         }
 
+        val mergedHighlights = workspaces.flatMap { it.transcriptHighlights }
+            .distinctBy { it.id }
+            .filterNot { it.id in deletedIds }
+            .sortedWith(compareBy<TranscriptHighlight> { it.start }.thenBy { it.end }.thenBy { it.colorHex })
+        // The important-content panel is a projection of live highlight objects. Rebuild
+        // it from the surviving source ranges instead of unioning stale text lines from
+        // another device after one of those highlights was explicitly deleted.
+        val notes = if (workspaces.any { it.transcriptHighlights.isNotEmpty() }) {
+            mergedHighlights.asSequence()
+                .filter { it.colorHex != "__STRIKE__" && it.start >= 0 &&
+                    it.end <= transcriptText.length && it.end > it.start }
+                .map { transcriptText.substring(it.start, it.end).trim().replace(Regex("\\s+"), " ") }
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+        } else {
+            mergeText(workspaces.map { it.notes }, "\n\n--- Nội dung từ thiết bị khác ---\n\n")
+        }
+
         val titles = workspaces.map { it.title }.filter { it.isNotBlank() }.distinct()
         val keywords = workspaces.flatMap { it.keywords.split(Regex("[,;\\s]+")) }
             .map { it.trim() }.filter { it.isNotBlank() }.distinct()
         return MeetingWorkspace(
             title = titles.firstOrNull().orEmpty(),
-            notes = mergeText(workspaces.map { it.notes }, "\n\n--- Nội dung từ thiết bị khác ---\n\n"),
+            notes = notes,
             keywords = keywords.joinToString(", "),
             timedNotes = workspaces.flatMap { it.timedNotes }.distinctBy { it.id }
                 .filterNot { it.id in deletedIds }
@@ -1388,9 +1412,7 @@ internal class VaultSessionSync(
             segmentAnnotations = annotations.toSortedMap(),
             personalReviewNotes = workspaces.flatMap { it.personalReviewNotes }.distinctBy { it.id }
                 .filterNot { it.id in deletedIds },
-            transcriptHighlights = workspaces.flatMap { it.transcriptHighlights }.distinctBy { it.id }
-                .filterNot { it.id in deletedIds }
-                .sortedWith(compareBy<TranscriptHighlight> { it.start }.thenBy { it.end }.thenBy { it.colorHex }),
+            transcriptHighlights = mergedHighlights,
             hiddenTranscriptRanges = workspaces.flatMap { it.hiddenTranscriptRanges }.distinctBy { it.id }
                 .filterNot { it.id in deletedIds }
                 .sortedWith(compareBy<TranscriptHiddenRange> { it.start }.thenBy { it.end }),
