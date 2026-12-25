@@ -927,7 +927,8 @@ private fun MeetingNoteHome(
     LaunchedEffect(transcriptText, transcriptHighlights, hiddenTranscriptRanges, showHiddenTranscript) {
         val transcriptChanged = transcriptFieldValue.text != transcriptText
         val oldSelection = transcriptFieldValue.selection
-        val safeSelection = if (transcriptChanged) {
+        val appendedOnly = transcriptChanged && transcriptText.startsWith(transcriptFieldValue.text)
+        val safeSelection = if (transcriptChanged && !appendedOnly) {
             TextRange(transcriptText.length)
         } else {
             TextRange(
@@ -939,7 +940,7 @@ private fun MeetingNoteHome(
             buildTranscriptAnnotatedString(transcriptText, transcriptHighlights, if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges),
             selection = safeSelection
         )
-        if (transcriptChanged) selectedTranscriptText = ""
+        if (transcriptChanged && !appendedOnly) selectedTranscriptText = ""
     }
 
     // Persist the open meeting synchronously from the Activity lifecycle when Android
@@ -1019,11 +1020,27 @@ private fun MeetingNoteHome(
                 }
             }
 
-            // Once recording has stopped, consume the final partial window too.
+            // Drain queued full windows after stop, then process the final short tail.
+            // This preserves every audio window even when ASR lagged behind capture.
             if (!isRecording && !isRecordingPaused) {
-                val available = RecordingService.capturedPcmBytes()
+                var available = RecordingService.capturedPcmBytes()
+                while (available - offset >= windowBytes) {
+                    val pcm = withContext(Dispatchers.IO) {
+                        RecordingService.readPcmChunk(offset, windowBytes)
+                    }
+                    if (pcm.size < windowBytes) break
+                    val segment = asrEngine.transcribePcmWindow(pcm, offset / 2)
+                    offset += pcm.size
+                    liveAsrProcessedBytes = offset
+                    if (segment != null) {
+                        markSessionEdited()
+                        transcriptSegments = transcriptSegments + segment
+                        transcriptText = formatTranscriptSegments(transcriptSegments)
+                    }
+                    available = RecordingService.capturedPcmBytes()
+                }
                 val remaining = (available - offset).coerceAtLeast(0L).toInt()
-                if (remaining >= 8_000) {
+                if (remaining >= 32_000) {
                     val pcm = withContext(Dispatchers.IO) {
                         RecordingService.readPcmChunk(offset, remaining)
                     }
@@ -1038,7 +1055,9 @@ private fun MeetingNoteHome(
                         }
                     }
                 }
-                saveTranscriptDraft(context, audio, transcriptSegments)
+                withContext(Dispatchers.IO) {
+                    saveTranscriptDraft(context, audio, transcriptSegments)
+                }
                 transcriptStatus = if (transcriptSegments.isEmpty()) {
                     "Không nhận ra lời nói rõ ràng trong bản ghi."
                 } else {
