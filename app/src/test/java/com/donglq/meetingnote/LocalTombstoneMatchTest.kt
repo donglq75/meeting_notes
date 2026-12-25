@@ -29,6 +29,30 @@ class LocalTombstoneMatchTest {
     }
 
     @Test
+    fun differentKnownSessionIdsArePreservedEvenWhenFingerprintsMatch() {
+        assertEquals(
+            LocalTombstoneAction.NONE,
+            classifyLocalTombstoneMatch("session-b", "same-fingerprint", "session-a", "same-fingerprint")
+        )
+    }
+
+    @Test
+    fun fingerprintFallbackMatchesWhenLocalSessionIdIsMissing() {
+        assertEquals(
+            LocalTombstoneAction.DELETE,
+            classifyLocalTombstoneMatch("", "fp-a", "session-a", "fp-a")
+        )
+    }
+
+    @Test
+    fun fingerprintFallbackMatchesWhenTombstoneSessionIdIsMissing() {
+        assertEquals(
+            LocalTombstoneAction.DELETE,
+            classifyLocalTombstoneMatch("session-a", "fp-a", "", "fp-a")
+        )
+    }
+
+    @Test
     fun unrelatedLocalPayloadIsPreserved() {
         assertEquals(
             LocalTombstoneAction.NONE,
