@@ -735,6 +735,7 @@ private fun MeetingNoteHome(
     var showRecordReminder by remember { mutableStateOf(true) }
     var recordingError by remember { mutableStateOf<String?>(null) }
     var isRecognizing by remember { mutableStateOf(false) }
+    var liveAsrProcessedBytes by remember { mutableStateOf(0L) }
     var asrProgress by remember { mutableStateOf(0f) }
     var transcriptText by remember { mutableStateOf("") }
     var activeWorkspacePage by rememberSaveable { mutableStateOf("workspace") }
@@ -980,6 +981,77 @@ private fun MeetingNoteHome(
         if (isRecording) showRecordReminder = false
     }
 
+    // Incremental offline ASR consumes only PCM bytes flushed by the recorder.
+    // The byte cursor survives pause/resume and the final short tail is handled
+    // after stop; no input audio window is skipped when recognition falls behind.
+    LaunchedEffect(isRecording, isRecordingPaused, selectedAudio?.uri, workspaceLoadedFor) {
+        val audio = selectedAudio ?: return@LaunchedEffect
+        if (workspaceLoadedFor != audio.uri.toString()) return@LaunchedEffect
+        if (isRecordingPaused) return@LaunchedEffect
+        val livePcm = RecordingService.currentPcmFile() ?: return@LaunchedEffect
+        activeWorkspacePage = "workspace"
+        var offset = liveAsrProcessedBytes
+        val windowBytes = 16_000 * 2 * 10
+        try {
+            if (isRecording) transcriptStatus = "Đang khởi tạo Gipformer offline…"
+            while (isRecording && !isRecordingPaused) {
+                val available = RecordingService.capturedPcmBytes()
+                if (available - offset >= windowBytes) {
+                    val pcm = withContext(Dispatchers.IO) {
+                        RecordingService.readPcmChunk(offset, windowBytes)
+                    }
+                    if (pcm.size < windowBytes) {
+                        delay(250)
+                    } else {
+                        transcriptStatus = "Đang nhận dạng trực tiếp · đã xử lý ${offset / 32_000}s"
+                        val segment = asrEngine.transcribePcmWindow(pcm, offset / 2)
+                        offset += pcm.size
+                        liveAsrProcessedBytes = offset
+                        if (segment != null) {
+                            markSessionEdited()
+                            transcriptSegments = transcriptSegments + segment
+                            transcriptText = formatTranscriptSegments(transcriptSegments)
+                            transcriptStatus = "Phụ đề trực tiếp · ${transcriptSegments.size} đoạn · ${offset / 32_000}s âm thanh đã xử lý"
+                        }
+                    }
+                } else {
+                    delay(350)
+                }
+            }
+
+            // Once recording has stopped, consume the final partial window too.
+            if (!isRecording && !isRecordingPaused) {
+                val available = RecordingService.capturedPcmBytes()
+                val remaining = (available - offset).coerceAtLeast(0L).toInt()
+                if (remaining >= 8_000) {
+                    val pcm = withContext(Dispatchers.IO) {
+                        RecordingService.readPcmChunk(offset, remaining)
+                    }
+                    if (pcm.isNotEmpty()) {
+                        val segment = asrEngine.transcribePcmWindow(pcm, offset / 2)
+                        offset += pcm.size
+                        liveAsrProcessedBytes = offset
+                        if (segment != null) {
+                            markSessionEdited()
+                            transcriptSegments = transcriptSegments + segment
+                            transcriptText = formatTranscriptSegments(transcriptSegments)
+                        }
+                    }
+                }
+                saveTranscriptDraft(context, audio, transcriptSegments)
+                transcriptStatus = if (transcriptSegments.isEmpty()) {
+                    "Không nhận ra lời nói rõ ràng trong bản ghi."
+                } else {
+                    "Hoàn tất phụ đề trực tiếp · ${transcriptSegments.size} đoạn"
+                }
+                RecordingService.releasePcmSpool()
+            }
+        } catch (error: Exception) {
+            transcriptError = error.localizedMessage ?: "ASR trực tiếp gặp lỗi."
+            transcriptStatus = "Ghi âm vẫn được giữ; có thể nhận dạng lại sau khi kết thúc."
+        }
+    }
+
     // Hide the oversized record shortcut 15 seconds after the user's latest
     // interaction with another control. Recording and paused sessions are
     // deliberately excluded; the compact toolbar controls remain available.
@@ -1193,6 +1265,12 @@ private fun MeetingNoteHome(
             isRecording = recordingError == null
             isRecordingPaused = false
             if (isRecording) {
+                liveAsrProcessedBytes = 0L
+                transcriptText = ""
+                transcriptSegments = emptyList()
+                transcriptHighlights = emptyList()
+                transcriptStatus = "Đang ghi âm · chuẩn bị phụ đề trực tiếp…"
+                transcriptError = null
                 selectedAudio = activeRecordingSelection()
                 recordingStartedAtElapsed = SystemClock.elapsedRealtime()
                 quickNoteText = ""
