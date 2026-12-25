@@ -1639,7 +1639,6 @@ private fun MeetingNoteHome(
             }
     
     
-    }
 
     Column(
         modifier = Modifier.fillMaxWidth().fillMaxSize().statusBarsPadding().padding(horizontal = if (isWideTablet || isTabletPortrait) 8.dp else 2.dp, vertical = 4.dp)
