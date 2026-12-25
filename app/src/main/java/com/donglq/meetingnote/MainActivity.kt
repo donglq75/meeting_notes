@@ -1773,10 +1773,14 @@ private fun MeetingNoteHome(
                             }
                         }
                         val regeneratedText = formatTranscriptSegments(result.segments)
-                        if (regeneratedText.isBlank() && previousTranscript.isNotBlank()) {
-                            // Empty ASR output is not permission to replace a previously
-                            // successful transcript. Keep both transcript and workspace intact.
-                            transcriptStatus = "ASR mới không nhận ra lời nói rõ ràng; giữ nguyên transcript và chú thích trước đó."
+                        if (regeneratedText.isBlank()) {
+                            // An empty first pass is a failure too: never persist an empty draft.
+                            transcriptError = if (previousTranscript.isNotBlank()) {
+                                "ASR không tạo được văn bản. Transcript và chú thích đã có được giữ nguyên."
+                            } else {
+                                "ASR không tạo được văn bản. Không lưu transcript rỗng; hãy kiểm tra tệp âm thanh và thử lại."
+                            }
+                            transcriptStatus = "Chưa có kết quả nhận dạng hợp lệ."
                         } else {
                             val rebasedHighlights = reanchorTranscriptHighlights(
                                 previousTranscript, regeneratedText, previousHighlights
