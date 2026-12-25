@@ -1076,7 +1076,9 @@ private fun MeetingNoteHome(
                 } else {
                     "Hoàn tất phụ đề trực tiếp · ${transcriptSegments.size} đoạn"
                 }
-                RecordingService.releasePcmSpool()
+                if (audio.uri.path?.let { File(it).isFile && File(it).length() > 1_024L } == true) {
+                    RecordingService.releasePcmSpool()
+                }
                 cursorPreferences.edit().remove(cursorKey).apply()
             }
         } catch (error: Exception) {
