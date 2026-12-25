@@ -12,6 +12,7 @@ import com.donglq.meetingnote.SegmentAnnotation
 import com.donglq.meetingnote.TimedMeetingNote
 import com.donglq.meetingnote.TranscriptHighlight
 import com.donglq.meetingnote.TranscriptHiddenRange
+import com.donglq.meetingnote.legacyNoteItemId
 import com.donglq.meetingnote.saveMeetingWorkspace
 import com.donglq.meetingnote.deleteSavedMeetingSession
 import com.donglq.meetingnote.consolidateExactNoteDuplicates
@@ -45,6 +46,30 @@ internal fun sortedSegmentAnnotations(annotations: Map<String, SegmentAnnotation
     annotations.toSortedMap()
 
 internal fun workspaceToJson(w: MeetingWorkspace) = JSONObject()
+    .put("title", w.title).put("notes", w.notes).put("keywords", w.keywords)
+    .put("timedNotes", JSONArray().apply { w.timedNotes.forEach {
+        put(JSONObject().put("id", it.id).put("timestampMs", it.timestampMs).put("text", it.text))
+    } })
+    .put("segmentAnnotations", JSONObject().apply { sortedSegmentAnnotations(w.segmentAnnotations).forEach { (k, v) ->
+        put(k, JSONObject().put("id", v.id).put("note", v.note).put("category", v.category)
+            .put("highlighted", v.highlighted).put("hashtags", v.hashtags))
+    } })
+    .put("personalReviewNotes", JSONArray().apply { w.personalReviewNotes.forEach {
+        put(JSONObject().put("id", it.id).put("quote", it.quote).put("type", it.type).put("note", it.note)
+            .put("anchorStart", it.anchorStart).put("anchorEnd", it.anchorEnd)
+            .put("anchorContext", it.anchorContext))
+    } })
+    .put("transcriptHighlights", JSONArray().apply { w.transcriptHighlights.forEach {
+        put(JSONObject().put("id", it.id).put("start", it.start).put("end", it.end).put("colorHex", it.colorHex))
+    } })
+    .put("hiddenTranscriptRanges", JSONArray().apply { w.hiddenTranscriptRanges.forEach {
+        put(JSONObject().put("id", it.id).put("start", it.start).put("end", it.end))
+    } })
+    .put("deletedAnnotationIds", JSONArray().apply { w.deletedAnnotationIds.sorted().forEach(::put) })
+
+
+/** Previous canonical MN-SESSION-2 serializer: sorted map keys, but no item IDs. */
+internal fun workspaceToPreIdentityJson(w: MeetingWorkspace) = JSONObject()
     .put("title", w.title).put("notes", w.notes).put("keywords", w.keywords)
     .put("timedNotes", JSONArray().apply { w.timedNotes.forEach {
         put(JSONObject().put("timestampMs", it.timestampMs).put("text", it.text))
@@ -527,14 +552,11 @@ internal class VaultSessionSync(
         // MN-SESSION-2 manifests written before canonical map ordering may carry
         // the historical JSONObject iteration-order fingerprint. Accept that
         // exact legacy representation, but never persist an unverified payload.
-        val legacyFingerprint = if (storedFingerprint.isNotBlank() &&
-            storedFingerprint != restoredFingerprint
-        ) {
-            sessionFingerprint(audio, workspace, segments, legacyWorkspaceOrder = true)
-        } else {
-            restoredFingerprint
-        }
-        if (!matchesStoredSessionFingerprint(storedFingerprint, restoredFingerprint, legacyFingerprint)) {
+        val preIdentityFingerprint = sessionFingerprint(audio, workspace, segments, preIdentityWorkspace = true)
+        val legacyFingerprint = sessionFingerprint(audio, workspace, segments, legacyWorkspaceOrder = true)
+        if (!matchesStoredSessionFingerprint(
+                storedFingerprint, restoredFingerprint, legacyFingerprint, preIdentityFingerprint
+            )) {
             audio.fill(0)
             throw SecurityException(
                 "Dữ liệu tải về không khớp dấu kiểm tra toàn vẹn; bản cục bộ hiện có được giữ nguyên."
@@ -543,9 +565,9 @@ internal class VaultSessionSync(
         if (storedFingerprint.isNotBlank()) {
             onDiagnostic(
                 if (storedFingerprint == restoredFingerprint)
-                    "Payload khôi phục khớp fingerprint; xác minh toàn vẹn thành công."
+                    "Payload khôi phục khớp fingerprint có ID; xác minh toàn vẹn thành công."
                 else
-                    "Payload khôi phục khớp fingerprint định dạng cũ; xác minh toàn vẹn thành công."
+                    "Payload khôi phục khớp fingerprint tương thích cũ; xác minh toàn vẹn thành công."
             )
         }
         val createdAt = manifest.optLong("createdAt", 0L).takeIf { it > 0L }
@@ -1681,12 +1703,13 @@ internal class VaultSessionSync(
         audio: ByteArray,
         workspace: MeetingWorkspace,
         transcript: List<TranscriptSegment>,
-        legacyWorkspaceOrder: Boolean = false
+        legacyWorkspaceOrder: Boolean = false,
+        preIdentityWorkspace: Boolean = false
     ): FingerprintBreakdown {
-        val workspaceBytes = (if (legacyWorkspaceOrder) {
-            workspaceToLegacyJson(workspace)
-        } else {
-            workspaceToJson(workspace)
+        val workspaceBytes = (when {
+            legacyWorkspaceOrder -> workspaceToLegacyJson(workspace)
+            preIdentityWorkspace -> workspaceToPreIdentityJson(workspace)
+            else -> workspaceToJson(workspace)
         }).toString().toByteArray(Charsets.UTF_8)
         val transcriptDigest = MessageDigest.getInstance("SHA-256")
         val combinedDigest = MessageDigest.getInstance("SHA-256")
@@ -1714,8 +1737,9 @@ internal class VaultSessionSync(
         audio: ByteArray,
         workspace: MeetingWorkspace,
         transcript: List<TranscriptSegment>,
-        legacyWorkspaceOrder: Boolean = false
-    ): String = fingerprintBreakdown(audio, workspace, transcript, legacyWorkspaceOrder).combinedFingerprint
+        legacyWorkspaceOrder: Boolean = false,
+        preIdentityWorkspace: Boolean = false
+    ): String = fingerprintBreakdown(audio, workspace, transcript, legacyWorkspaceOrder, preIdentityWorkspace).combinedFingerprint
 
     private fun metadataFile(audioUri: String): File {
         val hash = MessageDigest.getInstance("SHA-256")
@@ -1912,29 +1936,43 @@ internal class VaultSessionSync(
                 val k = keys.next()
                 val v = obj.optJSONObject(k) ?: continue
                 annotations[k] = SegmentAnnotation(v.optString("note"), v.optString("category"),
-                    v.optBoolean("highlighted"), v.optString("hashtags"))
+                    v.optBoolean("highlighted"), v.optString("hashtags"),
+                    v.optString("id").takeIf { it.isNotBlank() } ?: legacyNoteItemId("segment", k))
             }
         }
         fun array(name: String) = root.optJSONArray(name) ?: JSONArray()
         val timed = buildList { val a = array("timedNotes"); for (i in 0 until a.length()) {
             val x = a.optJSONObject(i) ?: continue
-            add(TimedMeetingNote(x.optLong("timestampMs"), x.optString("text")))
+            add(TimedMeetingNote(x.optLong("timestampMs"), x.optString("text"),
+                x.optString("id").takeIf { it.isNotBlank() }
+                    ?: legacyNoteItemId("timed-note", x.optLong("timestampMs").toString() + "|" + x.optString("text"), i)))
         } }
         val reviews = buildList { val a = array("personalReviewNotes"); for (i in 0 until a.length()) {
             val x = a.optJSONObject(i) ?: continue
             add(PersonalReviewNote(x.optString("quote"), x.optString("type"), x.optString("note"),
-                x.optInt("anchorStart", -1), x.optInt("anchorEnd", -1), x.optString("anchorContext")))
+                x.optInt("anchorStart", -1), x.optInt("anchorEnd", -1), x.optString("anchorContext"),
+                x.optString("id").takeIf { it.isNotBlank() } ?: legacyNoteItemId(
+                    "personal-note", x.optString("quote") + "|" + x.optString("type") + "|" + x.optString("note") + "|" +
+                        x.optInt("anchorStart", -1) + "|" + x.optInt("anchorEnd", -1) + "|" + x.optString("anchorContext"), i)))
         } }
         val highlights = buildList { val a = array("transcriptHighlights"); for (i in 0 until a.length()) {
             val x = a.optJSONObject(i) ?: continue
-            add(TranscriptHighlight(x.optInt("start"), x.optInt("end"), x.optString("colorHex")))
+            add(TranscriptHighlight(x.optInt("start"), x.optInt("end"), x.optString("colorHex"),
+                x.optString("id").takeIf { it.isNotBlank() }
+                    ?: legacyNoteItemId("transcript-markup", x.optInt("start").toString() + "|" + x.optInt("end") + "|" + x.optString("colorHex"), i)))
         } }
         val hidden = buildList { val a = array("hiddenTranscriptRanges"); for (i in 0 until a.length()) {
             val x = a.optJSONObject(i) ?: continue
-            add(TranscriptHiddenRange(x.optInt("start"), x.optInt("end")))
+            add(TranscriptHiddenRange(x.optInt("start"), x.optInt("end"),
+                x.optString("id").takeIf { it.isNotBlank() }
+                    ?: legacyNoteItemId("hidden-range", x.optInt("start").toString() + "|" + x.optInt("end"), i)))
         } }
+        val deletedIds = buildSet {
+            val ids = root.optJSONArray("deletedAnnotationIds") ?: JSONArray()
+            for (i in 0 until ids.length()) ids.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+        }
         return MeetingWorkspace(root.optString("title"), root.optString("notes"), root.optString("keywords"),
-            timed, annotations, reviews, highlights, hidden)
+            timed, annotations, reviews, highlights, hidden, deletedIds)
     }
 
     private fun newObjectId(type: String = ""): String = ByteArray(24).also(random::nextBytes)
