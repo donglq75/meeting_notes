@@ -1441,8 +1441,18 @@ private fun MeetingNoteHome(
                                     tint = if (fingerMarkupEnabled) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF2E7D32)
                                 )
                             }
+                            // On tablets, keep the complete markup toolbar on one line.
+                            // Phones retain the separate color row below to avoid cramped targets.
+                            if (isWideTablet || isTabletPortrait) {
+                                listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
+                                    val swatch = Color(android.graphics.Color.parseColor(hex))
+                                    IconButton(onClick = { selectedHighlightColor = hex; activeMarkupTool = "highlight" }, modifier = Modifier.size(30.dp)) {
+                                        Box(Modifier.size(if (selectedHighlightColor == hex && activeMarkupTool == "highlight") 23.dp else 18.dp).background(swatch, CircleShape))
+                                    }
+                                }
+                            }
                         }
-                        Row(
+                        if (!isWideTablet && !isTabletPortrait) Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
