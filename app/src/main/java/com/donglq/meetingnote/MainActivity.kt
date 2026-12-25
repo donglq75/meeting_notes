@@ -252,13 +252,21 @@ class MainActivity : ComponentActivity() {
         applicationContext.getSharedPreferences("meetingnote_sync", android.content.Context.MODE_PRIVATE)
             .getBoolean("auto_sync_enabled", false)
 
+    private fun shouldContinueAutoSyncNow(): Boolean =
+        com.donglq.meetingnote.sync.shouldRunAutoSync(
+            enabled = isAutoSyncEnabledNow(),
+            foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        )
+
     private fun autoSyncAllSessions(
         onProgress: (String) -> Unit,
         onComplete: (Result<String>) -> Unit,
         forceManual: Boolean = false
     ) {
         // Manual runs bypass the Auto Sync preference but share its in-process gate.
-        val shouldContinueSync = { forceManual || isAutoSyncEnabledNow() }
+        // Automatic sync must stop when the Activity leaves the foreground.
+        // Explicit manual runs remain available even if lifecycle state changes.
+        val shouldContinueSync = { forceManual || shouldContinueAutoSyncNow() }
         if (!shouldContinueSync()) {
             onProgress("Tự đồng bộ đang tắt; bỏ qua lượt quét OneDrive.")
             return
@@ -476,7 +484,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun checkAndRestoreRemoteUpdate(uri: Uri, onComplete: (Result<AudioSelection?>) -> Unit) {
-        if (!isAutoSyncEnabledNow()) {
+        if (!shouldContinueAutoSyncNow()) {
             onComplete(Result.success(null))
             return
         }
@@ -491,17 +499,17 @@ class MainActivity : ComponentActivity() {
             oneDriveAuthManager.acquireTokenSilently { tokenResult ->
                 if (!callbackResolved.compareAndSet(false, true)) return@acquireTokenSilently
                 tokenResult.onSuccess { token ->
-                    if (!isAutoSyncEnabledNow()) {
+                    if (!shouldContinueAutoSyncNow()) {
                         VaultOperationCoordinator.releaseActivityGate()
                         onComplete(Result.success(null))
                         return@onSuccess
                     }
                     CoroutineScope(Dispatchers.IO).launch {
                         val result = runCatching {
-                            if (!isAutoSyncEnabledNow()) return@runCatching null
+                            if (!shouldContinueAutoSyncNow()) return@runCatching null
                             val sync = VaultSessionSync(
                                 applicationContext, { token },
-                                shouldContinueAutoSync = ::isAutoSyncEnabledNow
+                                shouldContinueAutoSync = ::shouldContinueAutoSyncNow
                             )
                             if (!sync.hasRemoteUpdate(uri.toString())) null
                             else {
@@ -911,11 +919,17 @@ private fun MeetingNoteHome(
     // backgrounds the screen (including automatic screen lock). lifecycleScope survives
     // ON_STOP and is cancelled only if the Activity is destroyed.
     val lifecycleActivity = context as? ComponentActivity
+    var isActivityForeground by remember {
+        mutableStateOf(lifecycleActivity?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true)
+    }
     DisposableEffect(lifecycleActivity, selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords,
         timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges,
         transcriptSegments, workspaceLoadedFor, isRecording, isRecordingPaused) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
+            if (event == Lifecycle.Event.ON_START) {
+                isActivityForeground = true
+            } else if (event == Lifecycle.Event.ON_STOP) {
+                isActivityForeground = false
                 val audio = selectedAudio
                 if (audio != null && workspaceLoadedFor == audio.uri.toString()) {
                     val workspace = MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords,
@@ -1038,9 +1052,9 @@ private fun MeetingNoteHome(
         }
     }
 
-    LaunchedEffect(syncAutoEnabled, isRecording, isRecordingPaused) {
-        if (!syncAutoEnabled || isRecording || isRecordingPaused) return@LaunchedEffect
-        while (syncAutoEnabled && !isRecording && !isRecordingPaused) {
+    LaunchedEffect(syncAutoEnabled, isRecording, isRecordingPaused, isActivityForeground) {
+        if (!syncAutoEnabled || !isActivityForeground || isRecording || isRecordingPaused) return@LaunchedEffect
+        while (syncAutoEnabled && isActivityForeground && !isRecording && !isRecordingPaused) {
             onAutoSyncAll({ message ->
                 syncTestStatus = message
             }) { result ->
