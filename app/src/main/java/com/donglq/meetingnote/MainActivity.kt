@@ -1074,7 +1074,7 @@ private fun MeetingNoteHome(
         delay(500)
         try {
             val storageResult = withContext(Dispatchers.IO) {
-                val workspace = MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges)
+                val workspace = MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges, deletedAnnotationIds)
                 saveMeetingWorkspace(context, audio.uri.toString(), workspace)
                 if (!isRecording && !isRecordingPaused) publicStorageTree?.let { syncPublicSessionFiles(context, it, audio.uri, audio.name, workspace, transcriptSegments) } else null
             }
@@ -1223,7 +1223,7 @@ private fun MeetingNoteHome(
                     if (currentAudio != null && workspaceLoadedFor == currentAudio.uri.toString()) {
                         withContext(Dispatchers.IO) {
                             saveMeetingWorkspace(context, currentAudio.uri.toString(),
-                                MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges))
+                                MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges, deletedAnnotationIds))
                             if (transcriptSegments.isNotEmpty()) saveTranscriptDraft(context, currentAudio, transcriptSegments)
                         }
                     }
@@ -1436,6 +1436,7 @@ private fun MeetingNoteHome(
                                     transcriptHighlights = previous.highlights
                                     meetingNotes = previous.importantContent
                                     hiddenTranscriptRanges = previous.hiddenRanges
+                                    deletedAnnotationIds = previous.deletedIds
                                     markupUndoStack = markupUndoStack.dropLast(1)
                                     transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
                                         if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges))
@@ -1452,6 +1453,7 @@ private fun MeetingNoteHome(
                                     transcriptHighlights = next.highlights
                                     meetingNotes = next.importantContent
                                     hiddenTranscriptRanges = next.hiddenRanges
+                                    deletedAnnotationIds = next.deletedIds
                                     markupRedoStack = markupRedoStack.dropLast(1)
                                     transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
                                         if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges))
