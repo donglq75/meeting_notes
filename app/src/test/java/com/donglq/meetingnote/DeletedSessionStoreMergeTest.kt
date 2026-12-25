@@ -27,4 +27,32 @@ class DeletedSessionStoreMergeTest {
         val remote = DeletedSessionStore.Tombstone("", "u1", 10L, "")
         assertEquals(listOf(local), mergeDeletionTombstones(listOf(local), remote))
     }
+
+    @Test fun applyingTheSameRemoteMarkerRepeatedlyIsIdempotent() {
+        val marker = DeletedSessionStore.Tombstone("s1", "u1", 10L, "fp1")
+        val once = mergeDeletionTombstones(emptyList(), marker)
+        val twice = mergeDeletionTombstones(once, marker)
+        val many = repeat(5) { mergeDeletionTombstones(once, marker) }
+        assertEquals(listOf(marker), once)
+        assertEquals(once, twice)
+        assertEquals(once, many)
+    }
+
+    @Test fun repeatedEnrichmentDoesNotCreateAdditionalLocalMarkers() {
+        val legacy = DeletedSessionStore.Tombstone("s1", "u1", 10L, "")
+        val enriched = DeletedSessionStore.Tombstone("s1", "u1", 20L, "fp1")
+        val once = mergeDeletionTombstones(listOf(legacy), enriched)
+        val repeated = repeat(5) { mergeDeletionTombstones(once, enriched) }
+        assertEquals(listOf(enriched), once)
+        assertEquals(once, repeated)
+    }
+
+    @Test fun legacyUriMarkerAndEnrichedSessionMarkerConvergeToOneEntry() {
+        val legacy = DeletedSessionStore.Tombstone("", "u1", 10L, "")
+        val enriched = DeletedSessionStore.Tombstone("s1", "u1", 20L, "fp1")
+        val once = mergeDeletionTombstones(listOf(legacy), enriched)
+        val repeated = mergeDeletionTombstones(once, enriched)
+        assertEquals(listOf(enriched), once)
+        assertEquals(once, repeated)
+    }
 }
