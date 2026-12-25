@@ -146,6 +146,7 @@ import java.security.MessageDigest
 import java.net.InetAddress
 import java.net.URL
 import java.net.HttpURLConnection
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -289,6 +290,7 @@ class MainActivity : ComponentActivity() {
             // of the in-flight pass and makes a long scan look permanently stuck.
             // The existing pass remains the sole owner of its completion callback.
             onProgress("Đang chờ lượt đồng bộ Vault trước hoàn tất; chưa khởi chạy lượt mới.")
+            onComplete(Result.success("Đang có lượt đồng bộ khác; AutoSync sẽ thử lại sau chu kỳ tiếp theo."))
             return
         }
 
@@ -1077,6 +1079,9 @@ private fun MeetingNoteHome(
     LaunchedEffect(syncAutoEnabled, isRecording, isRecordingPaused, isActivityForeground) {
         if (!syncAutoEnabled || !isActivityForeground || isRecording || isRecordingPaused) return@LaunchedEffect
         while (syncAutoEnabled && isActivityForeground && !isRecording && !isRecordingPaused) {
+            // Wait for the complete catalog pass (including token acquisition and
+            // Vault work) before starting the quiet interval. This prevents overlap.
+            val completed = CompletableDeferred<Unit>()
             onAutoSyncAll({ message ->
                 syncTestStatus = message
             }) { result ->
@@ -1090,10 +1095,16 @@ private fun MeetingNoteHome(
                 scope.launch {
                     savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
                 }
+                completed.complete(Unit)
             }
-            // Avoid repeatedly enumerating the full Vault. A single foreground
-            // catalog pass is followed by a long quiet window before the next pass.
-            delay(15 * 60 * 1000L)
+            completed.await()
+            if (!syncAutoEnabled || !isActivityForeground || isRecording || isRecordingPaused) break
+
+            // Vietnam local device time: daytime 06:00–21:59 = 15s;
+            // nighttime 22:00–05:59 = 90s. Delay starts after the prior pass ends.
+            val hour = java.time.LocalTime.now().hour
+            val quietWindowMillis = if (hour >= 22 || hour < 6) 90_000L else 15_000L
+            delay(quietWindowMillis)
         }
     }
 
