@@ -32,7 +32,8 @@ class DeletedSessionStoreMergeTest {
         val marker = DeletedSessionStore.Tombstone("s1", "u1", 10L, "fp1")
         val once = mergeDeletionTombstones(emptyList(), marker)
         val twice = mergeDeletionTombstones(once, marker)
-        val many = repeat(5) { mergeDeletionTombstones(once, marker) }
+        var many = once
+        repeat(5) { many = mergeDeletionTombstones(many, marker) }
         assertEquals(listOf(marker), once)
         assertEquals(once, twice)
         assertEquals(once, many)
@@ -42,7 +43,8 @@ class DeletedSessionStoreMergeTest {
         val legacy = DeletedSessionStore.Tombstone("s1", "u1", 10L, "")
         val enriched = DeletedSessionStore.Tombstone("s1", "u1", 20L, "fp1")
         val once = mergeDeletionTombstones(listOf(legacy), enriched)
-        val repeated = repeat(5) { mergeDeletionTombstones(once, enriched) }
+        var repeated = once
+        repeat(5) { repeated = mergeDeletionTombstones(repeated, enriched) }
         assertEquals(listOf(enriched), once)
         assertEquals(once, repeated)
     }
