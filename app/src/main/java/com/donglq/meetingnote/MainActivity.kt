@@ -995,8 +995,10 @@ private fun MeetingNoteHome(
         learnedPhrases = withContext(Dispatchers.IO) { AsrLearningStore.load(context) }
     }
 
-    LaunchedEffect(Unit) {        if (publicStorageTree == null) {
-            publicStorageStatus = "Chọn thư mục Music để MeetingNote lưu audio và ghi chú."            musicFolderPicker.launch(null)
+    LaunchedEffect(Unit) {
+        if (publicStorageTree == null) {
+            publicStorageStatus = "Chọn thư mục Music để MeetingNote lưu audio và ghi chú."
+            musicFolderPicker.launch(null)
         }
         // Resume only an actively recording session. Do not auto-open the newest
         // downloaded/completed meeting on cold start; the user chooses it explicitly.
@@ -2042,7 +2044,8 @@ private fun MeetingNoteHome(
                         if (!range.collapsed) {
                             val quote = transcriptText.substring(range.min, range.max).trim()
                             if (quote.isNotBlank()) {
-                                markSessionEdited()                                saveMarkupUndo()
+                                markSessionEdited()
+                                saveMarkupUndo()
                                 transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex, newNoteItemId())
                                 meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
                                 transcriptFieldValue = TextFieldValue(
