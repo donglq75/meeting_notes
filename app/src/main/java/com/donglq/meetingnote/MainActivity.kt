@@ -1447,6 +1447,198 @@ private fun MeetingNoteHome(
             }
         }
 
+    val importantPanel: @Composable () -> Unit = {
+            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(if (mainContentExpanded) 440.dp else 220.dp)), shape = RoundedCornerShape(10.dp)) {
+                Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("NỘI DUNG QUAN TRỌNG", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { clipboardManager.setText(AnnotatedString(meetingNotes)) }, enabled = meetingNotes.isNotBlank(), modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép nội dung quan trọng", modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(onClick = { mainContentExpanded = !mainContentExpanded }) {
+                            Icon(if (mainContentExpanded) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                contentDescription = if (mainContentExpanded) "Thu nhỏ nội dung" else "Phóng lớn nội dung")
+                        }
+                    }
+                    if (meetingNotes.isBlank()) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("Chọn đoạn trong nội dung gốc rồi bấm màu để đưa xuống đây.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    } else {
+                        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            meetingNotes.split("\n").filter { it.isNotBlank() }.forEachIndexed { index, item ->
+                                val matchingItemHighlights = transcriptHighlights.filter { highlight ->
+                                    highlight.colorHex != "__STRIKE__" && highlight.start >= 0 && highlight.end <= transcriptText.length &&
+                                        transcriptText.substring(highlight.start, highlight.end).trim().replace(Regex("\\s+"), " ") == item
+                                }
+                                val matchingOccurrence = meetingNotes.split("\n").filter { it.isNotBlank() }
+                                    .take(index + 1).count { it == item } - 1
+                                val linkedHighlight = matchingItemHighlights.getOrNull(matchingOccurrence.coerceAtLeast(0))
+                                val linkedColor = linkedHighlight?.let {
+                                    runCatching { Color(android.graphics.Color.parseColor(it.colorHex)).copy(alpha = 0.24f) }.getOrNull()
+                                }
+                                Surface(color = linkedColor ?: MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().clickable {
+                                    val matchingHighlights = transcriptHighlights.filter { highlight ->
+                                        highlight.colorHex != "__STRIKE__" && highlight.start >= 0 && highlight.end <= transcriptText.length &&
+                                            transcriptText.substring(highlight.start, highlight.end).trim() == item
+                                    }
+                                    val occurrence = meetingNotes.split("\n").filter { it.isNotBlank() }
+                                        .take(index + 1).count { it == item } - 1
+                                    val sourceRange = matchingHighlights.getOrNull(occurrence.coerceAtLeast(0))
+                                    if (sourceRange != null) {
+                                        sourcePreviewText = transcriptText.substring(sourceRange.start, sourceRange.end).trim()
+                                        transcriptFieldValue = TextFieldValue(
+                                            buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
+                                            selection = TextRange(sourceRange.start, sourceRange.end)
+                                        )
+                                    } else {
+                                        sourcePreviewText = item
+                                    }
+                                    mainContentExpanded = false
+                                    transcriptExpanded = false
+                                    showSourcePreviewDialog = true
+                                }) {
+                                    Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 3.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        var itemSelection by remember(index, item) { mutableStateOf(TextFieldValue(item)) }
+                                        var itemTextLayout by remember(index, item) { mutableStateOf<TextLayoutResult?>(null) }
+                                        BasicTextField(
+                                            value = itemSelection,
+                                            onValueChange = { value ->
+                                                itemSelection = value
+                                                val range = value.selection
+                                                selectedMainText = if (!range.collapsed) value.text.substring(range.min, range.max).trim() else ""
+                                            },
+                                            readOnly = true,
+                                            modifier = Modifier.weight(1f).padding(vertical = 5.dp)
+                                                .pointerInput(item, itemTextLayout) {
+                                                    awaitEachGesture {
+                                                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                                        if (down.type != PointerType.Stylus) return@awaitEachGesture
+                                                        val layout = itemTextLayout ?: return@awaitEachGesture
+                                                        val startOffset = layout.getOffsetForPosition(down.position).coerceIn(0, item.length)
+                                                        var endOffset = startOffset
+                                                        val pointerId = down.id
+                                                        while (true) {
+                                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                                            endOffset = layout.getOffsetForPosition(change.position).coerceIn(0, item.length)
+                                                            change.consume()
+                                                            if (!change.pressed) break
+                                                        }
+                                                        val snapped = snapTranscriptSelectionToWords(item, minOf(startOffset, endOffset), maxOf(startOffset, endOffset))
+                                                        if (snapped != null) {
+                                                            val start = snapped.first
+                                                            val end = snapped.last + 1
+                                                            itemSelection = itemSelection.copy(selection = TextRange(start, end))
+                                                            selectedMainText = item.substring(start, end).trim()
+                                                        }
+                                                    }
+                                                },
+                                            textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
+                                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                                            onTextLayout = { itemTextLayout = it }
+                                        )
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                                            IconButton(
+                                                onClick = {
+                                                    val word = selectedMainText.trim()
+                                                    val tag = "#" + word.replace(Regex("\\s+"), "_").replace(Regex("[^\\p{L}\\p{N}_]"), "")
+                                                    val existing = meetingKeywords.split(Regex("\\s+")).filter { it.isNotBlank() }
+                                                    if (tag.length > 1 && existing.none { it.equals(tag, ignoreCase = true) }) { markSessionEdited(); meetingKeywords = (existing + tag).joinToString(" ") }
+                                                    selectedMainText = ""
+                                                    itemSelection = itemSelection.copy(selection = TextRange.Zero)
+                                                },
+                                                enabled = selectedMainText.isNotBlank(),
+                                                modifier = Modifier.size(40.dp)
+                                            ) { Icon(Icons.Default.Tag, contentDescription = "Thêm từ đang chọn vào hashtag", modifier = Modifier.size(22.dp)) }
+                                            IconButton(onClick = {
+                                                 markSessionEdited()
+                                                linkedHighlight?.let { source ->
+                                                    deletedAnnotationIds = deletedAnnotationIds + source.id
+                                                    transcriptHighlights = transcriptHighlights.filterNot { it.id == source.id }
+                                                }
+                                                meetingNotes = meetingNotes.split("\n").filterIndexed { i, _ -> i != index }.joinToString("\n")
+                                                selectedMainText = ""
+                                            }, modifier = Modifier.size(40.dp)) {
+                                                Icon(Icons.Default.Delete, contentDescription = "Xóa ý", modifier = Modifier.size(22.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+    
+    
+    }
+
+    val hashtagsPanel: @Composable () -> Unit = {
+            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(170.dp)), shape = RoundedCornerShape(10.dp)) {
+                Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("KEYWORDS / HASHTAGS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { clipboardManager.setText(AnnotatedString(meetingKeywords)) }, enabled = meetingKeywords.isNotBlank(), modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép hashtags", modifier = Modifier.size(20.dp))
+                        }
+                    }
+                    val importantItems = meetingNotes.split("\n").filter { it.isNotBlank() }
+                    val hashtagItems = meetingKeywords.split(Regex("\\s+")).filter { it.isNotBlank() }
+                    if (hashtagItems.isNotEmpty()) {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            hashtagItems.forEach { tag ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        val keyword = tag.removePrefix("#").replace("_", " ")
+                                        val sourceIndex = importantItems.indexOfFirst { item ->
+                                            val generated = "#" + item.trim().replace(Regex("\\s+"), "_")
+                                                .replace(Regex("[^\\p{L}\\p{N}_#]"), "")
+                                            generated.equals(tag, ignoreCase = true) || item.contains(keyword, ignoreCase = true)
+                                        }
+                                        if (sourceIndex >= 0) {
+                                            val item = importantItems[sourceIndex]
+                                            val matchingHighlights = transcriptHighlights.filter { highlight ->
+                                                highlight.start >= 0 && highlight.end <= transcriptText.length &&
+                                                    transcriptText.substring(highlight.start, highlight.end).trim() == item
+                                            }
+                                            val occurrence = importantItems.take(sourceIndex + 1).count { it == item } - 1
+                                            val sourceRange = matchingHighlights.getOrNull(occurrence.coerceAtLeast(0))
+                                            if (sourceRange != null) {
+                                                sourcePreviewText = transcriptText.substring(sourceRange.start, sourceRange.end).trim()
+                                                transcriptFieldValue = TextFieldValue(
+                                                    buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
+                                                    selection = TextRange(sourceRange.start, sourceRange.end)
+                                                )
+                                            } else {
+                                                sourcePreviewText = item
+                                            }
+                                            mainContentExpanded = false
+                                            transcriptExpanded = false
+                                            showSourcePreviewDialog = true
+                                        }
+                                    },
+                                    label = { Text(tag, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = meetingKeywords, onValueChange = { markSessionEdited(); meetingKeywords = it },
+                        modifier = Modifier.fillMaxWidth().weight(1f), placeholder = { Text("Chọn từ khóa từ nội dung chính, ví dụ #TienDo #ChiPhi…") },
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        maxLines = 4
+                    )
+                }
+            }
+    
+    
+    }
     val transcriptPanel: @Composable () -> Unit = {
             if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(if (transcriptExpanded) 440.dp else 280.dp)), shape = RoundedCornerShape(10.dp)) {
                 Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -1687,200 +1879,8 @@ private fun MeetingNoteHome(
     
     }
 
-    val importantPanel: @Composable () -> Unit = {
-            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(if (mainContentExpanded) 440.dp else 220.dp)), shape = RoundedCornerShape(10.dp)) {
-                Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("NỘI DUNG QUAN TRỌNG", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { clipboardManager.setText(AnnotatedString(meetingNotes)) }, enabled = meetingNotes.isNotBlank(), modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép nội dung quan trọng", modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(onClick = { mainContentExpanded = !mainContentExpanded }) {
-                            Icon(if (mainContentExpanded) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                                contentDescription = if (mainContentExpanded) "Thu nhỏ nội dung" else "Phóng lớn nội dung")
-                        }
-                    }
-                    if (meetingNotes.isBlank()) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("Chọn đoạn trong nội dung gốc rồi bấm màu để đưa xuống đây.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    } else {
-                        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            meetingNotes.split("\n").filter { it.isNotBlank() }.forEachIndexed { index, item ->
-                                val matchingItemHighlights = transcriptHighlights.filter { highlight ->
-                                    highlight.colorHex != "__STRIKE__" && highlight.start >= 0 && highlight.end <= transcriptText.length &&
-                                        transcriptText.substring(highlight.start, highlight.end).trim().replace(Regex("\\s+"), " ") == item
-                                }
-                                val matchingOccurrence = meetingNotes.split("\n").filter { it.isNotBlank() }
-                                    .take(index + 1).count { it == item } - 1
-                                val linkedHighlight = matchingItemHighlights.getOrNull(matchingOccurrence.coerceAtLeast(0))
-                                val linkedColor = linkedHighlight?.let {
-                                    runCatching { Color(android.graphics.Color.parseColor(it.colorHex)).copy(alpha = 0.24f) }.getOrNull()
-                                }
-                                Surface(color = linkedColor ?: MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().clickable {
-                                    val matchingHighlights = transcriptHighlights.filter { highlight ->
-                                        highlight.colorHex != "__STRIKE__" && highlight.start >= 0 && highlight.end <= transcriptText.length &&
-                                            transcriptText.substring(highlight.start, highlight.end).trim() == item
-                                    }
-                                    val occurrence = meetingNotes.split("\n").filter { it.isNotBlank() }
-                                        .take(index + 1).count { it == item } - 1
-                                    val sourceRange = matchingHighlights.getOrNull(occurrence.coerceAtLeast(0))
-                                    if (sourceRange != null) {
-                                        sourcePreviewText = transcriptText.substring(sourceRange.start, sourceRange.end).trim()
-                                        transcriptFieldValue = TextFieldValue(
-                                            buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
-                                            selection = TextRange(sourceRange.start, sourceRange.end)
-                                        )
-                                    } else {
-                                        sourcePreviewText = item
-                                    }
-                                    mainContentExpanded = false
-                                    transcriptExpanded = false
-                                    showSourcePreviewDialog = true
-                                }) {
-                                    Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 3.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        var itemSelection by remember(index, item) { mutableStateOf(TextFieldValue(item)) }
-                                        var itemTextLayout by remember(index, item) { mutableStateOf<TextLayoutResult?>(null) }
-                                        BasicTextField(
-                                            value = itemSelection,
-                                            onValueChange = { value ->
-                                                itemSelection = value
-                                                val range = value.selection
-                                                selectedMainText = if (!range.collapsed) value.text.substring(range.min, range.max).trim() else ""
-                                            },
-                                            readOnly = true,
-                                            modifier = Modifier.weight(1f).padding(vertical = 5.dp)
-                                                .pointerInput(item, itemTextLayout) {
-                                                    awaitEachGesture {
-                                                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                                        if (down.type != PointerType.Stylus) return@awaitEachGesture
-                                                        val layout = itemTextLayout ?: return@awaitEachGesture
-                                                        val startOffset = layout.getOffsetForPosition(down.position).coerceIn(0, item.length)
-                                                        var endOffset = startOffset
-                                                        val pointerId = down.id
-                                                        while (true) {
-                                                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                                                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                                                            endOffset = layout.getOffsetForPosition(change.position).coerceIn(0, item.length)
-                                                            change.consume()
-                                                            if (!change.pressed) break
-                                                        }
-                                                        val snapped = snapTranscriptSelectionToWords(item, minOf(startOffset, endOffset), maxOf(startOffset, endOffset))
-                                                        if (snapped != null) {
-                                                            val start = snapped.first
-                                                            val end = snapped.last + 1
-                                                            itemSelection = itemSelection.copy(selection = TextRange(start, end))
-                                                            selectedMainText = item.substring(start, end).trim()
-                                                        }
-                                                    }
-                                                },
-                                            textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
-                                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                                            onTextLayout = { itemTextLayout = it }
-                                        )
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                                            IconButton(
-                                                onClick = {
-                                                    val word = selectedMainText.trim()
-                                                    val tag = "#" + word.replace(Regex("\\s+"), "_").replace(Regex("[^\\p{L}\\p{N}_]"), "")
-                                                    val existing = meetingKeywords.split(Regex("\\s+")).filter { it.isNotBlank() }
-                                                    if (tag.length > 1 && existing.none { it.equals(tag, ignoreCase = true) }) { markSessionEdited(); meetingKeywords = (existing + tag).joinToString(" ") }
-                                                    selectedMainText = ""
-                                                    itemSelection = itemSelection.copy(selection = TextRange.Zero)
-                                                },
-                                                enabled = selectedMainText.isNotBlank(),
-                                                modifier = Modifier.size(40.dp)
-                                            ) { Icon(Icons.Default.Tag, contentDescription = "Thêm từ đang chọn vào hashtag", modifier = Modifier.size(22.dp)) }
-                                            IconButton(onClick = {
-                                                 markSessionEdited()
-                                                linkedHighlight?.let { source ->
-                                                    deletedAnnotationIds = deletedAnnotationIds + source.id
-                                                    transcriptHighlights = transcriptHighlights.filterNot { it.id == source.id }
-                                                }
-                                                meetingNotes = meetingNotes.split("\n").filterIndexed { i, _ -> i != index }.joinToString("\n")
-                                                selectedMainText = ""
-                                            }, modifier = Modifier.size(40.dp)) {
-                                                Icon(Icons.Default.Delete, contentDescription = "Xóa ý", modifier = Modifier.size(22.dp))
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-    
-    
-    }
-
-    val hashtagsPanel: @Composable () -> Unit = {
-            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(170.dp)), shape = RoundedCornerShape(10.dp)) {
-                Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("KEYWORDS / HASHTAGS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { clipboardManager.setText(AnnotatedString(meetingKeywords)) }, enabled = meetingKeywords.isNotBlank(), modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép hashtags", modifier = Modifier.size(20.dp))
-                        }
-                    }
-                    val importantItems = meetingNotes.split("\n").filter { it.isNotBlank() }
-                    val hashtagItems = meetingKeywords.split(Regex("\\s+")).filter { it.isNotBlank() }
-                    if (hashtagItems.isNotEmpty()) {
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            hashtagItems.forEach { tag ->
-                                FilterChip(
-                                    selected = false,
-                                    onClick = {
-                                        val keyword = tag.removePrefix("#").replace("_", " ")
-                                        val sourceIndex = importantItems.indexOfFirst { item ->
-                                            val generated = "#" + item.trim().replace(Regex("\\s+"), "_")
-                                                .replace(Regex("[^\\p{L}\\p{N}_#]"), "")
-                                            generated.equals(tag, ignoreCase = true) || item.contains(keyword, ignoreCase = true)
-                                        }
-                                        if (sourceIndex >= 0) {
-                                            val item = importantItems[sourceIndex]
-                                            val matchingHighlights = transcriptHighlights.filter { highlight ->
-                                                highlight.start >= 0 && highlight.end <= transcriptText.length &&
-                                                    transcriptText.substring(highlight.start, highlight.end).trim() == item
-                                            }
-                                            val occurrence = importantItems.take(sourceIndex + 1).count { it == item } - 1
-                                            val sourceRange = matchingHighlights.getOrNull(occurrence.coerceAtLeast(0))
-                                            if (sourceRange != null) {
-                                                sourcePreviewText = transcriptText.substring(sourceRange.start, sourceRange.end).trim()
-                                                transcriptFieldValue = TextFieldValue(
-                                                    buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
-                                                    selection = TextRange(sourceRange.start, sourceRange.end)
-                                                )
-                                            } else {
-                                                sourcePreviewText = item
-                                            }
-                                            mainContentExpanded = false
-                                            transcriptExpanded = false
-                                            showSourcePreviewDialog = true
-                                        }
-                                    },
-                                    label = { Text(tag, style = MaterialTheme.typography.labelSmall) }
-                                )
-                            }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = meetingKeywords, onValueChange = { markSessionEdited(); meetingKeywords = it },
-                        modifier = Modifier.fillMaxWidth().weight(1f), placeholder = { Text("Chọn từ khóa từ nội dung chính, ví dụ #TienDo #ChiPhi…") },
-                        textStyle = MaterialTheme.typography.bodySmall,
-                        maxLines = 4
-                    )
-                }
-            }
-    
-    
-    }
     if (activeWorkspacePage == "workspace" && isWideTablet) {
-        Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 360.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.weight(0.65f).fillMaxHeight()) { transcriptPanel() }
             Column(Modifier.weight(0.35f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.weight(0.68f).fillMaxWidth()) { importantPanel() }
@@ -1888,7 +1888,7 @@ private fun MeetingNoteHome(
             }
         }
     } else if (isTabletPortrait && activeWorkspacePage == "workspace") {
-        Column(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.fillMaxWidth().heightIn(min = 520.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(Modifier.weight(0.48f).fillMaxWidth()) { transcriptPanel() }
             Box(Modifier.weight(0.34f).fillMaxWidth()) { importantPanel() }
             Box(Modifier.weight(0.18f).fillMaxWidth()) { hashtagsPanel() }
