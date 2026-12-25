@@ -1997,14 +1997,9 @@ private fun MeetingNoteHome(
     }
 
     Box(Modifier.fillMaxSize()) {
-    AnimatedVisibility(
-        visible = showRecordReminder && !isRecording && !isRecordingPaused,
-        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
-        enter = fadeIn() + scaleIn(initialScale = 0.72f),
-        exit = shrinkOut() + fadeOut()
-    ) {
+    if (showRecordReminder && !isRecording && !isRecordingPaused) {
         Surface(
-            modifier = Modifier.size(112.dp).clickable {
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp).size(112.dp).clickable {
                 if (!isRecognizing) microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO)
             },
             shape = CircleShape,
