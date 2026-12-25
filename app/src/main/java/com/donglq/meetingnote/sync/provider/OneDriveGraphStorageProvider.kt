@@ -157,7 +157,7 @@ class OneDriveGraphStorageProvider(
         requireObjectId(objectId)
         ensureFolder()
         val url = "$GRAPH_ROOT/me/drive/root:/${encodePathSegment(folderName)}/${encodePathSegment(fileName(objectId))}:/content"
-        val response = request("GET", url)
+        val response = request("GET", url, diagnose = false)
         requireSuccess(response, "Không thể tải object mã hóa từ OneDrive.")
         response.body
     }
@@ -216,7 +216,8 @@ class OneDriveGraphStorageProvider(
         method: String,
         url: String,
         body: ByteArray? = null,
-        contentType: String = "application/octet-stream"
+        contentType: String = "application/octet-stream",
+        diagnose: Boolean = true
     ): GraphHttpResponse {
         requireGraphUrl(url)
         val operation = when {
@@ -230,7 +231,7 @@ class OneDriveGraphStorageProvider(
         // Auto Sync can be disabled while a previous request is in flight.
         // Do not start another Graph request after the persisted switch is OFF.
         if (!allowRequest()) throw CancellationException("Auto Sync đã tắt; dừng trước yêu cầu Graph tiếp theo.")
-        onDiagnostic("Graph: Bắt đầu $operation…")
+        if (diagnose) onDiagnostic("Graph: Bắt đầu $operation…")
         val startedAt = System.currentTimeMillis()
         return try {
             if (!allowRequest()) throw CancellationException("Auto Sync đã tắt; dừng trước yêu cầu Graph tiếp theo.")
@@ -245,7 +246,7 @@ class OneDriveGraphStorageProvider(
             } else if (body != null) {
                 ", gửi ${formatBytes(body.size.toLong())}, nhận ${formatBytes(response.body.size.toLong())}"
             } else ""
-            onDiagnostic("Graph: $operation hoàn tất (HTTP ${response.status}, ${(System.currentTimeMillis() - startedAt) / 1000}s$transfer).")
+            if (diagnose) onDiagnostic("Graph: $operation hoàn tất (HTTP ${response.status}, ${(System.currentTimeMillis() - startedAt) / 1000}s$transfer).")
             response
         } catch (failure: Exception) {
             onDiagnostic("Graph: $operation lỗi sau ${(System.currentTimeMillis() - startedAt) / 1000}s: ${failure.javaClass.simpleName}.")
