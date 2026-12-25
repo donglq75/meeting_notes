@@ -994,6 +994,10 @@ private fun MeetingNoteHome(
         if (workspaceLoadedFor != audio.uri.toString()) return@LaunchedEffect
         if (isRecordingPaused) return@LaunchedEffect
         val livePcm = RecordingService.currentPcmFile() ?: return@LaunchedEffect
+        val expectedPcmPath = audio.uri.path?.let { path ->
+            File(File(path).parentFile, File(path).nameWithoutExtension + ".pcm").absolutePath
+        } ?: return@LaunchedEffect
+        if (livePcm.absolutePath != expectedPcmPath) return@LaunchedEffect
         activeWorkspacePage = "workspace"
         val cursorPreferences = context.getSharedPreferences("meetingnote_live_asr", android.content.Context.MODE_PRIVATE)
         val cursorKey = "pcm_cursor_" + audio.uri.toString()
