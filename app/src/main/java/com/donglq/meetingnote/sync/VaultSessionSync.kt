@@ -1880,7 +1880,7 @@ internal class VaultSessionSync(
         (secondary.segmentAnnotations.keys + primary.segmentAnnotations.keys).forEach { key ->
             val preferred = primary.segmentAnnotations[key]?.takeIf { it.id !in deletedIds }
             val extra = secondary.segmentAnnotations[key]?.takeIf { it.id !in deletedIds }
-            annotations[key] = when {
+            if (preferred != null || extra != null) annotations[key] = when {
                 preferred == null -> extra!!
                 extra == null -> preferred
                 else -> SegmentAnnotation(
