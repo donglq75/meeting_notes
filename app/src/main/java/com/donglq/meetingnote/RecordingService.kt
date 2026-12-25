@@ -131,7 +131,6 @@ class RecordingService : Service() {
                 recorder = audio
                 activeOutput = output
                 pcmSpool = spool
-                completedPcmSpool?.delete()
                 completedPcmSpool = null
                 capturedBytes = 0L
                 committedBytes = 0L
