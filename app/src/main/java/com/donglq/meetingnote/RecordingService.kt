@@ -83,6 +83,7 @@ class RecordingService : Service() {
         @Volatile private var recorder: AudioRecord? = null
         @Volatile private var activeOutput: File? = null
         @Volatile private var pcmSpool: File? = null
+        @Volatile private var completedPcmSpool: File? = null
         @Volatile private var captureThread: Thread? = null
         @Volatile private var paused = false
         @Volatile private var stopping = false
@@ -92,10 +93,10 @@ class RecordingService : Service() {
         private val stopRequested = AtomicBoolean(false)
 
         fun currentRecordingFile(): File? = activeOutput?.takeIf { it.exists() }
-        fun currentPcmFile(): File? = pcmSpool?.takeIf { it.exists() }
+        fun currentPcmFile(): File? = (pcmSpool ?: completedPcmSpool)?.takeIf { it.exists() }
         fun capturedPcmBytes(): Long = committedBytes
         fun readPcmChunk(offset: Long, maximumBytes: Int): ByteArray {
-            val file = pcmSpool ?: return ByteArray(0)
+            val file = pcmSpool ?: completedPcmSpool ?: return ByteArray(0)
             val available = (committedBytes - offset).coerceAtLeast(0L).coerceAtMost(maximumBytes.toLong()).toInt()
             if (available <= 0) return ByteArray(0)
             return runCatching {
@@ -105,6 +106,7 @@ class RecordingService : Service() {
                 }
             }.getOrDefault(ByteArray(0))
         }
+        fun releasePcmSpool() { completedPcmSpool?.delete(); completedPcmSpool = null }
         fun isRecordingActive(): Boolean = recorder != null && !paused && !stopping
         fun isRecordingPaused(): Boolean = recorder != null && paused
 
@@ -129,6 +131,8 @@ class RecordingService : Service() {
                 recorder = audio
                 activeOutput = output
                 pcmSpool = spool
+                completedPcmSpool?.delete()
+                completedPcmSpool = null
                 capturedBytes = 0L
                 committedBytes = 0L
                 paused = false
@@ -218,6 +222,7 @@ class RecordingService : Service() {
                 captureThread = null
                 activeOutput = null
                 pcmSpool = null
+                completedPcmSpool = spool
                 paused = false
                 stopping = false
             }
@@ -229,9 +234,8 @@ class RecordingService : Service() {
                 output.delete()
                 null
             } finally {
-                // Keep the PCM spool only when M4A encoding failed, so the recording
-                // can be recovered rather than silently discarded.
-                if (output.isFile && output.length() > 1_024L) spool.delete()
+                // Keep the committed PCM until the live-ASR tail has been consumed.
+                // If encoding failed, it is also the recoverable source recording.
             }
         }
 
