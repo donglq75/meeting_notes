@@ -1996,6 +1996,7 @@ private fun MeetingNoteHome(
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
     AnimatedVisibility(
         visible = showRecordReminder && !isRecording && !isRecordingPaused,
         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
@@ -2086,6 +2087,8 @@ private fun MeetingNoteHome(
                     Icon(Icons.Default.Edit, contentDescription = "Ghi chú cho đoạn chọn", modifier = Modifier.size(22.dp))
                 }
             }        }
+    }
+
     }
 
     if (showLearningDialog) {
