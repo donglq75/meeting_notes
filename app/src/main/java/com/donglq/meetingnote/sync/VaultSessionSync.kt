@@ -6,6 +6,7 @@ import com.donglq.meetingnote.MeetingWorkspace
 import com.donglq.meetingnote.DeletedSessionStore
 import com.donglq.meetingnote.LocalTombstoneAction
 import com.donglq.meetingnote.classifyLocalTombstoneMatch
+import com.donglq.meetingnote.isSessionCoveredByDeletionTombstone
 import com.donglq.meetingnote.PersonalReviewNote
 import com.donglq.meetingnote.SegmentAnnotation
 import com.donglq.meetingnote.TimedMeetingNote
