@@ -13,6 +13,8 @@ import com.donglq.meetingnote.TimedMeetingNote
 import com.donglq.meetingnote.TranscriptHighlight
 import com.donglq.meetingnote.TranscriptHiddenRange
 import com.donglq.meetingnote.legacyNoteItemId
+import com.donglq.meetingnote.readAtomicText
+import com.donglq.meetingnote.writeAtomicText
 import com.donglq.meetingnote.saveMeetingWorkspace
 import com.donglq.meetingnote.deleteSavedMeetingSession
 import com.donglq.meetingnote.consolidateExactNoteDuplicates
@@ -1911,7 +1913,7 @@ internal class VaultSessionSync(
                 .take(12).joinToString("") { "%02x".format(it) }
             val file = File(File(app.filesDir, "transcripts"), "draft_$key.json")
             if (!file.isFile) return@runCatching emptyList()
-            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val root = JSONObject(readAtomicText(file))
             if (root.optString("audioUri") != audioUri) return@runCatching emptyList()
             val array = root.optJSONArray("segments") ?: JSONArray()
             buildList {
@@ -1935,7 +1937,7 @@ internal class VaultSessionSync(
                 segments.forEach { put(JSONObject().put("startMs", it.startMs).put("endMs", it.endMs)
                     .put("text", it.text).put("speakerId", it.speakerId ?: JSONObject.NULL)) }
             })
-        File(directory, "draft_$key.json").writeText(json.toString(), Charsets.UTF_8)
+        writeAtomicText(File(directory, "draft_$key.json"), json.toString())
     }
 
     private fun workspaceFromJson(root: JSONObject): MeetingWorkspace {
