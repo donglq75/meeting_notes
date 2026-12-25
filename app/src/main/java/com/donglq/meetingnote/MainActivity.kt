@@ -1996,7 +1996,6 @@ private fun MeetingNoteHome(
             }
         }
     }
-    }
 
     AnimatedVisibility(
         visible = showRecordReminder && !isRecording && !isRecordingPaused,
@@ -2088,7 +2087,6 @@ private fun MeetingNoteHome(
                     Icon(Icons.Default.Edit, contentDescription = "Ghi chú cho đoạn chọn", modifier = Modifier.size(22.dp))
                 }
             }        }
-    }
     }
 
     if (showLearningDialog) {
