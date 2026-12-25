@@ -679,8 +679,12 @@ class MainActivity : ComponentActivity() {
         activeRecording = null
         stopService(Intent(this, RecordingService::class.java))
         val file = stopped ?: output
-        return file?.takeIf { it.exists() && it.length() > 0L }?.let {
-            AudioSelection(Uri.fromFile(it), it.name, it.length())
+        val readyFile = file?.takeIf { it.exists() && it.length() > 0L }
+        return when {
+            readyFile != null -> AudioSelection(Uri.fromFile(readyFile), readyFile.name, readyFile.length())
+            file != null && RecordingService.currentPcmFile() != null ->
+                AudioSelection(Uri.fromFile(file), file.name, null)
+            else -> null
         }
     }
 
@@ -1386,8 +1390,13 @@ private fun MeetingNoteHome(
                             isRecording = false
                             isRecordingPaused = false
                             recordingStartedAtElapsed = null
-                            if (selectedAudio == null) recordingError = "Không hoàn tất được M4A. Bản PCM tạm được giữ lại để khôi phục."
-                            else transcriptStatus = "Bản ghi đã sẵn sàng. Có thể chạy ASR."
+                            if (selectedAudio == null) {
+                                recordingError = "Không hoàn tất được bản ghi. Hãy kiểm tra dung lượng và thử lại."
+                            } else if (selectedAudio?.uri?.path?.let { !File(it).exists() } == true) {
+                                recordingError = "M4A chưa đóng gói được; Mnote vẫn giữ PCM để hoàn tất phụ đề."
+                            } else {
+                                transcriptStatus = "Bản ghi đã sẵn sàng. Có thể chạy ASR."
+                            }
                         } finally {
                             isRecognizing = false
                         }
