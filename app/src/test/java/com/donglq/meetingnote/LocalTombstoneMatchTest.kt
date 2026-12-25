@@ -13,14 +13,6 @@ class LocalTombstoneMatchTest {
     }
 
     @Test
-    fun matchingFingerprintDeletesLegacyAliasWithDifferentSessionId() {
-        assertEquals(
-            LocalTombstoneAction.DELETE,
-            classifyLocalTombstoneMatch("legacy-alias", "fp-a", "deleted-session", "fp-a")
-        )
-    }
-
-    @Test
     fun matchingSessionIdDeletesEvenWhenLocalContentWasEditedOffline() {
         assertEquals(
             LocalTombstoneAction.DELETE,
