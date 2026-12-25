@@ -2006,7 +2006,11 @@ private fun MeetingNoteHome(
         }
     }
 
-    // Keep the build-#700 placement: the floating shortcut belongs to the
+    }
+
+    // Match build #700: floating controls are siblings of the scrollable
+    // workspace Column, so they stay pinned to the screen instead of collapsing
+    // inside its unbounded vertical-scroll content.
     // outer BoxWithConstraints scope, not a nested fillMaxSize overlay.
     AnimatedVisibility(
         visible = showRecordReminder && !isRecording && !isRecordingPaused,
