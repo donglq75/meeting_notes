@@ -16,6 +16,29 @@ internal object VaultOperationCoordinator {
     /** Serializes upload, import, restore, revision checks and Vault maintenance. */
     val mutex = Mutex()
 
+    /**
+     * Preserve the existing single-mutex semantics while exposing queue wait and
+     * critical-section duration in the chronological sync diagnostics.
+     */
+    suspend fun <T> withMeasuredLock(
+        operation: String,
+        onDiagnostic: (String) -> Unit,
+        block: suspend () -> T
+    ): T {
+        val requestedAt = System.nanoTime()
+        mutex.lock()
+        val acquiredAt = System.nanoTime()
+        val waitMillis = ((acquiredAt - requestedAt) / 1_000_000L).coerceAtLeast(0L)
+        runCatching { onDiagnostic("Vault lock [$operation]: waited ${waitMillis} ms.") }
+        try {
+            return block()
+        } finally {
+            val heldMillis = ((System.nanoTime() - acquiredAt) / 1_000_000L).coerceAtLeast(0L)
+            runCatching { onDiagnostic("Vault lock [$operation]: held ${heldMillis} ms.") }
+            mutex.unlock()
+        }
+    }
+
     /** Returns false when another top-level sync request already owns the gate. */
     fun tryAcquireActivityGate(): Boolean = activityGate.compareAndSet(false, true)
 
