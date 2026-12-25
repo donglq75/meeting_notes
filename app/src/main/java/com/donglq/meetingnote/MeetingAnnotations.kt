@@ -407,6 +407,87 @@ internal fun saveMeetingWorkspace(
     }
 }
 
+/**
+ * Re-anchor a character range after ASR regenerates the transcript.
+ * Exact quote matches are preferred; surrounding context disambiguates repeats.
+ * A null result is deliberate: never attach a mark to unrelated words.
+ */
+internal fun reanchorTranscriptRange(
+    oldText: String, newText: String, start: Int, end: Int, contextChars: Int = 48
+): IntRange? {
+    if (start < 0 || end <= start || end > oldText.length) return null
+    val quote = oldText.substring(start, end)
+    if (quote.isBlank()) return null
+    if (oldText == newText) return start until end
+    val before = oldText.substring((start - contextChars).coerceAtLeast(0), start)
+    val after = oldText.substring(end, (end + contextChars).coerceAtMost(oldText.length))
+    val candidates = mutableListOf<Int>()
+    var cursor = 0
+    while (cursor <= newText.length - quote.length) {
+        val found = newText.indexOf(quote, cursor)
+        if (found < 0) break
+        candidates += found
+        cursor = found + 1
+    }
+    if (candidates.isEmpty()) return null
+    if (candidates.size == 1) return candidates.single() until (candidates.single() + quote.length)
+    fun suffix(a: String, b: String): Int {
+        var n = 0
+        while (n < a.length && n < b.length && a[a.length - 1 - n] == b[b.length - 1 - n]) n++
+        return n
+    }
+    fun prefix(a: String, b: String): Int {
+        var n = 0
+        while (n < a.length && n < b.length && a[n] == b[n]) n++
+        return n
+    }
+    val ranked = candidates.map { at ->
+        val left = newText.substring((at - contextChars).coerceAtLeast(0), at)
+        val rightStart = at + quote.length
+        val right = newText.substring(rightStart, (rightStart + contextChars).coerceAtMost(newText.length))
+        at to (suffix(before, left) + prefix(after, right))
+    }.sortedByDescending { it.second }
+    val best = ranked.first()
+    if (best.second <= 0 || best.second == ranked.getOrNull(1)?.second) {
+        return if (start + quote.length <= newText.length &&
+            newText.regionMatches(start, quote, 0, quote.length)) start until (start + quote.length) else null
+    }
+    return best.first until (best.first + quote.length)
+}
+
+internal fun reanchorTranscriptHighlights(
+    oldText: String, newText: String, highlights: List<TranscriptHighlight>
+): List<TranscriptHighlight> = highlights.map { item ->
+    val range = reanchorTranscriptRange(oldText, newText, item.start, item.end)
+    if (range == null) item.copy(start = -1, end = -1)
+    else item.copy(start = range.first, end = range.last + 1)
+}
+
+internal fun reanchorHiddenTranscriptRanges(
+    oldText: String, newText: String, ranges: List<TranscriptHiddenRange>
+): List<TranscriptHiddenRange> = ranges.map { item ->
+    val range = reanchorTranscriptRange(oldText, newText, item.start, item.end)
+    if (range == null) item.copy(start = -1, end = -1)
+    else item.copy(start = range.first, end = range.last + 1)
+}
+
+internal fun reanchorPersonalReviewNotes(
+    oldText: String, newText: String, notes: List<PersonalReviewNote>
+): List<PersonalReviewNote> = notes.map { note ->
+    val range = reanchorTranscriptRange(oldText, newText, note.anchorStart, note.anchorEnd)
+        ?: note.quote.takeIf { it.isNotBlank() }?.let { quote ->
+            val first = newText.indexOf(quote)
+            if (first >= 0 && newText.indexOf(quote, first + 1) < 0) first until (first + quote.length) else null
+        }
+    if (range == null) note else {
+        val start = range.first
+        val end = range.last + 1
+        val left = newText.substring((start - 36).coerceAtLeast(0), start)
+        val right = newText.substring(end, (end + 36).coerceAtMost(newText.length))
+        note.copy(anchorStart = start, anchorEnd = end, anchorContext = left + note.quote + right)
+    }
+}
+
 internal fun segmentAnnotationKey(startMs: Long, endMs: Long): String = "${startMs}_${endMs}"
 
 
