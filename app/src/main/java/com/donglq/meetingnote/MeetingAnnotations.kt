@@ -100,6 +100,23 @@ internal fun meetingCreatedAt(audioName: String, audioUri: String): Long {
     return 0L
 }
 
+internal fun readAtomicText(file: File): String =
+    AtomicFile(file).openRead().bufferedReader(Charsets.UTF_8).use { it.readText() }
+
+internal fun writeAtomicText(file: File, text: String) {
+    file.parentFile?.mkdirs()
+    val atomic = AtomicFile(file)
+    val output = atomic.startWrite()
+    try {
+        output.write(text.toByteArray(Charsets.UTF_8))
+        output.fd.sync()
+        atomic.finishWrite(output)
+    } catch (error: Exception) {
+        atomic.failWrite(output)
+        throw error
+    }
+}
+
 private fun workspaceFile(context: Context, audioUri: String): File {
     val key = MessageDigest.getInstance("SHA-256")
         .digest(audioUri.toByteArray(Charsets.UTF_8))
@@ -115,7 +132,7 @@ private fun listSavedMeetingSessionsRaw(context: Context): List<SavedMeetingSess
         ?.filter { it.isFile && it.name.startsWith("meeting_") && it.extension == "json" }
         ?.forEach { file ->
             runCatching {
-                val root = JSONObject(AtomicFile(file).openRead().bufferedReader(Charsets.UTF_8).use { it.readText() })
+                val root = JSONObject(readAtomicText(file))
                 val audioUri = root.optString("audioUri").takeIf { it.isNotBlank() } ?: return@runCatching
                 val uri = Uri.parse(audioUri)
                 val audioName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
@@ -142,7 +159,7 @@ private fun listSavedMeetingSessionsRaw(context: Context): List<SavedMeetingSess
         ?.filter { it.isFile && it.name.startsWith("draft_") && it.extension == "json" }
         ?.forEach { file ->
             runCatching {
-                val root = JSONObject(file.readText(Charsets.UTF_8))
+                val root = JSONObject(readAtomicText(file))
                 val audioUri = root.optString("audioUri").takeIf { it.isNotBlank() } ?: return@runCatching
                 val previous = sessions[audioUri]
                 val segments = root.optJSONArray("segments")
@@ -384,18 +401,9 @@ internal fun saveMeetingWorkspace(
         })
     val serialized = root.toString()
     // Reopening an unchanged meeting must not touch its modified time.
-    val existing = runCatching { AtomicFile(file).openRead().bufferedReader(Charsets.UTF_8).use { it.readText() } }.getOrNull()
+    val existing = runCatching { readAtomicText(file) }.getOrNull()
     if (existing != serialized) {
-        val atomic = AtomicFile(file)
-        val output = atomic.startWrite()
-        try {
-            output.write(serialized.toByteArray(Charsets.UTF_8))
-            output.fd.sync()
-            atomic.finishWrite(output)
-        } catch (error: Exception) {
-            atomic.failWrite(output)
-            throw error
-        }
+        writeAtomicText(file, serialized)
     }
 }
 
