@@ -146,6 +146,7 @@ import java.security.MessageDigest
 import java.net.InetAddress
 import java.net.URL
 import java.net.HttpURLConnection
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -280,6 +281,7 @@ class MainActivity : ComponentActivity() {
         val shouldContinueSync = { forceManual || shouldContinueAutoSyncNow() }
         if (!shouldContinueSync()) {
             onProgress("Tự đồng bộ đang tắt; bỏ qua lượt quét OneDrive.")
+            onComplete(Result.success("Đã bỏ qua lượt đồng bộ vì Auto Sync đang tắt hoặc ứng dụng không ở nền trước."))
             return
         }
         onProgress("Đang yêu cầu quyền truy cập Microsoft / OneDrive…")
@@ -289,6 +291,7 @@ class MainActivity : ComponentActivity() {
             // of the in-flight pass and makes a long scan look permanently stuck.
             // The existing pass remains the sole owner of its completion callback.
             onProgress("Đang chờ lượt đồng bộ Vault trước hoàn tất; chưa khởi chạy lượt mới.")
+            onComplete(Result.success("Đang có lượt đồng bộ khác; AutoSync sẽ thử lại sau chu kỳ tiếp theo."))
             return
         }
 
@@ -318,6 +321,7 @@ class MainActivity : ComponentActivity() {
                     if (!shouldContinueSync()) {
                         VaultOperationCoordinator.releaseActivityGate()
                         onProgress("Tự đồng bộ đã được tắt trong lúc chờ token; không truy cập OneDrive.")
+                        onComplete(Result.success("Đã dừng lượt đồng bộ vì Auto Sync đã tắt hoặc ứng dụng rời nền trước."))
                         return@onSuccess
                     }
                     runOnUiThread { onProgress("Đã lấy token. Đang đọc danh mục và tìm phiên mới trên OneDrive…") }
@@ -359,10 +363,21 @@ class MainActivity : ComponentActivity() {
                                         else -> uploaded++
                                     }
                                 }.onFailure { error ->
-                                    val message = error.localizedMessage.orEmpty()
+                                    val message = error.localizedMessage
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: error.javaClass.simpleName
                                     if (message.contains("thiết bị khác", ignoreCase = true) ||
-                                        message.contains("phiên bản Vault", ignoreCase = true)) conflicts++
-                                    else failed++
+                                        message.contains("phiên bản Vault", ignoreCase = true)) {
+                                        conflicts++
+                                        runOnUiThread {
+                                            onProgress("Xung đột khi xử lý phiên cục bộ ${index + 1}/${sessions.size}: $message")
+                                        }
+                                    } else {
+                                        failed++
+                                        runOnUiThread {
+                                            onProgress("Lỗi khi xử lý phiên cục bộ ${index + 1}/${sessions.size}: $message")
+                                        }
+                                    }
                                 }
                             }
                             runOnUiThread { onProgress("Đã xử lý các phiên cục bộ. Đang tổng hợp kết quả đồng bộ…") }
@@ -1066,6 +1081,9 @@ private fun MeetingNoteHome(
     LaunchedEffect(syncAutoEnabled, isRecording, isRecordingPaused, isActivityForeground) {
         if (!syncAutoEnabled || !isActivityForeground || isRecording || isRecordingPaused) return@LaunchedEffect
         while (syncAutoEnabled && isActivityForeground && !isRecording && !isRecordingPaused) {
+            // Wait for the complete catalog pass (including token acquisition and
+            // Vault work) before starting the quiet interval. This prevents overlap.
+            val completed = CompletableDeferred<Unit>()
             onAutoSyncAll({ message ->
                 syncTestStatus = message
             }) { result ->
@@ -1079,10 +1097,16 @@ private fun MeetingNoteHome(
                 scope.launch {
                     savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
                 }
+                completed.complete(Unit)
             }
-            // Avoid repeatedly enumerating the full Vault. A single foreground
-            // catalog pass is followed by a long quiet window before the next pass.
-            delay(15 * 60 * 1000L)
+            completed.await()
+            if (!syncAutoEnabled || !isActivityForeground || isRecording || isRecordingPaused) break
+
+            // Vietnam local device time: daytime 06:00–21:59 = 15s;
+            // nighttime 22:00–05:59 = 90s. Delay starts after the prior pass ends.
+            val hour = java.time.LocalTime.now().hour
+            val quietWindowMillis = if (hour >= 22 || hour < 6) 90_000L else 15_000L
+            delay(quietWindowMillis)
         }
     }
 
@@ -2272,12 +2296,12 @@ private fun MeetingNoteHome(
                             syncAutoEnabled = enabled
                             context.getSharedPreferences("meetingnote_sync", android.content.Context.MODE_PRIVATE)
                                 .edit().putBoolean("auto_sync_enabled", enabled).apply()
-                            syncTestStatus = if (enabled) "Đã bật tự đồng bộ; Mnote kiểm tra thay đổi OneDrive khoảng mỗi 15 phút khi ứng dụng mở."
+                            syncTestStatus = if (enabled) "Đã bật tự đồng bộ; ban ngày kiểm tra lại sau 15 giây, ban đêm sau 90 giây kể từ khi lượt trước kết thúc."
                                 else "Đã tắt tự đồng bộ. Dữ liệu cục bộ vẫn được lưu bình thường."
                         })
                         Column(Modifier.weight(1f)) {
                             Text("Tự động đồng bộ", fontWeight = FontWeight.SemiBold)
-                            Text("Tự nhận cuộc họp mới từ OneDrive và tải lên phiên cục bộ có thay đổi, khoảng mỗi 15 phút khi Mnote đang mở. Xung đột được giữ nguyên, không ghi đè.", style = MaterialTheme.typography.bodySmall)
+                            Text("Tự nhận cuộc họp mới từ OneDrive và tải lên phiên cục bộ có thay đổi khi Mnote ở nền trước. Ban ngày (06:00–21:59): chờ 15 giây; ban đêm (22:00–05:59): chờ 90 giây sau khi lượt trước kết thúc. Không chạy chồng lượt; xung đột được giữ nguyên.", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     syncTestStatus?.let { status ->

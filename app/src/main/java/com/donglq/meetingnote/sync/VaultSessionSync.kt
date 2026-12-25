@@ -23,8 +23,14 @@ import com.donglq.meetingnote.security.VaultCrypto
 import com.donglq.meetingnote.sync.provider.OneDriveGraphStorageProvider
 import com.donglq.meetingnote.sync.provider.GraphDeltaCatalogStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -690,7 +696,15 @@ internal class VaultSessionSync(
                             restored.audioUri.toString(), restored.transcript
                         )
                     }
-                    .onFailure { failed++ }
+                    .onFailure { error ->
+                        failed++
+                        val reason = error.localizedMessage
+                            ?.takeIf { it.isNotBlank() }
+                            ?: error.javaClass.simpleName
+                        onDiagnostic(
+                            "Không khôi phục được phiên Vault …${sessionId.takeLast(8)}: $reason"
+                        )
+                    }
             }
             if (refreshed > 0 || consolidated > 0) {
                 onDiagnostic("Đã cập nhật $refreshed phiên từ bản OneDrive mới hơn; hợp nhất an toàn $consolidated bản ghi trùng audio.")
@@ -1064,79 +1078,112 @@ internal class VaultSessionSync(
     ): List<RemoteManifest> {
         remoteManifestSnapshot?.let { return it }
         val found = mutableListOf<RemoteManifest>()
+        val candidates = mutableListOf<Pair<com.donglq.meetingnote.sync.provider.RemoteObject, String>>()
         var skippedLargeLegacyObjects = 0
         val objects = getRemoteObjectSnapshot(provider)
         val cacheScope = provider.deltaScope()
         val keyFingerprint = sha256Hex(key)
         var parsedManifestCacheHits = 0
+
+        // Reuse parsed manifests immediately; fetch/decrypt cache misses with a small
+        // bounded worker pool instead of making hundreds of serial Graph round trips.
         for (remote in objects) {
             if (!shouldContinueAutoSync()) throw kotlinx.coroutines.CancellationException("Auto Sync đã tắt.")
-            // New-format chunks and deletion markers are never manifests.
             if (remote.objectId.startsWith("c_") || remote.objectId.startsWith("d_")) continue
-            // Probe only small legacy objects during routine background sync.
             if (!remote.objectId.startsWith("m_") && remote.sizeBytes > LEGACY_MANIFEST_PROBE_LIMIT_BYTES) {
                 skippedLargeLegacyObjects++
                 continue
             }
-            val parsedCacheKey = remoteMetadataCacheKey(cacheScope, keyFingerprint, remote.objectId)
-            val parsedManifest = parsedManifestCache.get(parsedCacheKey, remote.revision)
-            if (parsedManifest != null) {
-                found += parsedManifest.copy(remote = remote)
+            val cacheKey = remoteMetadataCacheKey(cacheScope, keyFingerprint, remote.objectId)
+            val cached = parsedManifestCache.get(cacheKey, remote.revision)
+            if (cached != null) {
+                found += cached.copy(remote = remote)
                 parsedManifestCacheHits++
-                continue
-            }
-            val cachedCiphertext = readCachedManifestCiphertext(remote)
-            var encrypted = cachedCiphertext ?: provider.downloadObject(remote.objectId)
-            var usedCachedCiphertext = cachedCiphertext != null
-            val plain = try {
-                VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
-            } catch (_: Exception) {
-                encrypted.fill(0)
-                if (cachedCiphertext == null) continue
-                onDiagnostic("Vault: Cache manifest không hợp lệ; tải lại object …${remote.objectId.takeLast(8)}.")
-                usedCachedCiphertext = false
-                encrypted = provider.downloadObject(remote.objectId)
-                try {
-                    VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
-                } catch (_: Exception) {
-                    encrypted.fill(0)
-                    continue
-                }
-            }
-            if (!usedCachedCiphertext) {
-                runCatching { writeCachedManifestCiphertext(remote, encrypted) }
-                    .onFailure { onDiagnostic("Vault: Không lưu được cache manifest; vẫn tiếp tục đồng bộ.") }
-            }
-            encrypted.fill(0)
-            try {
-                if (plain.size <= MANIFEST_MAGIC.size ||
-                    !plain.copyOfRange(0, MANIFEST_MAGIC.size).contentEquals(MANIFEST_MAGIC)
-                ) continue
-                val manifest = JSONObject(
-                    String(plain, MANIFEST_MAGIC.size, plain.size - MANIFEST_MAGIC.size, Charsets.UTF_8)
-                )
-                val format = manifest.optString("format")
-                if (format != "MN-SESSION-1" && format != "MN-SESSION-2") continue
-                val sessionId = manifest.optString("sessionId").takeIf { it.isNotBlank() }
-                    ?: remote.objectId
-                val revision = manifest.optLong("revision", 1L).coerceAtLeast(1L)
-                val updatedAt = maxOf(
-                    manifest.optLong("updatedAt", 0L),
-                    remote.modifiedAtEpochMillis ?: 0L
-                )
-                val parsed = RemoteManifest(remote, manifest, sessionId, revision, updatedAt)
-                parsedManifestCache.put(parsedCacheKey, remote.revision, parsed)
-                found += parsed
-            } catch (_: Exception) {
-                // Ignore malformed or unrelated encrypted objects without exposing contents.
-            } finally {
-                plain.fill(0)
+            } else {
+                candidates += remote to cacheKey
             }
         }
+
+        if (candidates.isNotEmpty()) {
+            onDiagnostic("Vault: Đang xử lý ${candidates.size} manifest chưa có cache; tối đa 8 lượt tải song song.")
+            val completed = AtomicInteger(0)
+            val permits = Semaphore(8)
+            val parsed = coroutineScope {
+                candidates.map { (remote, parsedCacheKey) ->
+                    async(Dispatchers.IO) {
+                        permits.withPermit {
+                            try {
+                                if (!shouldContinueAutoSync()) {
+                                    throw kotlinx.coroutines.CancellationException("Auto Sync đã tắt.")
+                                }
+                                val cachedCiphertext = readCachedManifestCiphertext(remote)
+                                var encrypted = cachedCiphertext ?: provider.downloadObject(remote.objectId)
+                                var usedCachedCiphertext = cachedCiphertext != null
+                                val plain = try {
+                                    VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
+                                } catch (_: Exception) {
+                                    encrypted.fill(0)
+                                    if (cachedCiphertext == null) return@withPermit null
+                                    encrypted = provider.downloadObject(remote.objectId)
+                                    usedCachedCiphertext = false
+                                    try {
+                                        VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
+                                    } catch (_: Exception) {
+                                        encrypted.fill(0)
+                                        return@withPermit null
+                                    }
+                                }
+                                if (!usedCachedCiphertext) {
+                                    runCatching { writeCachedManifestCiphertext(remote, encrypted) }
+                                }
+                                encrypted.fill(0)
+                                val item = try {
+                                    if (plain.size <= MANIFEST_MAGIC.size ||
+                                        !plain.copyOfRange(0, MANIFEST_MAGIC.size).contentEquals(MANIFEST_MAGIC)
+                                    ) {
+                                        null
+                                    } else {
+                                        val manifest = JSONObject(
+                                            String(plain, MANIFEST_MAGIC.size, plain.size - MANIFEST_MAGIC.size, Charsets.UTF_8)
+                                        )
+                                        val format = manifest.optString("format")
+                                        if (format != "MN-SESSION-1" && format != "MN-SESSION-2") {
+                                            null
+                                        } else {
+                                            val sessionId = manifest.optString("sessionId").takeIf { it.isNotBlank() }
+                                                ?: remote.objectId
+                                            val revision = manifest.optLong("revision", 1L).coerceAtLeast(1L)
+                                            val updatedAt = maxOf(
+                                                manifest.optLong("updatedAt", 0L),
+                                                remote.modifiedAtEpochMillis ?: 0L
+                                            )
+                                            RemoteManifest(remote, manifest, sessionId, revision, updatedAt)
+                                        }
+                                    }
+                                } catch (_: Exception) {
+                                    null
+                                } finally {
+                                    plain.fill(0)
+                                }
+                                if (item != null) parsedManifestCache.put(parsedCacheKey, remote.revision, item)
+                                item
+                            } finally {
+                                val count = completed.incrementAndGet()
+                                if (count == 1 || count % 50 == 0 || count == candidates.size) {
+                                    onDiagnostic("Vault: Đã xử lý $count/${candidates.size} manifest cache miss.")
+                                }
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+            found.addAll(parsed.filterNotNull())
+        }
+
         if (skippedLargeLegacyObjects > 0) {
             onDiagnostic("Vault: Bỏ qua $skippedLargeLegacyObjects object Vault đời cũ dung lượng lớn trong quét nền.")
         }
-        onDiagnostic("Vault: Đã nhận diện ${found.size} manifest; cache eTag dùng lại $parsedManifestCacheHits manifest; bỏ qua $skippedLargeLegacyObjects object legacy lớn.")
+        onDiagnostic("Vault: Đã nhận diện ${found.size} manifest; cache eTag dùng lại $parsedManifestCacheHits manifest; tải/giải mã mới ${candidates.size}; bỏ qua $skippedLargeLegacyObjects object legacy lớn.")
         return found.toList().also { remoteManifestSnapshot = it }
     }
 
