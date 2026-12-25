@@ -145,6 +145,19 @@ internal fun classifyLocalTombstoneMatch(
     return LocalTombstoneAction.NONE
 }
 
+
+/** Apply the same identity rule to remote manifests as to local records. */
+internal fun isSessionCoveredByDeletionTombstone(
+    sessionId: String,
+    fingerprint: String,
+    tombstone: DeletedSessionStore.Tombstone
+): Boolean = classifyLocalTombstoneMatch(
+    localSessionId = sessionId,
+    localFingerprint = fingerprint,
+    tombstoneSessionId = tombstone.sessionId,
+    tombstoneFingerprint = tombstone.fingerprint
+) == LocalTombstoneAction.DELETE
+
 /**
  * Merge a weaker copy of a deletion marker without discarding identity fields
  * already learned locally. In particular, an old cloud marker with the same
