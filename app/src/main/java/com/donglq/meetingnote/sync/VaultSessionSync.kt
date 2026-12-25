@@ -909,6 +909,9 @@ internal class VaultSessionSync(
         var remoteMarkerCount = 0
         var publishedMarkerCount = 0
         val remoteObjects = getRemoteObjectSnapshot(provider)
+        val cacheScope = provider.deltaScope()
+        val keyFingerprint = sha256Hex(key)
+        var parsedMarkerCacheHits = 0
         for (remote in remoteObjects) {
             // Typed IDs let us skip audio chunks and session manifests here.
             // Legacy untyped IDs can also be 2 MiB audio chunks. Deletion markers
@@ -918,6 +921,24 @@ internal class VaultSessionSync(
             // download untyped legacy objects here: they may be large encrypted
             // manifests/audio fragments and are not deletion markers.
             if (!remote.objectId.startsWith("d_")) continue
+            val parsedCacheKey = remoteMetadataCacheKey(cacheScope, keyFingerprint, remote.objectId)
+            val parsedMarker = parsedDeletionMarkerCache.get(parsedCacheKey, remote.revision)
+            if (parsedMarker != null) {
+                remoteMarkers += DeletionMarkerIdentity(
+                    parsedMarker.sessionId, parsedMarker.uriHash, parsedMarker.fingerprint
+                )
+                remoteMarkerCount++
+                parsedMarkerCacheHits++
+                if (parsedMarker.sessionId.isNotBlank()) remoteDeletedIds += parsedMarker.sessionId
+                if (parsedMarker.fingerprint.isNotBlank()) remoteDeletedFingerprints += parsedMarker.fingerprint
+                DeletedSessionStore.add(app, DeletedSessionStore.Tombstone(
+                    sessionId = parsedMarker.sessionId,
+                    uriHash = parsedMarker.uriHash,
+                    deletedAt = parsedMarker.deletedAt,
+                    fingerprint = parsedMarker.fingerprint
+                ))
+                continue
+            }
             val cachedCiphertext = readCachedManifestCiphertext(remote)
             var encrypted = cachedCiphertext ?: provider.downloadObject(remote.objectId)
             var usedCachedCiphertext = cachedCiphertext != null
@@ -955,14 +976,20 @@ internal class VaultSessionSync(
                 // Preserve URI-only legacy markers too. They cannot match a remote
                 // manifest alias, but dropping them would lose deletion history.
                 if (sessionId.isBlank() && fingerprint.isBlank() && uriHash.isBlank()) continue
+                val deletedAt = marker.optLong("deletedAt", remote.modifiedAtEpochMillis ?: System.currentTimeMillis())
                 remoteMarkers += DeletionMarkerIdentity(sessionId, uriHash, fingerprint)
                 remoteMarkerCount++
+                parsedDeletionMarkerCache.put(
+                    parsedCacheKey,
+                    remote.revision,
+                    CachedDeletionMarker(sessionId, uriHash, fingerprint, deletedAt)
+                )
                 if (sessionId.isNotBlank()) remoteDeletedIds += sessionId
                 if (fingerprint.isNotBlank()) remoteDeletedFingerprints += fingerprint
                 DeletedSessionStore.add(app, DeletedSessionStore.Tombstone(
                     sessionId = sessionId,
                     uriHash = uriHash,
-                    deletedAt = marker.optLong("deletedAt", remote.modifiedAtEpochMillis ?: System.currentTimeMillis()),
+                    deletedAt = deletedAt,
                     fingerprint = fingerprint
                 ))
             } catch (_: Exception) {
@@ -1017,7 +1044,7 @@ internal class VaultSessionSync(
         if (remoteDeletedIds.isNotEmpty()) {
             onDiagnostic("Đã phát hành/nhận dấu xóa cho ${remoteDeletedIds.size} phiên; chưa dọn object dữ liệu OneDrive trong luồng đồng bộ chính.")
         }
-        onDiagnostic("Dấu xóa Vault: đọc $remoteMarkerCount marker từ OneDrive; phát hành $publishedMarkerCount marker mới/bổ sung; nhận diện ${remoteDeletedIds.size} sessionId và ${remoteDeletedFingerprints.size} fingerprint.")
+        onDiagnostic("Dấu xóa Vault: đọc $remoteMarkerCount marker từ OneDrive ($parsedMarkerCacheHits dùng cache eTag); phát hành $publishedMarkerCount marker mới/bổ sung; nhận diện ${remoteDeletedIds.size} sessionId và ${remoteDeletedFingerprints.size} fingerprint.")
         deletionTombstonesSynchronized = true
     }
 
@@ -1040,6 +1067,9 @@ internal class VaultSessionSync(
         val found = mutableListOf<RemoteManifest>()
         var skippedLargeLegacyObjects = 0
         val objects = getRemoteObjectSnapshot(provider)
+        val cacheScope = provider.deltaScope()
+        val keyFingerprint = sha256Hex(key)
+        var parsedManifestCacheHits = 0
         for (remote in objects) {
             if (!shouldContinueAutoSync()) throw kotlinx.coroutines.CancellationException("Auto Sync đã tắt.")
             // New-format chunks and deletion markers are never manifests.
@@ -1047,6 +1077,13 @@ internal class VaultSessionSync(
             // Probe only small legacy objects during routine background sync.
             if (!remote.objectId.startsWith("m_") && remote.sizeBytes > LEGACY_MANIFEST_PROBE_LIMIT_BYTES) {
                 skippedLargeLegacyObjects++
+                continue
+            }
+            val parsedCacheKey = remoteMetadataCacheKey(cacheScope, keyFingerprint, remote.objectId)
+            val parsedManifest = parsedManifestCache.get(parsedCacheKey, remote.revision)
+            if (parsedManifest != null) {
+                found += parsedManifest.copy(remote = remote)
+                parsedManifestCacheHits++
                 continue
             }
             val cachedCiphertext = readCachedManifestCiphertext(remote)
@@ -1088,7 +1125,9 @@ internal class VaultSessionSync(
                     manifest.optLong("updatedAt", 0L),
                     remote.modifiedAtEpochMillis ?: 0L
                 )
-                found += RemoteManifest(remote, manifest, sessionId, revision, updatedAt)
+                val parsed = RemoteManifest(remote, manifest, sessionId, revision, updatedAt)
+                parsedManifestCache.put(parsedCacheKey, remote.revision, parsed)
+                found += parsed
             } catch (_: Exception) {
                 // Ignore malformed or unrelated encrypted objects without exposing contents.
             } finally {
@@ -1098,7 +1137,7 @@ internal class VaultSessionSync(
         if (skippedLargeLegacyObjects > 0) {
             onDiagnostic("Vault: Bỏ qua $skippedLargeLegacyObjects object Vault đời cũ dung lượng lớn trong quét nền.")
         }
-        onDiagnostic("Vault: Đã nhận diện ${found.size} manifest; bỏ qua $skippedLargeLegacyObjects object legacy lớn.")
+        onDiagnostic("Vault: Đã nhận diện ${found.size} manifest; cache eTag dùng lại $parsedManifestCacheHits manifest; bỏ qua $skippedLargeLegacyObjects object legacy lớn.")
         return found.toList().also { remoteManifestSnapshot = it }
     }
 
@@ -1221,6 +1260,8 @@ internal class VaultSessionSync(
                 remoteObjectSnapshot = null
                 remoteManifestSnapshot = null
                 deletionTombstonesSynchronized = false
+                parsedManifestCache.clear()
+                parsedDeletionMarkerCache.clear()
                 onDiagnostic("Đã xóa Vault từ xa và dữ liệu cuộc họp cục bộ; danh mục Delta trong bộ nhớ sẽ được làm mới ở lượt đồng bộ tiếp theo.")
                 VaultResetReport(remoteDeleted, localFilesDeleted, exportedNotesDeleted)
             } finally {
@@ -1553,6 +1594,13 @@ internal class VaultSessionSync(
         val updatedAt: Long
     )
 
+    private data class CachedDeletionMarker(
+        val sessionId: String,
+        val uriHash: String,
+        val fingerprint: String,
+        val deletedAt: Long
+    )
+
     private fun fingerprintForLocalSession(session: com.donglq.meetingnote.SavedMeetingSession): String? {
         val audio = runCatching {
             app.contentResolver.openInputStream(Uri.parse(session.audioUri))?.use { it.readBytes() }
@@ -1720,6 +1768,18 @@ internal class VaultSessionSync(
     }
 
     companion object {
+        // Parsed metadata is retained only in process memory. It is keyed by Vault
+        // scope + key fingerprint + object ID and reused only for the same Graph eTag.
+        // Full manifests are already needed by the active sync flow; no plaintext is
+        // written to disk by this optimization.
+        private val parsedManifestCache = EtagSnapshotCache<RemoteManifest>(maxEntries = 512)
+        private val parsedDeletionMarkerCache = EtagSnapshotCache<CachedDeletionMarker>(maxEntries = 512)
+
+        private fun remoteMetadataCacheKey(scope: String, keyFingerprint: String, objectId: String): String =
+            MessageDigest.getInstance("SHA-256")
+                .digest("$scope|$keyFingerprint|$objectId".toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+
         private const val CHUNK_BYTES = 2 * 1024 * 1024
         private const val LEGACY_MANIFEST_PROBE_LIMIT_BYTES = 1024 * 1024L
         private val CHUNK_MAGIC = "MNCHUNK1".toByteArray(Charsets.US_ASCII)
