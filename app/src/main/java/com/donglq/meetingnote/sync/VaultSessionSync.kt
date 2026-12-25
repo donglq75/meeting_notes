@@ -937,9 +937,9 @@ internal class VaultSessionSync(
                     val transcript = readTranscriptDraft(session.audioUri)
                     setOf(
                         sessionFingerprint(audio, workspace, transcript),
-                        // A pre-canonical fingerprint may differ only because the old
-                        // serializer followed map iteration order. Verify that form too
-                        // before treating a matching remote tombstone as a true deletion.
+                        // Preserve whole-note deletion behavior across the annotation-ID
+                        // migration: old tombstones may carry either historical serializer.
+                        sessionFingerprint(audio, workspace, transcript, preIdentityWorkspace = true),
                         sessionFingerprint(audio, workspace, transcript, legacyWorkspaceOrder = true)
                     )
                 } finally {

@@ -3208,9 +3208,9 @@ internal fun mergeAdjacentMarkupRanges(
     val retained = existing.filterNot {
         it.colorHex == incoming.colorHex && rangesTouchAcrossWhitespace(it.start, it.end, start, end, transcriptText)
     }
-    val retainedIdentity = mergeable.firstOrNull { rangesTouchAcrossWhitespace(it.start, it.end, start, end, transcriptText) }?.id
-        ?: incoming.id
-    return (retained + TranscriptHighlight(start, end, incoming.colorHex, retainedIdentity))
+    // A merged range is a new logical object. The caller records every consumed
+    // range ID in the deletion ledger so a stale remote copy cannot win by ID.
+    return (retained + TranscriptHighlight(start, end, incoming.colorHex, incoming.id))
         .sortedWith(compareBy<TranscriptHighlight> { it.start }.thenBy { it.end })
 }
 
@@ -3222,7 +3222,9 @@ internal fun eraseMarkupRange(
     else buildList {
         val keepLeft = item.start < eraseStart
         val keepRight = item.end > eraseEnd
-        if (keepLeft) add(item.copy(end = eraseStart))
-        if (keepRight) add(item.copy(start = eraseEnd, id = if (keepLeft) newNoteItemId() else item.id))
+        // Any changed range gets a fresh identity. The old ID is tombstoned by
+        // MainActivity, preventing a concurrent unedited remote range from returning.
+        if (keepLeft) add(item.copy(end = eraseStart, id = newNoteItemId()))
+        if (keepRight) add(item.copy(start = eraseEnd, id = newNoteItemId()))
     }
 }.filter { it.end > it.start }.sortedBy { it.start }
