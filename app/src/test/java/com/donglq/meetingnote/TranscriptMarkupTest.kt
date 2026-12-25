@@ -17,12 +17,11 @@ class TranscriptMarkupTest {
         assertNull(snapTranscriptSelectionToWords("xin chào", 2, 2))
     }
 
-    @Test fun adjacentSameColorHighlightsMerge() {
-        val existing = listOf(TranscriptHighlight(0, 4, "#3988E8"))
-        assertEquals(
-            listOf(TranscriptHighlight(0, 8, "#3988E8")),
-            mergeAdjacentMarkupRanges(existing, TranscriptHighlight(4, 8, "#3988E8"))
-        )
+    @Test fun adjacentSameColorHighlightsMergeAndRetainOneStableIdentity() {
+        val existing = listOf(TranscriptHighlight(0, 4, "#3988E8", "left-id"))
+        val merged = mergeAdjacentMarkupRanges(existing, TranscriptHighlight(4, 8, "#3988E8", "right-id"))
+        assertEquals(1, merged.size)
+        assertEquals(TranscriptHighlight(0, 8, "#3988E8", "left-id"), merged.single())
     }
 
     @Test fun overlappingDifferentColorHighlightsRemainSeparate() {
@@ -38,33 +37,33 @@ class TranscriptMarkupTest {
 
     @Test fun adjacentPencilRangesMergeWithoutTouchingHighlights() {
         val existing = listOf(
-            TranscriptHighlight(0, 3, "__STRIKE__"),
-            TranscriptHighlight(0, 6, "#3988E8")
+            TranscriptHighlight(0, 3, "__STRIKE__", "stroke-id"),
+            TranscriptHighlight(0, 6, "#3988E8", "highlight-id")
         )
         assertEquals(
             listOf(
-                TranscriptHighlight(0, 6, "#3988E8"),
-                TranscriptHighlight(0, 7, "__STRIKE__")
+                TranscriptHighlight(0, 6, "#3988E8", "highlight-id"),
+                TranscriptHighlight(0, 7, "__STRIKE__", "stroke-id")
             ),
-            mergeAdjacentMarkupRanges(existing, TranscriptHighlight(3, 7, "__STRIKE__"))
+            mergeAdjacentMarkupRanges(existing, TranscriptHighlight(3, 7, "__STRIKE__", "new-stroke-id"))
         )
     }
 
     @Test fun highlightsAcrossNewlineMergeIntoOneRange() {
         val text = "ý kiến đầu\ný kiến sau"
-        val existing = listOf(TranscriptHighlight(0, 10, "#3988E8"))
+        val existing = listOf(TranscriptHighlight(0, 10, "#3988E8", "original-id"))
         assertEquals(
-            listOf(TranscriptHighlight(0, text.length, "#3988E8")),
-            mergeAdjacentMarkupRanges(existing, TranscriptHighlight(11, text.length, "#3988E8"), text)
+            listOf(TranscriptHighlight(0, text.length, "#3988E8", "original-id")),
+            mergeAdjacentMarkupRanges(existing, TranscriptHighlight(11, text.length, "#3988E8", "incoming-id"), text)
         )
     }
 
-    @Test fun erasingStrokeRemovesOnlyCoveredMarkupAndKeepsFragments() {
-        val existing = listOf(TranscriptHighlight(0, 10, "#3988E8"))
-        assertEquals(
-            listOf(TranscriptHighlight(0, 3, "#3988E8"), TranscriptHighlight(7, 10, "#3988E8")),
-            eraseMarkupRange(existing, 3, 7)
-        )
+    @Test fun erasingStrokeRemovesOnlyCoveredMarkupAndGivesSplitFragmentsDistinctIds() {
+        val existing = listOf(TranscriptHighlight(0, 10, "#3988E8", "original-id"))
+        val fragments = eraseMarkupRange(existing, 3, 7)
+        assertEquals(listOf(0 to 3, 7 to 10), fragments.map { it.start to it.end })
+        assertEquals("original-id", fragments.first().id)
+        org.junit.Assert.assertNotEquals(fragments.first().id, fragments.last().id)
     }
 
     @Test fun erasingStrokeRemovesFullyCoveredPencilAndHighlight() {

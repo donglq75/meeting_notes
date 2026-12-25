@@ -13,6 +13,10 @@ class SessionFingerprintCompatibilityTest {
         assertTrue(matchesStoredSessionFingerprint("legacy", "canonical", "legacy"))
     }
 
+    @Test fun acceptsPreIdentityCanonicalFingerprint() {
+        assertTrue(matchesStoredSessionFingerprint("pre-identity", "canonical", "legacy", "pre-identity"))
+    }
+
     @Test fun acceptsFingerprintlessLegacyManifest() {
         assertTrue(matchesStoredSessionFingerprint("", "canonical", "legacy"))
     }
