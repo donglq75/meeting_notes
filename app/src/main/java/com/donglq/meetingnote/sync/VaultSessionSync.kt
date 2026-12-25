@@ -25,7 +25,6 @@ import com.donglq.meetingnote.sync.provider.GraphDeltaCatalogStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -118,7 +117,7 @@ internal class VaultSessionSync(
         audioName: String,
         workspace: MeetingWorkspace,
         transcript: List<TranscriptSegment>
-    ): String = VaultOperationCoordinator.mutex.withLock {
+    ): String = VaultOperationCoordinator.withMeasuredLock("upload", onDiagnostic) {
         withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập kho mã hóa." }
         val audio = app.contentResolver.openInputStream(audioUri)?.use { it.readBytes() }
@@ -357,7 +356,7 @@ internal class VaultSessionSync(
         }
     }
 
-    suspend fun restore(preferredAudioUri: String? = null, targetSessionId: String? = null): RestoredSession = VaultOperationCoordinator.mutex.withLock { withContext(Dispatchers.IO) {
+    suspend fun restore(preferredAudioUri: String? = null, targetSessionId: String? = null): RestoredSession = VaultOperationCoordinator.withMeasuredLock("restore", onDiagnostic) { withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val localMetadata = preferredAudioUri?.let { readSyncMetadata(it)
             ?: error("Thiết bị chưa có định danh đồng bộ cho phiên họp này.") }
@@ -712,7 +711,7 @@ internal class VaultSessionSync(
     /**
      * Read-only local-to-Vault link diagnostics. Meeting titles and filenames stay on device.
      */
-    suspend fun inspectVaultLinks(): List<VaultLinkGroup> = VaultOperationCoordinator.mutex.withLock { withContext(Dispatchers.IO) {
+    suspend fun inspectVaultLinks(): List<VaultLinkGroup> = VaultOperationCoordinator.withMeasuredLock("inspect-links", onDiagnostic) { withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
         val provider = graphProvider
@@ -1220,7 +1219,7 @@ internal class VaultSessionSync(
      * Candidate metadata probing has a strict aggregate 16 MiB budget.
      */
     /** Full destructive reset: delete every remote Vault object, then app-owned local meeting data. */
-    suspend fun resetAllMeetingData(): VaultResetReport = VaultOperationCoordinator.mutex.withLock {
+    suspend fun resetAllMeetingData(): VaultResetReport = VaultOperationCoordinator.withMeasuredLock("reset-all-data", onDiagnostic) {
         withContext(Dispatchers.IO) {
             val provider = graphProvider
             var remoteDeleted = 0
@@ -1270,7 +1269,7 @@ internal class VaultSessionSync(
         }
     }
 
-    suspend fun inspectVaultInventory(): VaultInventoryReport = VaultOperationCoordinator.mutex.withLock { withContext(Dispatchers.IO) {
+    suspend fun inspectVaultInventory(): VaultInventoryReport = VaultOperationCoordinator.withMeasuredLock("inspect-inventory", onDiagnostic) { withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
         val provider = graphProvider
@@ -1367,7 +1366,7 @@ internal class VaultSessionSync(
      * Compares decrypted audio bytes plus encrypted workspace/transcript payloads;
      * no plaintext leaves this device and no cloud object is modified.
      */
-    suspend fun inspectVaultConflicts(): List<VaultConflictReport> = VaultOperationCoordinator.mutex.withLock { withContext(Dispatchers.IO) {
+    suspend fun inspectVaultConflicts(): List<VaultConflictReport> = VaultOperationCoordinator.withMeasuredLock("inspect-conflicts", onDiagnostic) { withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
         val key = vault.unlockOnThisDevice()
         val provider = graphProvider
@@ -1465,7 +1464,7 @@ internal class VaultSessionSync(
         }
     }
 
-    suspend fun hasRemoteUpdate(audioUri: String): Boolean = VaultOperationCoordinator.mutex.withLock {
+    suspend fun hasRemoteUpdate(audioUri: String): Boolean = VaultOperationCoordinator.withMeasuredLock("check-remote-update", onDiagnostic) {
         withContext(Dispatchers.IO) {
             val local = readSyncMetadata(audioUri) ?: return@withContext false
             check(vault.hasVault()) { "Thiết bị chưa thiết lập kho mã hóa." }
