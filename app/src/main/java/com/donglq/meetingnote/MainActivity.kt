@@ -367,7 +367,9 @@ class MainActivity : ComponentActivity() {
                                         ?.takeIf { it.isNotBlank() }
                                         ?: error.javaClass.simpleName
                                     if (message.contains("thiết bị khác", ignoreCase = true) ||
-                                        message.contains("phiên bản Vault", ignoreCase = true)) {
+                                        message.contains("phiên bản Vault", ignoreCase = true) ||
+                                        message.contains("không khớp nhánh OneDrive", ignoreCase = true) ||
+                                        message.contains("transcript có các đoạn sửa khác nhau", ignoreCase = true)) {
                                         conflicts++
                                         runOnUiThread {
                                             onProgress("Xung đột khi xử lý phiên cục bộ ${index + 1}/${sessions.size}: $message")
