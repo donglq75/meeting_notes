@@ -249,15 +249,25 @@ internal class VaultSessionSync(
                         workspaceFromJson(item.manifest.optJSONObject("workspace") ?: JSONObject())
                     }
                     val remoteTranscripts = verifiedHeads.map { (item, _) -> transcriptFromManifest(item) }
-                    effectiveTranscript = mergeCompatibleTranscripts(listOf(effectiveTranscript) + remoteTranscripts)
-                        ?: run {
-                            onDiagnostic(
-                                "Không thể hợp nhất phiên …${localMeta.sessionId.takeLast(8)}: transcript có các đoạn sửa khác nhau; giữ nguyên dữ liệu hai phía."
-                            )
-                            throw IllegalStateException(
-                                "Transcript trên thiết bị khác nội dung và không phải bản đầy đủ hơn; đã dừng hợp nhất để bảo toàn dữ liệu."
-                            )
-                        }
+                    val mergedTranscript = mergeCompatibleTranscripts(listOf(effectiveTranscript) + remoteTranscripts)
+                    if (mergedTranscript != null) {
+                        effectiveTranscript = mergedTranscript
+                    } else if (remoteTranscripts.any { it == effectiveTranscript }) {
+                        // The local transcript is byte-for-byte represented by at least one
+                        // authenticated remote head. Other remote heads contain divergent
+                        // transcript edits, so do not choose between them; retain the known
+                        // local version and still merge the independent workspace annotations.
+                        onDiagnostic(
+                            "Transcript có nhiều nhánh sửa khác nhau ở phiên …${localMeta.sessionId.takeLast(8)}, nhưng transcript trên thiết bị khớp một nhánh OneDrive; giữ nguyên transcript và chỉ hợp nhất workspace."
+                        )
+                    } else {
+                        onDiagnostic(
+                            "Không thể hợp nhất phiên …${localMeta.sessionId.takeLast(8)}: transcript có các đoạn sửa khác nhau; giữ nguyên dữ liệu hai phía."
+                        )
+                        throw IllegalStateException(
+                            "Transcript trên thiết bị không khớp nhánh OneDrive nào; đã dừng hợp nhất để bảo toàn dữ liệu."
+                        )
+                    }
                     effectiveWorkspace = mergeWorkspaceVariants(listOf(effectiveWorkspace) + remoteWorkspaces)
                     fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
                     onDiagnostic(
