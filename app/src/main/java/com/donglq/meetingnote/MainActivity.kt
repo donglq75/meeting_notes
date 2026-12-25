@@ -3069,7 +3069,7 @@ private fun transcriptDraftFile(context: android.content.Context, audio: AudioSe
 private fun saveTranscriptDraft(context: android.content.Context, audio: AudioSelection, segments: List<TranscriptSegment>) {
     val file = transcriptDraftFile(context, audio)
     val existingCreatedAt = runCatching {
-        if (file.isFile) JSONObject(file.readText(Charsets.UTF_8)).optLong("createdAt", 0L) else 0L
+        if (file.isFile) JSONObject(readAtomicText(file)).optLong("createdAt", 0L) else 0L
     }.getOrDefault(0L)
     val createdAt = existingCreatedAt.takeIf { it > 0L }
         ?: meetingCreatedAt(audio.name, audio.uri.toString()).takeIf { it > 0L }
@@ -3090,8 +3090,8 @@ private fun saveTranscriptDraft(context: android.content.Context, audio: AudioSe
             }
         })
     val serialized = root.toString()
-    if (!file.isFile || file.readText(Charsets.UTF_8) != serialized) {
-        file.writeText(serialized, Charsets.UTF_8)
+    if (!file.isFile || runCatching { readAtomicText(file) }.getOrNull() != serialized) {
+        writeAtomicText(file, serialized)
     }
 }
 
@@ -3099,7 +3099,7 @@ private fun loadTranscriptDraft(context: android.content.Context, audio: AudioSe
     val file = transcriptDraftFile(context, audio)
     if (!file.isFile) return null
     return try {
-        val root = JSONObject(file.readText(Charsets.UTF_8))
+        val root = JSONObject(readAtomicText(file))
         if (root.optString("audioUri") != audio.uri.toString()) return null
         val items = root.optJSONArray("segments") ?: return null
         buildList {
