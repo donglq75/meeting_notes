@@ -737,7 +737,6 @@ private fun MeetingNoteHome(
     var recordingError by remember { mutableStateOf<String?>(null) }
     var isRecognizing by remember { mutableStateOf(false) }
     var asrProgress by remember { mutableStateOf(0f) }
-    var transcriptText by remember { mutableStateOf("") }
     var activeWorkspacePage by rememberSaveable { mutableStateOf("workspace") }
     BackHandler(enabled = activeWorkspacePage != "workspace") {
         activeWorkspacePage = "workspace"
@@ -771,6 +770,9 @@ private fun MeetingNoteHome(
     var learnedPhrases by remember { mutableStateOf<List<AsrLearningStore.LearnedPhrase>>(emptyList()) }
     var sourcePreviewText by remember { mutableStateOf("") }
     var transcriptSegments by remember { mutableStateOf<List<TranscriptSegment>>(emptyList()) }
+    // Transcript text is derived from the recognized/saved segments, so the
+    // original-text panel cannot drift away from the segment list.
+    val transcriptText = remember(transcriptSegments) { formatTranscriptSegments(transcriptSegments) }
     // Invalidates an in-flight draft restore if a newer ASR pass starts first.
     var transcriptLoadGeneration by remember { mutableStateOf(0) }
     var transcriptStatus by remember { mutableStateOf<String?>(null) }
@@ -1024,7 +1026,6 @@ private fun MeetingNoteHome(
         // Opening an existing meeting is a read operation, not an edit.
         // Suppress the initial AutoSync upload until a real user edit occurs.
         suppressAutoUploadForUri = audioKey
-        transcriptText = ""
         transcriptFieldValue = TextFieldValue("")
         transcriptSegments = emptyList()
         transcriptHighlights = emptyList()
@@ -1060,8 +1061,6 @@ private fun MeetingNoteHome(
             hiddenTranscriptRanges = workspace.hiddenTranscriptRanges
             deletedAnnotationIds = workspace.deletedAnnotationIds
             transcriptSegments = draft.orEmpty()
-            transcriptText = formatTranscriptSegments(transcriptSegments)
-            transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights, if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges))
             transcriptStatus = when {
                 !draft.isNullOrEmpty() -> "Đã mở phụ đề đã lưu trên thiết bị."
                 audio.uri.scheme == "file" && audio.uri.path?.let { File(it).exists() } == true ->
@@ -1193,8 +1192,7 @@ private fun MeetingNoteHome(
             recordingError = null
             transcriptError = null
             transcriptStatus = null
-            transcriptText = ""
-            transcriptSegments = emptyList()
+                transcriptSegments = emptyList()
         }
     }
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -1805,7 +1803,6 @@ private fun MeetingNoteHome(
                                 hiddenTranscriptRanges = rebasedHiddenRanges
                                 personalReviewNotes = rebasedPersonalNotes
                                 transcriptSegments = result.segments
-                                transcriptText = regeneratedText
                                 transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(regeneratedText, rebasedHighlights, if (showHiddenTranscript) emptyList() else rebasedHiddenRanges))
                                 withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
                                 transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng."
@@ -2009,10 +2006,16 @@ private fun MeetingNoteHome(
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
-    if (showRecordReminder && !isRecording && !isRecordingPaused) {
+    // Keep the build-#700 placement: the floating shortcut belongs to the
+    // outer BoxWithConstraints scope, not a nested fillMaxSize overlay.
+    AnimatedVisibility(
+        visible = showRecordReminder && !isRecording && !isRecordingPaused,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
+        enter = fadeIn() + scaleIn(initialScale = 0.72f),
+        exit = shrinkOut() + fadeOut()
+    ) {
         Surface(
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp).size(112.dp).clickable {
+            modifier = Modifier.size(112.dp).clickable {
                 if (!isRecognizing) microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO)
             },
             shape = CircleShape,
@@ -2097,8 +2100,6 @@ private fun MeetingNoteHome(
             }        }
     }
 
-    }
-
     if (showLearningDialog) {
         AlertDialog(
             onDismissRequest = { showLearningDialog = false },
@@ -2156,8 +2157,6 @@ private fun MeetingNoteHome(
                         if (segmentChanged) {
                             markSessionEdited()
                             transcriptSegments = correctedSegments
-                            transcriptText = formatTranscriptSegments(correctedSegments)
-                            transcriptFieldValue = TextFieldValue(transcriptText)
                         }
                         scope.launch {
                             runCatching {
