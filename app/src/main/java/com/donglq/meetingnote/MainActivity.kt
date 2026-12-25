@@ -281,6 +281,7 @@ class MainActivity : ComponentActivity() {
         val shouldContinueSync = { forceManual || shouldContinueAutoSyncNow() }
         if (!shouldContinueSync()) {
             onProgress("Tự đồng bộ đang tắt; bỏ qua lượt quét OneDrive.")
+            onComplete(Result.success("Đã bỏ qua lượt đồng bộ vì Auto Sync đang tắt hoặc ứng dụng không ở nền trước."))
             return
         }
         onProgress("Đang yêu cầu quyền truy cập Microsoft / OneDrive…")
@@ -320,6 +321,7 @@ class MainActivity : ComponentActivity() {
                     if (!shouldContinueSync()) {
                         VaultOperationCoordinator.releaseActivityGate()
                         onProgress("Tự đồng bộ đã được tắt trong lúc chờ token; không truy cập OneDrive.")
+                        onComplete(Result.success("Đã dừng lượt đồng bộ vì Auto Sync đã tắt hoặc ứng dụng rời nền trước."))
                         return@onSuccess
                     }
                     runOnUiThread { onProgress("Đã lấy token. Đang đọc danh mục và tìm phiên mới trên OneDrive…") }
@@ -2294,12 +2296,12 @@ private fun MeetingNoteHome(
                             syncAutoEnabled = enabled
                             context.getSharedPreferences("meetingnote_sync", android.content.Context.MODE_PRIVATE)
                                 .edit().putBoolean("auto_sync_enabled", enabled).apply()
-                            syncTestStatus = if (enabled) "Đã bật tự đồng bộ; Mnote kiểm tra thay đổi OneDrive khoảng mỗi 15 phút khi ứng dụng mở."
+                            syncTestStatus = if (enabled) "Đã bật tự đồng bộ; ban ngày kiểm tra lại sau 15 giây, ban đêm sau 90 giây kể từ khi lượt trước kết thúc."
                                 else "Đã tắt tự đồng bộ. Dữ liệu cục bộ vẫn được lưu bình thường."
                         })
                         Column(Modifier.weight(1f)) {
                             Text("Tự động đồng bộ", fontWeight = FontWeight.SemiBold)
-                            Text("Tự nhận cuộc họp mới từ OneDrive và tải lên phiên cục bộ có thay đổi, khoảng mỗi 15 phút khi Mnote đang mở. Xung đột được giữ nguyên, không ghi đè.", style = MaterialTheme.typography.bodySmall)
+                            Text("Tự nhận cuộc họp mới từ OneDrive và tải lên phiên cục bộ có thay đổi khi Mnote ở nền trước. Ban ngày (06:00–21:59): chờ 15 giây; ban đêm (22:00–05:59): chờ 90 giây sau khi lượt trước kết thúc. Không chạy chồng lượt; xung đột được giữ nguyên.", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     syncTestStatus?.let { status ->
