@@ -6,19 +6,32 @@ import java.io.File
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.UUID
+import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import com.donglq.meetingnote.sync.exactMeetingDuplicateKey
 import com.donglq.meetingnote.sync.stableMeetingNoteTitle
 
+internal fun newNoteItemId(): String = UUID.randomUUID().toString()
+
+/** Deterministic IDs keep legacy records stable until their next atomic save. */
+internal fun legacyNoteItemId(kind: String, payload: String, index: Int = 0): String =
+    UUID.nameUUIDFromBytes("mnote-item-v1|$kind|$payload|$index".toByteArray(Charsets.UTF_8)).toString()
+
 internal data class SegmentAnnotation(
     val note: String = "",
     val category: String = "",
     val highlighted: Boolean = false,
-    val hashtags: String = ""
+    val hashtags: String = "",
+    val id: String = legacyNoteItemId("segment", "$note|$category|$highlighted|$hashtags")
 )
 
-internal data class TimedMeetingNote(val timestampMs: Long, val text: String)
+internal data class TimedMeetingNote(
+    val timestampMs: Long,
+    val text: String,
+    val id: String = legacyNoteItemId("timed-note", "$timestampMs|$text")
+)
 
 internal data class PersonalReviewNote(
     val quote: String,
@@ -27,13 +40,25 @@ internal data class PersonalReviewNote(
     /** Stable anchor into the original ASR transcript; -1 means legacy/unresolved. */
     val anchorStart: Int = -1,
     val anchorEnd: Int = -1,
-    val anchorContext: String = ""
+    val anchorContext: String = "",
+    val id: String = legacyNoteItemId(
+        "personal-note", "$quote|$type|$note|$anchorStart|$anchorEnd|$anchorContext"
+    )
 )
 
-internal data class TranscriptHighlight(val start: Int, val end: Int, val colorHex: String)
+internal data class TranscriptHighlight(
+    val start: Int,
+    val end: Int,
+    val colorHex: String,
+    val id: String = legacyNoteItemId("transcript-markup", "$start|$end|$colorHex")
+)
 
 /** A reversible hidden range in the original transcript. Source text is never deleted. */
-internal data class TranscriptHiddenRange(val start: Int, val end: Int)
+internal data class TranscriptHiddenRange(
+    val start: Int,
+    val end: Int,
+    val id: String = legacyNoteItemId("hidden-range", "$start|$end")
+)
 
 internal data class SavedMeetingSession(
     val audioUri: String,
@@ -53,7 +78,9 @@ internal data class MeetingWorkspace(
     val segmentAnnotations: Map<String, SegmentAnnotation> = emptyMap(),
     val personalReviewNotes: List<PersonalReviewNote> = emptyList(),
     val transcriptHighlights: List<TranscriptHighlight> = emptyList(),
-    val hiddenTranscriptRanges: List<TranscriptHiddenRange> = emptyList()
+    val hiddenTranscriptRanges: List<TranscriptHiddenRange> = emptyList(),
+    /** Item-level deletion ledger; unioned during sync so removed marks cannot resurrect. */
+    val deletedAnnotationIds: Set<String> = emptySet()
 )
 
 internal fun meetingCreatedAt(audioName: String, audioUri: String): Long {
@@ -88,7 +115,7 @@ private fun listSavedMeetingSessionsRaw(context: Context): List<SavedMeetingSess
         ?.filter { it.isFile && it.name.startsWith("meeting_") && it.extension == "json" }
         ?.forEach { file ->
             runCatching {
-                val root = JSONObject(file.readText(Charsets.UTF_8))
+                val root = JSONObject(AtomicFile(file).openRead().bufferedReader(Charsets.UTF_8).use { it.readText() })
                 val audioUri = root.optString("audioUri").takeIf { it.isNotBlank() } ?: return@runCatching
                 val uri = Uri.parse(audioUri)
                 val audioName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
@@ -215,11 +242,17 @@ internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWo
             while (keys.hasNext()) {
                 val key = keys.next()
                 val item = source.optJSONObject(key) ?: continue
+                val note = item.optString("note")
+                val category = item.optString("category")
+                val highlighted = item.optBoolean("highlighted")
+                val hashtags = item.optString("hashtags")
                 annotations[key] = SegmentAnnotation(
-                    note = item.optString("note"),
-                    category = item.optString("category"),
-                    highlighted = item.optBoolean("highlighted"),
-                    hashtags = item.optString("hashtags")
+                    note = note,
+                    category = category,
+                    highlighted = highlighted,
+                    hashtags = hashtags,
+                    id = item.optString("id").takeIf { it.isNotBlank() }
+                        ?: legacyNoteItemId("segment", key)
                 )
             }
         }
@@ -228,7 +261,11 @@ internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWo
             for (index in 0 until items.length()) {
                 val item = items.optJSONObject(index) ?: continue
                 val text = item.optString("text").trim()
-                if (text.isNotEmpty()) add(TimedMeetingNote(item.optLong("timestampMs"), text))
+                if (text.isNotEmpty()) add(TimedMeetingNote(
+                    item.optLong("timestampMs"), text,
+                    item.optString("id").takeIf { it.isNotBlank() }
+                        ?: legacyNoteItemId("timed-note", item.optLong("timestampMs").toString() + "|" + text, index)
+                ))
             }
         }
         val transcriptHighlights = buildList {
@@ -238,7 +275,11 @@ internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWo
                 val start = item.optInt("start")
                 val end = item.optInt("end")
                 val color = item.optString("colorHex")
-                if (start >= 0 && end > start && color.isNotBlank()) add(TranscriptHighlight(start, end, color))
+                if (start >= 0 && end > start && color.isNotBlank()) add(TranscriptHighlight(
+                    start, end, color,
+                    item.optString("id").takeIf { it.isNotBlank() }
+                        ?: legacyNoteItemId("transcript-markup", "$start|$end|$color", index)
+                ))
             }
         }
         val hiddenTranscriptRanges = buildList {
@@ -247,7 +288,11 @@ internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWo
                 val item = items.optJSONObject(index) ?: continue
                 val start = item.optInt("start", -1)
                 val end = item.optInt("end", -1)
-                if (start >= 0 && end > start) add(TranscriptHiddenRange(start, end))
+                if (start >= 0 && end > start) add(TranscriptHiddenRange(
+                    start, end,
+                    item.optString("id").takeIf { it.isNotBlank() }
+                        ?: legacyNoteItemId("hidden-range", "$start|$end", index)
+                ))
             }
         }
         val personalReviewNotes = buildList {
@@ -256,7 +301,11 @@ internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWo
                 val item = items.optJSONObject(index) ?: continue
                 add(PersonalReviewNote(
                     item.optString("quote"), item.optString("type"), item.optString("note"),
-                    item.optInt("anchorStart", -1), item.optInt("anchorEnd", -1), item.optString("anchorContext")
+                    item.optInt("anchorStart", -1), item.optInt("anchorEnd", -1), item.optString("anchorContext"),
+                    item.optString("id").takeIf { it.isNotBlank() }
+                        ?: legacyNoteItemId("personal-note",
+                            item.optString("quote") + "|" + item.optString("type") + "|" + item.optString("note") + "|" +
+                                item.optInt("anchorStart", -1) + "|" + item.optInt("anchorEnd", -1) + "|" + item.optString("anchorContext"), index)
                 ))
             }
         }
@@ -268,7 +317,11 @@ internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWo
             segmentAnnotations = annotations,
             personalReviewNotes = personalReviewNotes,
             transcriptHighlights = transcriptHighlights,
-            hiddenTranscriptRanges = hiddenTranscriptRanges
+            hiddenTranscriptRanges = hiddenTranscriptRanges,
+            deletedAnnotationIds = buildSet {
+                val ids = root.optJSONArray("deletedAnnotationIds") ?: JSONArray()
+                for (i in 0 until ids.length()) ids.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+            }
         )
     }.getOrDefault(MeetingWorkspace())
 }
@@ -281,7 +334,7 @@ internal fun saveMeetingWorkspace(
 ) {
     val file = workspaceFile(context, audioUri)
     val existingCreatedAt = runCatching {
-        if (file.isFile) JSONObject(file.readText(Charsets.UTF_8)).optLong("createdAt", 0L) else 0L
+        if (file.isFile) JSONObject(AtomicFile(file).openRead().bufferedReader(Charsets.UTF_8).use { it.readText() }).optLong("createdAt", 0L) else 0L
     }.getOrDefault(0L)
     val audioName = Uri.parse(audioUri).lastPathSegment.orEmpty()
     val stableCreatedAt = createdAt?.takeIf { it > 0L }
@@ -296,22 +349,22 @@ internal fun saveMeetingWorkspace(
         .put("keywords", workspace.keywords)
         .put("timedNotes", JSONArray().apply {
             workspace.timedNotes.forEach { note ->
-                put(JSONObject().put("timestampMs", note.timestampMs).put("text", note.text))
+                put(JSONObject().put("id", note.id).put("timestampMs", note.timestampMs).put("text", note.text))
             }
         })
         .put("transcriptHighlights", JSONArray().apply {
             workspace.transcriptHighlights.forEach { item ->
-                put(JSONObject().put("start", item.start).put("end", item.end).put("colorHex", item.colorHex))
+                put(JSONObject().put("id", item.id).put("start", item.start).put("end", item.end).put("colorHex", item.colorHex))
             }
         })
         .put("hiddenTranscriptRanges", JSONArray().apply {
             workspace.hiddenTranscriptRanges.forEach { item ->
-                put(JSONObject().put("start", item.start).put("end", item.end))
+                put(JSONObject().put("id", item.id).put("start", item.start).put("end", item.end))
             }
         })
         .put("personalReviewNotes", JSONArray().apply {
             workspace.personalReviewNotes.forEach { item ->
-                put(JSONObject().put("quote", item.quote).put("type", item.type).put("note", item.note)
+                put(JSONObject().put("id", item.id).put("quote", item.quote).put("type", item.type).put("note", item.note)
                     .put("anchorStart", item.anchorStart).put("anchorEnd", item.anchorEnd)
                     .put("anchorContext", item.anchorContext))
             }
@@ -319,16 +372,30 @@ internal fun saveMeetingWorkspace(
         .put("segmentAnnotations", JSONObject().apply {
             workspace.segmentAnnotations.forEach { (key, value) ->
                 put(key, JSONObject()
+                    .put("id", value.id)
                     .put("note", value.note)
                     .put("category", value.category)
                     .put("highlighted", value.highlighted)
                     .put("hashtags", value.hashtags))
             }
         })
+        .put("deletedAnnotationIds", JSONArray().apply {
+            workspace.deletedAnnotationIds.sorted().forEach(::put)
+        })
     val serialized = root.toString()
     // Reopening an unchanged meeting must not touch its modified time.
-    if (!file.isFile || file.readText(Charsets.UTF_8) != serialized) {
-        file.writeText(serialized, Charsets.UTF_8)
+    val existing = runCatching { AtomicFile(file).openRead().bufferedReader(Charsets.UTF_8).use { it.readText() } }.getOrNull()
+    if (existing != serialized) {
+        val atomic = AtomicFile(file)
+        val output = atomic.startWrite()
+        try {
+            output.write(serialized.toByteArray(Charsets.UTF_8))
+            output.fd.sync()
+            atomic.finishWrite(output)
+        } catch (error: Exception) {
+            atomic.failWrite(output)
+            throw error
+        }
     }
 }
 
