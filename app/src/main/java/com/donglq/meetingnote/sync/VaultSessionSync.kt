@@ -261,6 +261,26 @@ internal class VaultSessionSync(
                             "Transcript có nhiều nhánh sửa khác nhau ở phiên …${localMeta.sessionId.takeLast(8)}, nhưng transcript trên thiết bị khớp một nhánh OneDrive; giữ nguyên transcript và chỉ hợp nhất workspace."
                         )
                     } else {
+                        val mismatchSummary = remoteTranscripts.mapIndexed { index, remote ->
+                            val firstDifference = (0 until minOf(effectiveTranscript.size, remote.size))
+                                .firstOrNull { effectiveTranscript[it] != remote[it] }
+                            val fields = if (firstDifference == null) {
+                                if (effectiveTranscript.size == remote.size) "ordering/serialization" else "length"
+                            } else {
+                                val localSegment = effectiveTranscript[firstDifference]
+                                val remoteSegment = remote[firstDifference]
+                                buildList {
+                                    if (localSegment.startMs != remoteSegment.startMs) add("start")
+                                    if (localSegment.endMs != remoteSegment.endMs) add("end")
+                                    if (localSegment.text != remoteSegment.text) add("text")
+                                    if (localSegment.speakerId != remoteSegment.speakerId) add("speaker")
+                                }.joinToString("+").ifBlank { "unknown" }
+                            }
+                            "head${index + 1}=${remote.size} đoạn, firstDiff=${firstDifference?.plus(1) ?: "none"}, fields=$fields"
+                        }
+                        onDiagnostic(
+                            "Chẩn đoán transcript phiên …${localMeta.sessionId.takeLast(8)}: local=${effectiveTranscript.size} đoạn; ${mismatchSummary.joinToString("; ")}."
+                        )
                         onDiagnostic(
                             "Không thể hợp nhất phiên …${localMeta.sessionId.takeLast(8)}: transcript có các đoạn sửa khác nhau; giữ nguyên dữ liệu hai phía."
                         )
