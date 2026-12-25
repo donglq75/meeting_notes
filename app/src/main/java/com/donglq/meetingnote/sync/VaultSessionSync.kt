@@ -1105,6 +1105,7 @@ internal class VaultSessionSync(
                 candidates.map { (remote, parsedCacheKey) ->
                     async(Dispatchers.IO) {
                         permits.withPermit {
+                            try {
                             if (!shouldContinueAutoSync()) {
                                 throw kotlinx.coroutines.CancellationException("Auto Sync đã tắt.")
                             }
@@ -1158,11 +1159,13 @@ internal class VaultSessionSync(
                                 plain.fill(0)
                             }
                             if (item != null) parsedManifestCache.put(parsedCacheKey, remote.revision, item)
-                            val count = completed.incrementAndGet()
-                            if (count == 1 || count % 50 == 0 || count == candidates.size) {
-                                onDiagnostic("Vault: Đã xử lý $count/${candidates.size} manifest cache miss.")
-                            }
                             item
+                            } finally {
+                                val count = completed.incrementAndGet()
+                                if (count == 1 || count % 50 == 0 || count == candidates.size) {
+                                    onDiagnostic("Vault: Đã xử lý $count/${candidates.size} manifest cache miss.")
+                                }
+                            }
                         }
                     }
                 }.awaitAll()
