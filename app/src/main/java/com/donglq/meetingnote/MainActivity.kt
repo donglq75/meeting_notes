@@ -1012,6 +1012,7 @@ private fun MeetingNoteHome(
                             markSessionEdited()
                             transcriptSegments = transcriptSegments + segment
                             transcriptText = formatTranscriptSegments(transcriptSegments)
+                            withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, transcriptSegments) }
                             transcriptStatus = "Phụ đề trực tiếp · ${transcriptSegments.size} đoạn · ${offset / 32_000}s âm thanh đã xử lý"
                         }
                     }
@@ -1036,6 +1037,7 @@ private fun MeetingNoteHome(
                         markSessionEdited()
                         transcriptSegments = transcriptSegments + segment
                         transcriptText = formatTranscriptSegments(transcriptSegments)
+                            withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, transcriptSegments) }
                     }
                     available = RecordingService.capturedPcmBytes()
                 }
@@ -1052,6 +1054,7 @@ private fun MeetingNoteHome(
                             markSessionEdited()
                             transcriptSegments = transcriptSegments + segment
                             transcriptText = formatTranscriptSegments(transcriptSegments)
+                            withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, transcriptSegments) }
                         }
                     }
                 }
