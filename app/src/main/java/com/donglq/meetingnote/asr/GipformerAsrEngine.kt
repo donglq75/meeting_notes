@@ -134,8 +134,10 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
             recognizerMutex.withLock {
                 val sampleCount = pcmBytes.size / 2
                 if (sampleCount <= 0) return@withLock null
-                val modelDirectory = GipformerModelStore.ensureInstalled(appContext)
-                val activeRecognizer = recognizer ?: createRecognizer(modelDirectory).also { recognizer = it }
+                val activeRecognizer = recognizer ?: run {
+                    val modelDirectory = GipformerModelStore.ensureInstalled(appContext)
+                    createRecognizer(modelDirectory).also { recognizer = it }
+                }
                 val buffer = ByteBuffer.wrap(pcmBytes, 0, sampleCount * 2).order(ByteOrder.LITTLE_ENDIAN)
                 val samples = FloatArray(sampleCount) { buffer.short.toFloat() / 32768.0f }
                 val stream = activeRecognizer.createStream()
