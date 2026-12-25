@@ -348,6 +348,7 @@ class UrlConnectionGraphHttpClient : GraphHttpClient {
                     setFixedLengthStreamingMode(body.size)
                 }
             }
+            var responseCompleted = false
             try {
                 if (body != null) connection.outputStream.use { it.write(body) }
                 val status = connection.responseCode
@@ -357,6 +358,7 @@ class UrlConnectionGraphHttpClient : GraphHttpClient {
                     input.copyTo(output)
                     output.toByteArray()
                 } ?: ByteArray(0)
+                responseCompleted = true
                 return@withContext GraphHttpResponse(status, bytes)
             } catch (failure: IOException) {
                 lastFailure = failure
@@ -364,7 +366,8 @@ class UrlConnectionGraphHttpClient : GraphHttpClient {
                 // Short bounded backoff; cancellation still propagates through delay.
                 delay(750L * (1L shl attempt))
             } finally {
-                connection.disconnect()
+                // Keep successful connections eligible for HttpURLConnection reuse.
+                if (!responseCompleted) connection.disconnect()
             }
         }
         throw lastFailure ?: IOException("Microsoft Graph request failed.")
