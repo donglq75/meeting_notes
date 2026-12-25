@@ -150,13 +150,17 @@ internal class VaultSessionSync(
             } else {
                 onDiagnostic("Bản ghi cục bộ chưa có metadata Vault; kiểm tra liên kết an toàn hoặc tạo session mới.")
             }
-            val deletedIds = DeletedSessionStore.deletedSessionIds(app)
-            val deletedFingerprints = DeletedSessionStore.all(app)
-                .mapNotNull { it.fingerprint.takeIf(String::isNotBlank) }.toSet()
+            val deletionMarkers = DeletedSessionStore.all(app)
             val remoteManifests = findRemoteManifests(provider, key)
                 .filterNot { manifest ->
-                    manifest.sessionId in deletedIds ||
-                        manifest.manifest.optString("contentFingerprint").let { it.isNotBlank() && it in deletedFingerprints }
+                    val remoteFingerprint = manifest.manifest.optString("contentFingerprint")
+                    deletionMarkers.any { marker ->
+                        isSessionCoveredByDeletionTombstone(
+                            sessionId = manifest.sessionId,
+                            fingerprint = remoteFingerprint,
+                            tombstone = marker
+                        )
+                    }
                 }
             val createdAt = localMeta?.createdAt?.takeIf { it > 0L }
                 ?: com.donglq.meetingnote.meetingCreatedAt(audioName, audioUri.toString()).takeIf { it > 0L }
