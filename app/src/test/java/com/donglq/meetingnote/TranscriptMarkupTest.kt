@@ -78,7 +78,7 @@ class TranscriptMarkupTest {
     @Test fun reanchorsHighlightAfterTranscriptPrefixIsInserted() {
         val oldText = "Mình sẽ chạy bộ sáng mai."
         val newText = "Hôm nay, mình sẽ chạy bộ sáng mai."
-        val range = reanchorTranscriptRange(oldText, newText, 8, 16)
+        val range = reanchorTranscriptRange(oldText, newText, 8, 15)
         assertEquals("chạy bộ", newText.substring(range!!.first, range.last + 1))
         assertEquals(17, range.first)
     }
@@ -98,7 +98,7 @@ class TranscriptMarkupTest {
     }
 
     @Test fun reanchoringPreservesAnnotationIdentity() {
-        val item = TranscriptHighlight(4, 12, "#3988E8", "stable-id")
+        val item = TranscriptHighlight(4, 11, "#3988E8", "stable-id")
         val moved = reanchorTranscriptHighlights("abc một hai xyz", "phần mở đầu abc một hai xyz", listOf(item)).single()
         assertEquals("stable-id", moved.id)
         assertEquals("một hai", "phần mở đầu abc một hai xyz".substring(moved.start, moved.end))
