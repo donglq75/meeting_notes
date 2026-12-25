@@ -2520,7 +2520,8 @@ private fun MeetingNoteHome(
                             confirmButton = {
                                 TextButton(onClick = {
                                     showVaultResetDialog = false
-                                    vaultResetStatus = "Đang xóa Vault và toàn bộ dữ liệu cuộc họp…"                                    onResetAllData { result ->
+                                    vaultResetStatus = "Đang xóa Vault và toàn bộ dữ liệu cuộc họp…"
+                                    onResetAllData { result ->
                                         vaultResetStatus = result.fold(
                                             onSuccess = { it },
                                             onFailure = { "Reset chưa hoàn tất: ${it.localizedMessage ?: "Lỗi OneDrive."}" }
@@ -2540,7 +2541,8 @@ private fun MeetingNoteHome(
                             vaultLinkDiagnosticStatus = "Đang đối chiếu liên kết cục bộ với Vault…"
                             onInspectVaultLinks { result ->
                                 result.onSuccess { groups ->
-                                    vaultLinkDiagnostics = groups                                    vaultLinkDiagnosticStatus = "Đã kiểm tra ${groups.size} mã Vault. Chỉ đọc, không thay đổi dữ liệu."
+                                    vaultLinkDiagnostics = groups
+                                    vaultLinkDiagnosticStatus = "Đã kiểm tra ${groups.size} mã Vault. Chỉ đọc, không thay đổi dữ liệu."
                                     syncTestStatus = buildString {
                                         appendLine("ĐỐI CHIẾU LIÊN KẾT VAULT – CHỈ ĐỌC")
                                         appendLine("Đã kiểm tra ${groups.size} mã Vault.")
@@ -3038,7 +3040,8 @@ private class TranscriptNoteMarkerTransformation(
                 return safe + positions.count { it <= safe } * marker.length
             }
             override fun transformedToOriginal(offset: Int): Int {
-                val safe = offset.coerceIn(0, transformed.length)                var removed = 0
+                val safe = offset.coerceIn(0, transformed.length)
+                var removed = 0
                 for (position in positions) {
                     val markerStart = position + removed
                     if (safe < markerStart) break
