@@ -8,5 +8,6 @@ package com.donglq.meetingnote.sync
 internal fun matchesStoredSessionFingerprint(
     stored: String,
     canonical: String,
-    legacy: String
-): Boolean = stored.isBlank() || stored == canonical || stored == legacy
+    legacy: String,
+    preIdentityCanonical: String = legacy
+): Boolean = stored.isBlank() || stored == canonical || stored == legacy || stored == preIdentityCanonical
