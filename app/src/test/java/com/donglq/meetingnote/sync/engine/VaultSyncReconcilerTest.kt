@@ -56,6 +56,26 @@ class VaultSyncReconcilerTest {
         )
     }
 
+    @Test fun concurrentLocalDeleteVersusRemoteEditIsConflict() {
+        assertEquals(
+            SyncAction.KEEP_BOTH_CONFLICT,
+            VaultSyncReconciler.decide(
+                head("local-delete", "r1", deleted = true),
+                head("remote-edit", "r1", "device-b")
+            )
+        )
+    }
+
+    @Test fun localTombstoneUploadsOnlyWhenItDescendsFromRemoteHead() {
+        assertEquals(
+            SyncAction.UPLOAD_LOCAL_TOMBSTONE,
+            VaultSyncReconciler.decide(
+                head("local-delete", "r1", deleted = true),
+                head("r1", device = "device-b")
+            )
+        )
+    }
+
     @Test fun remoteTombstoneAppliesOnlyWhenItDescendsFromLocalHead() {
         assertEquals(
             SyncAction.APPLY_REMOTE_TOMBSTONE,
