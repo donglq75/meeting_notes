@@ -87,12 +87,24 @@ class RecordingService : Service() {
         @Volatile private var paused = false
         @Volatile private var stopping = false
         @Volatile private var capturedBytes = 0L
+        @Volatile private var committedBytes = 0L
         private val captureLock = Any()
         private val stopRequested = AtomicBoolean(false)
 
         fun currentRecordingFile(): File? = activeOutput?.takeIf { it.exists() }
         fun currentPcmFile(): File? = pcmSpool?.takeIf { it.exists() }
-        fun capturedPcmBytes(): Long = capturedBytes
+        fun capturedPcmBytes(): Long = committedBytes
+        fun readPcmChunk(offset: Long, maximumBytes: Int): ByteArray {
+            val file = pcmSpool ?: return ByteArray(0)
+            val available = (committedBytes - offset).coerceAtLeast(0L).coerceAtMost(maximumBytes.toLong()).toInt()
+            if (available <= 0) return ByteArray(0)
+            return runCatching {
+                java.io.RandomAccessFile(file, "r").use { input ->
+                    input.seek(offset)
+                    ByteArray(available).also { input.readFully(it) }
+                }
+            }.getOrDefault(ByteArray(0))
+        }
         fun isRecordingActive(): Boolean = recorder != null && !paused && !stopping
         fun isRecordingPaused(): Boolean = recorder != null && paused
 
@@ -118,6 +130,7 @@ class RecordingService : Service() {
                 activeOutput = output
                 pcmSpool = spool
                 capturedBytes = 0L
+                committedBytes = 0L
                 paused = false
                 stopping = false
                 stopRequested.set(false)
@@ -146,13 +159,17 @@ class RecordingService : Service() {
                             output.write(buffer, 0, count)
                             capturedBytes += count
                             // Flush periodically so live ASR can safely read only committed bytes.
-                            if (capturedBytes % (SAMPLE_RATE * 2L * 2L) < count) output.flush()
+                            if (capturedBytes % (SAMPLE_RATE * 2L * 2L) < count) {
+                                output.flush()
+                                committedBytes = capturedBytes
+                            }
                         } else if (count != AudioRecord.ERROR_INVALID_OPERATION &&
                             count != AudioRecord.ERROR_BAD_VALUE && !stopRequested.get()) {
                             try { Thread.sleep(20) } catch (_: InterruptedException) { }
                         }
                     }
                     output.flush()
+                    committedBytes = capturedBytes
                 }
             } catch (_: Exception) {
                 // The final byte count and file length are checked by stopRecorder().
