@@ -673,9 +673,9 @@ class MainActivity : ComponentActivity() {
         return AudioSelection(Uri.fromFile(output), output.name, output.length())
     }
 
-    private fun stopRecording(): AudioSelection? {
+    private suspend fun stopRecording(): AudioSelection? {
         val output = activeRecording
-        val stopped = RecordingService.stopRecorder()
+        val stopped = withContext(Dispatchers.IO) { RecordingService.stopRecorder() }
         activeRecording = null
         stopService(Intent(this, RecordingService::class.java))
         val file = stopped ?: output
@@ -707,7 +707,7 @@ private val audioSelectionSaver = Saver<AudioSelection?, String>(
 private fun MeetingNoteHome(
     describeAudio: (Uri) -> AudioSelection,
     startRecording: () -> String?,
-    stopRecording: () -> AudioSelection?,
+    stopRecording: suspend () -> AudioSelection?,
     activeRecordingSelection: () -> AudioSelection?,
     pauseRecording: () -> Boolean,
     resumeRecording: () -> Boolean,
@@ -1269,9 +1269,20 @@ private fun MeetingNoteHome(
                     Icon(if (isRecording) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (isRecording) "Tạm dừng ghi âm" else "Tiếp tục ghi âm")
                 }
                 IconButton(onClick = {
-                    selectedAudio = stopRecording()
-                    isRecording = false; isRecordingPaused = false; recordingStartedAtElapsed = null
-                    if (selectedAudio == null) recordingError = "Bản ghi không thể hoàn tất."
+                    scope.launch {
+                        isRecognizing = true
+                        transcriptStatus = "Đang hoàn tất và đóng gói bản ghi M4A…"
+                        try {
+                            selectedAudio = stopRecording()
+                            isRecording = false
+                            isRecordingPaused = false
+                            recordingStartedAtElapsed = null
+                            if (selectedAudio == null) recordingError = "Không hoàn tất được M4A. Bản PCM tạm được giữ lại để khôi phục."
+                            else transcriptStatus = "Bản ghi đã sẵn sàng. Có thể chạy ASR."
+                        } finally {
+                            isRecognizing = false
+                        }
+                    }
                 }, enabled = !isRecognizing) { Icon(Icons.Default.Stop, contentDescription = "Kết thúc phiên ghi âm") }
             } else {
                 IconButton(onClick = { microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO) }, enabled = !isRecognizing) {
