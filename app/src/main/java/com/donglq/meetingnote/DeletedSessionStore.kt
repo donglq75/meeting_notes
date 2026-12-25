@@ -125,17 +125,38 @@ internal fun classifyLocalTombstoneMatch(
     tombstoneSessionId: String,
     tombstoneFingerprint: String
 ): LocalTombstoneAction {
-    val sameSession = localSessionId.isNotBlank() &&
-        tombstoneSessionId.isNotBlank() &&
-        localSessionId == tombstoneSessionId
-    // The shared session ID is the durable identity. Never detach a matching
-    // session merely because its content fingerprint changed while offline.
-    if (sameSession) return LocalTombstoneAction.DELETE
+    val localHasSessionId = localSessionId.isNotBlank()
+    val tombstoneHasSessionId = tombstoneSessionId.isNotBlank()
+    // When both sides have a durable identity, it is authoritative in both
+    // directions: a mismatch must preserve the local session even if its content
+    // happens to have the same fingerprint as another (independent) session.
+    if (localHasSessionId && tombstoneHasSessionId) {
+        return if (localSessionId == tombstoneSessionId) {
+            LocalTombstoneAction.DELETE
+        } else {
+            LocalTombstoneAction.NONE
+        }
+    }
+    // Fingerprints are a compatibility fallback only when at least one side
+    // lacks a session ID (legacy/unlinked records).
     if (tombstoneFingerprint.isNotBlank() && localFingerprint.isNotBlank() &&
         localFingerprint.equals(tombstoneFingerprint, ignoreCase = true)
     ) return LocalTombstoneAction.DELETE
     return LocalTombstoneAction.NONE
 }
+
+
+/** Apply the same identity rule to remote manifests as to local records. */
+internal fun isSessionCoveredByDeletionTombstone(
+    sessionId: String,
+    fingerprint: String,
+    tombstone: DeletedSessionStore.Tombstone
+): Boolean = classifyLocalTombstoneMatch(
+    localSessionId = sessionId,
+    localFingerprint = fingerprint,
+    tombstoneSessionId = tombstone.sessionId,
+    tombstoneFingerprint = tombstone.fingerprint
+) == LocalTombstoneAction.DELETE
 
 /**
  * Merge a weaker copy of a deletion marker without discarding identity fields

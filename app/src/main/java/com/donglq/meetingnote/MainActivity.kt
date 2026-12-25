@@ -133,6 +133,7 @@ import com.donglq.meetingnote.security.LocalVaultStore
 import com.donglq.meetingnote.sync.auth.OneDriveAuthManager
 import com.donglq.meetingnote.sync.provider.OneDriveGraphStorageProvider
 import com.donglq.meetingnote.sync.VaultSessionSync
+import com.donglq.meetingnote.sync.VaultOperationCoordinator
 import com.donglq.meetingnote.core.asr.TranscriptSegment
 import java.io.File
 import java.io.FileInputStream
@@ -163,10 +164,16 @@ class MainActivity : ComponentActivity() {
     private lateinit var oneDriveAuthManager: OneDriveAuthManager
     private val oneDriveStatus = androidx.compose.runtime.mutableStateOf("Đang khởi tạo đăng nhập Microsoft…")
     private val lastUserInteractionElapsed = androidx.compose.runtime.mutableStateOf(0L)
-    // Process-wide gate: Activity recreation must not create a second owner while
-    // an IO coroutine from the previous Activity is still running.
-    companion object {
-        private val autoSyncInFlight = AtomicBoolean(false)
+    private val activityForeground = AtomicBoolean(false)
+
+    override fun onStart() {
+        super.onStart()
+        activityForeground.set(true)
+    }
+
+    override fun onStop() {
+        activityForeground.set(false)
+        super.onStop()
     }
 
     override fun onUserInteraction() {
@@ -212,7 +219,7 @@ class MainActivity : ComponentActivity() {
                                                 runOnUiThread {
                                                     oneDriveStatus.value = connectionResult.fold(
                                                         onSuccess = { page ->
-                                                            "Kết nối OneDrive thành công. Thư mục Vault đã sẵn sàng; hiện có ${page.objects.size} object mã hóa."
+                                                            "Kết nối OneDrive thành công. Thư mục Vault đã sẵn sàng."
                                                         },
                                                         onFailure = { error ->
                                                             "Đăng nhập thành công nhưng kiểm tra OneDrive chưa xong: ${error.message ?: "Lỗi kết nối Graph."}"
@@ -256,19 +263,27 @@ class MainActivity : ComponentActivity() {
         applicationContext.getSharedPreferences("meetingnote_sync", android.content.Context.MODE_PRIVATE)
             .getBoolean("auto_sync_enabled", false)
 
+    private fun shouldContinueAutoSyncNow(): Boolean =
+        com.donglq.meetingnote.sync.shouldRunAutoSync(
+            enabled = isAutoSyncEnabledNow(),
+            foreground = activityForeground.get()
+        )
+
     private fun autoSyncAllSessions(
         onProgress: (String) -> Unit,
         onComplete: (Result<String>) -> Unit,
         forceManual: Boolean = false
     ) {
         // Manual runs bypass the Auto Sync preference but share its in-process gate.
-        val shouldContinueSync = { forceManual || isAutoSyncEnabledNow() }
+        // Automatic sync must stop when the Activity leaves the foreground.
+        // Explicit manual runs remain available even if lifecycle state changes.
+        val shouldContinueSync = { forceManual || shouldContinueAutoSyncNow() }
         if (!shouldContinueSync()) {
             onProgress("Tự đồng bộ đang tắt; bỏ qua lượt quét OneDrive.")
             return
         }
         onProgress("Đang yêu cầu quyền truy cập Microsoft / OneDrive…")
-        if (!autoSyncInFlight.compareAndSet(false, true)) {
+        if (!VaultOperationCoordinator.tryAcquireActivityGate()) {
             // A previous catalog pass is still running. Do not publish a fake
             // "sync result" every 30 seconds: that overwrites the useful status
             // of the in-flight pass and makes a long scan look permanently stuck.
@@ -284,7 +299,7 @@ class MainActivity : ComponentActivity() {
         val tokenRequestResolved = AtomicBoolean(false)
         val tokenTimeout = Runnable {
             if (tokenRequestResolved.compareAndSet(false, true)) {
-                autoSyncInFlight.set(false)
+                VaultOperationCoordinator.releaseActivityGate()
                 onComplete(Result.failure(
                     IllegalStateException("MSAL không phản hồi yêu cầu token sau 45 giây. Khóa AutoSync đã được giải phóng; hãy kiểm tra kết nối OneDrive.")
                 ))
@@ -301,7 +316,7 @@ class MainActivity : ComponentActivity() {
 
                 tokenResult.onSuccess { token ->
                     if (!shouldContinueSync()) {
-                        autoSyncInFlight.set(false)
+                        VaultOperationCoordinator.releaseActivityGate()
                         onProgress("Tự đồng bộ đã được tắt trong lúc chờ token; không truy cập OneDrive.")
                         return@onSuccess
                     }
@@ -358,7 +373,7 @@ class MainActivity : ComponentActivity() {
                             try {
                                 onComplete(result)
                             } finally {
-                                autoSyncInFlight.set(false)
+                                VaultOperationCoordinator.releaseActivityGate()
                             }
                         }
                     }
@@ -367,7 +382,7 @@ class MainActivity : ComponentActivity() {
                         try {
                             onComplete(Result.failure(error))
                         } finally {
-                            autoSyncInFlight.set(false)
+                            VaultOperationCoordinator.releaseActivityGate()
                         }
                     }
                 }
@@ -375,7 +390,7 @@ class MainActivity : ComponentActivity() {
         } catch (error: Throwable) {
             mainHandler.removeCallbacks(tokenTimeout)
             if (tokenRequestResolved.compareAndSet(false, true)) {
-                autoSyncInFlight.set(false)
+                VaultOperationCoordinator.releaseActivityGate()
                 runOnUiThread { onComplete(Result.failure(error)) }
             }
         }
@@ -480,13 +495,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun checkAndRestoreRemoteUpdate(uri: Uri, onComplete: (Result<AudioSelection?>) -> Unit) {
-        if (!isAutoSyncEnabledNow()) {
+        if (!shouldContinueAutoSyncNow()) {
             onComplete(Result.success(null))
             return
         }
         // The revision poll and full-catalog pass share one process-wide gate.
         // A read-only poll must not race a catalog pass or queue behind another poll.
-        if (!autoSyncInFlight.compareAndSet(false, true)) {
+        if (!VaultOperationCoordinator.tryAcquireActivityGate()) {
             onComplete(Result.success(null))
             return
         }
@@ -495,17 +510,17 @@ class MainActivity : ComponentActivity() {
             oneDriveAuthManager.acquireTokenSilently { tokenResult ->
                 if (!callbackResolved.compareAndSet(false, true)) return@acquireTokenSilently
                 tokenResult.onSuccess { token ->
-                    if (!isAutoSyncEnabledNow()) {
-                        autoSyncInFlight.set(false)
+                    if (!shouldContinueAutoSyncNow()) {
+                        VaultOperationCoordinator.releaseActivityGate()
                         onComplete(Result.success(null))
                         return@onSuccess
                     }
                     CoroutineScope(Dispatchers.IO).launch {
                         val result = runCatching {
-                            if (!isAutoSyncEnabledNow()) return@runCatching null
+                            if (!shouldContinueAutoSyncNow()) return@runCatching null
                             val sync = VaultSessionSync(
                                 applicationContext, { token },
-                                shouldContinueAutoSync = ::isAutoSyncEnabledNow
+                                shouldContinueAutoSync = ::shouldContinueAutoSyncNow
                             )
                             if (!sync.hasRemoteUpdate(uri.toString())) null
                             else {
@@ -517,7 +532,7 @@ class MainActivity : ComponentActivity() {
                             try {
                                 onComplete(result)
                             } finally {
-                                autoSyncInFlight.set(false)
+                                VaultOperationCoordinator.releaseActivityGate()
                             }
                         }
                     }
@@ -526,14 +541,14 @@ class MainActivity : ComponentActivity() {
                         try {
                             onComplete(Result.failure(error))
                         } finally {
-                            autoSyncInFlight.set(false)
+                            VaultOperationCoordinator.releaseActivityGate()
                         }
                     }
                 }
             }
         } catch (error: Throwable) {
             if (callbackResolved.compareAndSet(false, true)) {
-                autoSyncInFlight.set(false)
+                VaultOperationCoordinator.releaseActivityGate()
                 runOnUiThread { onComplete(Result.failure(error)) }
             }
         }
@@ -543,7 +558,7 @@ class MainActivity : ComponentActivity() {
         // The standalone import action must share the same process-wide gate as
         // AutoSync and revision polling. Without this, a manual import can start a
         // second full Graph catalog scan while another sync is already running.
-        if (!autoSyncInFlight.compareAndSet(false, true)) {
+        if (!VaultOperationCoordinator.tryAcquireActivityGate()) {
             onComplete(Result.failure(
                 IllegalStateException("Một tác vụ đồng bộ Vault khác đang chạy. Hãy đợi tác vụ đó hoàn tất.")
             ))
@@ -554,7 +569,7 @@ class MainActivity : ComponentActivity() {
         val callbackResolved = AtomicBoolean(false)
         val tokenTimeout = Runnable {
             if (callbackResolved.compareAndSet(false, true)) {
-                autoSyncInFlight.set(false)
+                VaultOperationCoordinator.releaseActivityGate()
                 onComplete(Result.failure(
                     IllegalStateException("MSAL không phản hồi yêu cầu token sau 45 giây. Khóa đồng bộ đã được giải phóng.")
                 ))
@@ -578,7 +593,7 @@ class MainActivity : ComponentActivity() {
                             try {
                                 onComplete(result)
                             } finally {
-                                autoSyncInFlight.set(false)
+                                VaultOperationCoordinator.releaseActivityGate()
                             }
                         }
                     }
@@ -587,7 +602,7 @@ class MainActivity : ComponentActivity() {
                         try {
                             onComplete(Result.failure(error))
                         } finally {
-                            autoSyncInFlight.set(false)
+                            VaultOperationCoordinator.releaseActivityGate()
                         }
                     }
                 }
@@ -595,7 +610,7 @@ class MainActivity : ComponentActivity() {
         } catch (error: Throwable) {
             if (callbackResolved.compareAndSet(false, true)) {
                 mainHandler.removeCallbacks(tokenTimeout)
-                autoSyncInFlight.set(false)
+                VaultOperationCoordinator.releaseActivityGate()
                 runOnUiThread { onComplete(Result.failure(error)) }
             }
         }
@@ -809,6 +824,9 @@ private fun MeetingNoteHome(
             append(trace)
         }.replace(Regex("(?i)Bearer\\s+[A-Za-z0-9._~+/-]+=*"), "Bearer [REDACTED]")
     }
+    LaunchedEffect(oneDriveStatus) {
+        if (oneDriveStatus.isNotBlank()) syncTestStatus = oneDriveStatus
+    }
     LaunchedEffect(syncTestStatus, syncErrorDetails) {
         val status = syncTestStatus
         if (!status.isNullOrBlank()) {
@@ -817,7 +835,7 @@ private fun MeetingNoteHome(
             val entry = buildString {
                 append("[").append(timestamp).append("] ").append(status)
                 syncErrorDetails?.takeIf { it.isNotBlank() }?.let {
-                    append("\\n").append(it)
+                    append("\n").append(it)
                 }
             }
             if (syncDiagnosticLog.lastOrNull() != entry) {
@@ -912,11 +930,17 @@ private fun MeetingNoteHome(
     // backgrounds the screen (including automatic screen lock). lifecycleScope survives
     // ON_STOP and is cancelled only if the Activity is destroyed.
     val lifecycleActivity = context as? ComponentActivity
+    var isActivityForeground by remember {
+        mutableStateOf(lifecycleActivity?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true)
+    }
     DisposableEffect(lifecycleActivity, selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords,
         timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges,
         transcriptSegments, workspaceLoadedFor, isRecording, isRecordingPaused) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
+            if (event == Lifecycle.Event.ON_START) {
+                isActivityForeground = true
+            } else if (event == Lifecycle.Event.ON_STOP) {
+                isActivityForeground = false
                 val audio = selectedAudio
                 if (audio != null && workspaceLoadedFor == audio.uri.toString()) {
                     val workspace = MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords,
@@ -1039,9 +1063,9 @@ private fun MeetingNoteHome(
         }
     }
 
-    LaunchedEffect(syncAutoEnabled, isRecording, isRecordingPaused) {
-        if (!syncAutoEnabled || isRecording || isRecordingPaused) return@LaunchedEffect
-        while (syncAutoEnabled && !isRecording && !isRecordingPaused) {
+    LaunchedEffect(syncAutoEnabled, isRecording, isRecordingPaused, isActivityForeground) {
+        if (!syncAutoEnabled || !isActivityForeground || isRecording || isRecordingPaused) return@LaunchedEffect
+        while (syncAutoEnabled && isActivityForeground && !isRecording && !isRecordingPaused) {
             onAutoSyncAll({ message ->
                 syncTestStatus = message
             }) { result ->
@@ -1262,14 +1286,21 @@ private fun MeetingNoteHome(
                 val audio = selectedAudio ?: return@IconButton
                 scope.launch {
                     isRecognizing = true; asrProgress = 0f; transcriptError = null
-                    transcriptStatus = "Đang nhận dạng offline…"; transcriptText = ""; transcriptSegments = emptyList(); transcriptHighlights = emptyList()
+                    transcriptStatus = "Đang chuẩn bị mô hình nhận dạng offline…"; transcriptText = ""; transcriptSegments = emptyList(); transcriptHighlights = emptyList()
                     try {
                         val input = withContext(Dispatchers.IO) {
                             if (audio.uri.scheme == "file") FileInputStream(File(audio.uri.path ?: error("Không đọc được bản ghi.")))
                             else context.contentResolver.openInputStream(audio.uri) ?: error("Không mở được tệp audio.")
                         }
                         val result = asrEngine.transcribe(input, "audio/*") { value ->
-                            scope.launch(Dispatchers.Main) { asrProgress = value.coerceIn(0f, 1f) }
+                            scope.launch(Dispatchers.Main) {
+                                asrProgress = value.coerceIn(0f, 1f)
+                                transcriptStatus = if (value <= 0.20f) {
+                                    "Đang tải/kiểm tra mô hình ASR trên thiết bị…"
+                                } else {
+                                    "Đang nhận dạng offline…"
+                                }
+                            }
                         }
                         markSessionEdited(); transcriptSegments = result.segments; transcriptText = formatTranscriptSegments(result.segments)
                         withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
@@ -1410,8 +1441,18 @@ private fun MeetingNoteHome(
                                     tint = if (fingerMarkupEnabled) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF2E7D32)
                                 )
                             }
+                            // On tablets, keep the complete markup toolbar on one line.
+                            // Phones retain the separate color row below to avoid cramped targets.
+                            if (isWideTablet || isTabletPortrait) {
+                                listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
+                                    val swatch = Color(android.graphics.Color.parseColor(hex))
+                                    IconButton(onClick = { selectedHighlightColor = hex; activeMarkupTool = "highlight" }, modifier = Modifier.size(30.dp)) {
+                                        Box(Modifier.size(if (selectedHighlightColor == hex && activeMarkupTool == "highlight") 23.dp else 18.dp).background(swatch, CircleShape))
+                                    }
+                                }
+                            }
                         }
-                        Row(
+                        if (!isWideTablet && !isTabletPortrait) Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -2245,7 +2286,7 @@ private fun MeetingNoteHome(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text("Nhật ký đồng bộ (${syncDiagnosticLog.size}/300)", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                     TextButton(onClick = {
-                                        clipboardManager.setText(AnnotatedString(syncDiagnosticLog.joinToString("\\n\\n")))
+                                        clipboardManager.setText(AnnotatedString(syncDiagnosticLog.joinToString("\n\n")))
                                     }) {
                                         Icon(Icons.Default.ContentCopy, contentDescription = null)
                                         Text("Sao chép tất cả")
@@ -2342,8 +2383,20 @@ private fun MeetingNoteHome(
                                 result.onSuccess { report ->
                                     vaultInventoryDiagnostics = report
                                     vaultInventoryDiagnosticStatus = "Kiểm kê hoàn tất. Chỉ đọc; không thay đổi dữ liệu OneDrive."
+                                    syncTestStatus = buildString {
+                                        appendLine("KIỂM KÊ VAULT – CHỈ ĐỌC")
+                                        appendLine("Tổng: ${report.totalObjects} object · ${formatFileSize(report.totalBytes)}")
+                                        appendLine("Manifest: ${report.manifestObjects} · m_: ${report.typedManifestObjects}")
+                                        appendLine("Chunk: ${report.typedChunkObjects} · tham chiếu: ${report.referencedChunkObjects} · chưa tham chiếu: ${report.unreferencedTypedChunkObjects}")
+                                        appendLine("Dấu xóa: ${report.deletionMarkerObjects}")
+                                        appendLine("Revision cũ: ${report.oldRevisionManifests} · head trùng: ${report.duplicateHeadManifests}")
+                                        appendLine("Legacy chưa phân loại: ${report.legacyUnknownObjects} · ${formatFileSize(report.legacyUnknownBytes)}")
+                                        appendLine("Metadata đã đọc: ${formatFileSize(report.metadataProbeBytes)} / ${formatFileSize(report.metadataProbeBudgetBytes)}")
+                                        append("Không tải audio, không sửa hoặc xóa dữ liệu.")
+                                    }
                                 }.onFailure { error ->
                                     vaultInventoryDiagnosticStatus = "Kiểm kê chưa hoàn tất: ${error.localizedMessage ?: "Lỗi OneDrive."}"
+                                    syncTestStatus = vaultInventoryDiagnosticStatus.orEmpty()
                                 }
                             }
                         },
@@ -2389,6 +2442,7 @@ private fun MeetingNoteHome(
                                             onSuccess = { it },
                                             onFailure = { "Reset chưa hoàn tất: ${it.localizedMessage ?: "Lỗi OneDrive."}" }
                                         )
+                                        syncTestStatus = vaultResetStatus.orEmpty()
                                     }
                                 }) { Text("XÓA TOÀN BỘ", color = MaterialTheme.colorScheme.error) }
                             },
@@ -2405,8 +2459,24 @@ private fun MeetingNoteHome(
                                 result.onSuccess { groups ->
                                     vaultLinkDiagnostics = groups
                                     vaultLinkDiagnosticStatus = "Đã kiểm tra ${groups.size} mã Vault. Chỉ đọc, không thay đổi dữ liệu."
+                                    syncTestStatus = buildString {
+                                        appendLine("ĐỐI CHIẾU LIÊN KẾT VAULT – CHỈ ĐỌC")
+                                        appendLine("Đã kiểm tra ${groups.size} mã Vault.")
+                                        groups.forEach { group ->
+                                            appendLine()
+                                            appendLine("Vault …${group.sessionIdHint} · revision ${group.remoteRevision}")
+                                            group.localRecords.forEachIndexed { index, record ->
+                                                appendLine("${index + 1}. ${record.title} · ${record.audioName}")
+                                                appendLine("Ghi chú ${record.noteCount} · transcript ${if (record.hasTranscript) "có" else "không"}")
+                                                appendLine("Local r${record.localRevision} · Vault r${record.remoteRevision}")
+                                                appendLine(record.fingerprintStatus)
+                                            }
+                                        }
+                                        append("Chỉ đọc; không sửa, gộp, xóa hoặc đồng bộ dữ liệu.")
+                                    }
                                 }.onFailure { error ->
                                     vaultLinkDiagnosticStatus = "Chưa kiểm tra được liên kết: ${error.localizedMessage ?: "Lỗi OneDrive."}"
+                                    syncTestStatus = vaultLinkDiagnosticStatus.orEmpty()
                                 }
                             }
                         },
@@ -2424,8 +2494,22 @@ private fun MeetingNoteHome(
                                     } else {
                                         "Đã kiểm tra ${reports.size} nhóm xung đột. Chỉ đọc; không sửa hoặc xóa dữ liệu."
                                     }
+                                    syncTestStatus = buildString {
+                                        appendLine("KIỂM TRA XUNG ĐỘT VAULT – CHỈ ĐỌC")
+                                        appendLine(vaultConflictDiagnosticStatus.orEmpty())
+                                        reports.forEach { report ->
+                                            appendLine()
+                                            appendLine("Vault …${report.sessionIdHint} · revision ${report.revision}")
+                                            appendLine(if (report.identicalPayload) "Payload các manifest giống nhau." else "Payload khác nhau hoặc chưa xác minh đủ.")
+                                            report.manifests.forEachIndexed { index, manifest ->
+                                                appendLine("${index + 1}. Object …${manifest.objectHint} · ${manifest.chunkCount} chunk · ${manifest.audioLength} byte · ${if (manifest.verified) "đã xác minh" else "chưa xác minh"}")
+                                            }
+                                        }
+                                        append("Chỉ đọc; không sửa hoặc xóa dữ liệu.")
+                                    }
                                 }.onFailure { error ->
                                     vaultConflictDiagnosticStatus = "Không kiểm tra được: ${error.localizedMessage ?: "Lỗi OneDrive."}"
+                                    syncTestStatus = vaultConflictDiagnosticStatus.orEmpty()
                                 }
                             }
                         },
@@ -2475,7 +2559,34 @@ private fun MeetingNoteHome(
                                 Modifier.padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text("Đối chiếu từng mã Vault", fontWeight = FontWeight.SemiBold)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Đối chiếu từng mã Vault", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = {
+                                        val report = buildString {
+                                            appendLine("BÁO CÁO ĐỐI CHIẾU VAULT")
+                                            appendLine(vaultLinkDiagnosticStatus.orEmpty())
+                                            appendLine("Chỉ đọc; không sửa, gộp, xóa hoặc đồng bộ dữ liệu.")
+                                            groups.forEach { group ->
+                                                appendLine()
+                                                appendLine("Mã Vault …${group.sessionIdHint} · revision Vault ${group.remoteRevision}")
+                                                group.localRecords.forEachIndexed { index, record ->
+                                                    appendLine("${index + 1}. ${record.title}")
+                                                    appendLine("Tệp: ${record.audioName}")
+                                                    appendLine("Ghi chú: ${record.noteCount} · Transcript: ${if (record.hasTranscript) "Có" else "Chưa có"}")
+                                                    appendLine("Revision cục bộ: ${record.localRevision} · Vault: ${record.remoteRevision}")
+                                                    appendLine("Đối chiếu: ${record.fingerprintStatus}")
+                                                }
+                                            }
+                                        }
+                                        clipboardManager.setText(AnnotatedString(report))
+                                    }) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = null)
+                                        Text("Sao chép")
+                                    }
+                                }
                                 Text(
                                     "Tên phiên và tên tệp dưới đây chỉ đọc từ thiết bị này. Không có thao tác sửa, gộp hoặc xóa.",
                                     style = MaterialTheme.typography.bodySmall,
@@ -2505,6 +2616,12 @@ private fun MeetingNoteHome(
                                                     "Revision cục bộ: ${record.localRevision} · Revision Vault mới nhất: ${record.remoteRevision}",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Text(
+                                                    "Đối chiếu nội dung: ${record.fingerprintStatus}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (record.fingerprintStatus.startsWith("Payload khác")) MaterialTheme.colorScheme.error
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
                                         }

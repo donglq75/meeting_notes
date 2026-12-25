@@ -32,19 +32,24 @@ internal class LocalVaultStore(context: Context) {
             "Thiết bị đã có vault. Không ghi đè dữ liệu hiện tại."
         }
         val material = VaultCrypto.createVault()
+        var localWrapped: ByteArray? = null
+        var recoveryEnvelope: ByteArray? = null
         try {
-            val localWrapped = protector.protect(alias, material.dataKey)
-            val recoveryEnvelope = VaultCrypto.wrapDataKey(material.dataKey, material.recoveryKey)
-            writeAtomically(localKeyFile, localWrapped)
-            writeAtomically(recoveryEnvelopeFile, recoveryEnvelope)
-            localWrapped.fill(0)
-            return CreatedVault(material.recoveryKey, recoveryEnvelope.copyOf())
+            val wrapped = protector.protect(alias, material.dataKey)
+            localWrapped = wrapped
+            val envelope = VaultCrypto.wrapDataKey(material.dataKey, material.recoveryKey)
+            recoveryEnvelope = envelope
+            writeAtomically(localKeyFile, wrapped)
+            writeAtomically(recoveryEnvelopeFile, envelope)
+            return CreatedVault(material.recoveryKey, envelope.copyOf())
         } catch (error: Throwable) {
             localKeyFile.delete()
             recoveryEnvelopeFile.delete()
             protector.delete(alias)
             throw error
         } finally {
+            localWrapped?.fill(0)
+            recoveryEnvelope?.fill(0)
             material.dataKey.fill(0)
         }
     }
@@ -52,7 +57,12 @@ internal class LocalVaultStore(context: Context) {
     @Synchronized
     fun unlockOnThisDevice(): ByteArray {
         check(localKeyFile.isFile) { "Thiết bị chưa có khóa vault cục bộ." }
-        return protector.unprotect(alias, localKeyFile.readBytes())
+        val wrapped = localKeyFile.readBytes()
+        return try {
+            protector.unprotect(alias, wrapped)
+        } finally {
+            wrapped.fill(0)
+        }
     }
 
     @Synchronized
@@ -62,17 +72,19 @@ internal class LocalVaultStore(context: Context) {
         }
         require(recoveryEnvelope.size == 69) { "Tệp recovery envelope không đúng định dạng hoặc đã bị thay đổi." }
         val dataKey = VaultCrypto.unwrapDataKey(recoveryEnvelope, recoveryKey)
+        var localWrapped: ByteArray? = null
         try {
-            val localWrapped = protector.protect(alias, dataKey)
-            writeAtomically(localKeyFile, localWrapped)
+            val wrapped = protector.protect(alias, dataKey)
+            localWrapped = wrapped
+            writeAtomically(localKeyFile, wrapped)
             writeAtomically(recoveryEnvelopeFile, recoveryEnvelope)
-            localWrapped.fill(0)
         } catch (error: Throwable) {
             localKeyFile.delete()
             recoveryEnvelopeFile.delete()
             protector.delete(alias)
             throw error
         } finally {
+            localWrapped?.fill(0)
             dataKey.fill(0)
         }
     }
