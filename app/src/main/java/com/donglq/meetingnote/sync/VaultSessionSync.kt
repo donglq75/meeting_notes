@@ -1354,9 +1354,10 @@ internal class VaultSessionSync(
         fun mergeText(values: List<String>, separator: String): String =
             values.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(separator)
 
+        val deletedIds = workspaces.flatMap { it.deletedAnnotationIds }.toSet()
         val annotations = linkedMapOf<String, SegmentAnnotation>()
         workspaces.forEach { candidate ->
-            candidate.segmentAnnotations.forEach { (key, value) ->
+            candidate.segmentAnnotations.filterValues { it.id !in deletedIds }.forEach { (key, value) ->
                 val previous = annotations[key]
                 annotations[key] = if (previous == null) value else SegmentAnnotation(
                     note = mergeText(listOf(previous.note, value.note), "\n"),
@@ -1366,7 +1367,8 @@ internal class VaultSessionSync(
                         (previous.hashtags + " " + value.hashtags)
                             .split(Regex("[,;\\s]+")).filter { it.isNotBlank() },
                         ", "
-                    )
+                    ),
+                    id = previous.id
                 )
             }
         }
@@ -1378,14 +1380,19 @@ internal class VaultSessionSync(
             title = titles.firstOrNull().orEmpty(),
             notes = mergeText(workspaces.map { it.notes }, "\n\n--- Nội dung từ thiết bị khác ---\n\n"),
             keywords = keywords.joinToString(", "),
-            timedNotes = workspaces.flatMap { it.timedNotes }.distinct()
+            timedNotes = workspaces.flatMap { it.timedNotes }.distinctBy { it.id }
+                .filterNot { it.id in deletedIds }
                 .sortedWith(compareBy<TimedMeetingNote> { it.timestampMs }.thenBy { it.text }),
             segmentAnnotations = annotations.toSortedMap(),
-            personalReviewNotes = workspaces.flatMap { it.personalReviewNotes }.distinct(),
-            transcriptHighlights = workspaces.flatMap { it.transcriptHighlights }.distinct()
+            personalReviewNotes = workspaces.flatMap { it.personalReviewNotes }.distinctBy { it.id }
+                .filterNot { it.id in deletedIds },
+            transcriptHighlights = workspaces.flatMap { it.transcriptHighlights }.distinctBy { it.id }
+                .filterNot { it.id in deletedIds }
                 .sortedWith(compareBy<TranscriptHighlight> { it.start }.thenBy { it.end }.thenBy { it.colorHex }),
-            hiddenTranscriptRanges = workspaces.flatMap { it.hiddenTranscriptRanges }.distinct()
-                .sortedWith(compareBy<TranscriptHiddenRange> { it.start }.thenBy { it.end })
+            hiddenTranscriptRanges = workspaces.flatMap { it.hiddenTranscriptRanges }.distinctBy { it.id }
+                .filterNot { it.id in deletedIds }
+                .sortedWith(compareBy<TranscriptHiddenRange> { it.start }.thenBy { it.end }),
+            deletedAnnotationIds = deletedIds
         )
     }
 
@@ -1866,10 +1873,11 @@ internal class VaultSessionSync(
         fun mergeText(a: String, b: String, separator: String = "\n"): String =
             listOf(a.trim(), b.trim()).filter { it.isNotEmpty() }.distinct().joinToString(separator)
         fun <T> union(a: List<T>, b: List<T>): List<T> = (a + b).distinct()
+        val deletedIds = primary.deletedAnnotationIds + secondary.deletedAnnotationIds
         val annotations = linkedMapOf<String, SegmentAnnotation>()
         (secondary.segmentAnnotations.keys + primary.segmentAnnotations.keys).forEach { key ->
-            val preferred = primary.segmentAnnotations[key]
-            val extra = secondary.segmentAnnotations[key]
+            val preferred = primary.segmentAnnotations[key]?.takeIf { it.id !in deletedIds }
+            val extra = secondary.segmentAnnotations[key]?.takeIf { it.id !in deletedIds }
             annotations[key] = when {
                 preferred == null -> extra!!
                 extra == null -> preferred
@@ -1878,7 +1886,8 @@ internal class VaultSessionSync(
                     category = preferred.category.ifBlank { extra.category },
                     highlighted = preferred.highlighted || extra.highlighted,
                     hashtags = (preferred.hashtags.split(Regex("[,\\s]+")) + extra.hashtags.split(Regex("[,\\s]+")))
-                        .filter { it.isNotBlank() }.distinct().joinToString(" ")
+                        .filter { it.isNotBlank() }.distinct().joinToString(" "),
+                    id = preferred.id
                 )
             }
         }
@@ -1887,11 +1896,12 @@ internal class VaultSessionSync(
             notes = mergeText(primary.notes, secondary.notes),
             keywords = (primary.keywords.split(Regex("[,\\s]+")) + secondary.keywords.split(Regex("[,\\s]+")))
                 .filter { it.isNotBlank() }.distinct().joinToString(", "),
-            timedNotes = union(primary.timedNotes, secondary.timedNotes),
+            timedNotes = union(primary.timedNotes, secondary.timedNotes).distinctBy { it.id }.filterNot { it.id in deletedIds },
             segmentAnnotations = annotations,
-            personalReviewNotes = union(primary.personalReviewNotes, secondary.personalReviewNotes),
-            transcriptHighlights = union(primary.transcriptHighlights, secondary.transcriptHighlights),
-            hiddenTranscriptRanges = union(primary.hiddenTranscriptRanges, secondary.hiddenTranscriptRanges)
+            personalReviewNotes = union(primary.personalReviewNotes, secondary.personalReviewNotes).distinctBy { it.id }.filterNot { it.id in deletedIds },
+            transcriptHighlights = union(primary.transcriptHighlights, secondary.transcriptHighlights).distinctBy { it.id }.filterNot { it.id in deletedIds },
+            hiddenTranscriptRanges = union(primary.hiddenTranscriptRanges, secondary.hiddenTranscriptRanges).distinctBy { it.id }.filterNot { it.id in deletedIds },
+            deletedAnnotationIds = deletedIds
         )
     }
 
