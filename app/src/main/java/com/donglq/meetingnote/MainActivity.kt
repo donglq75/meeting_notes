@@ -87,6 +87,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Divider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -879,6 +881,7 @@ private fun MeetingNoteHome(
     var playbackError by remember { mutableStateOf<String?>(null) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var showVaultDialog by remember { mutableStateOf(false) }
+    var showAppMenu by remember { mutableStateOf(false) }
     var showOneDriveDialog by remember { mutableStateOf(false) }
     var syncTestStatus by remember { mutableStateOf<String?>( "Chưa có nhật ký đồng bộ trong phiên mở ứng dụng này. Bật Tự động đồng bộ để bắt đầu theo dõi." ) }
     var syncErrorDetails by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1340,9 +1343,9 @@ private fun MeetingNoteHome(
     val isTabletPortrait = maxWidth >= 600.dp && maxHeight > maxWidth
     val importantPanel: @Composable () -> Unit = {
             if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(if (mainContentExpanded) 440.dp else 220.dp)), shape = RoundedCornerShape(10.dp)) {
-                Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("NỘI DUNG QUAN TRỌNG", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+                Column(Modifier.fillMaxSize().padding(5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(modifier = Modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("NDQT", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
                         IconButton(onClick = { clipboardManager.setText(AnnotatedString(meetingNotes)) }, enabled = meetingNotes.isNotBlank(), modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép nội dung quan trọng", modifier = Modifier.size(20.dp))
                         }
@@ -1467,9 +1470,9 @@ private fun MeetingNoteHome(
 
     val hashtagsPanel: @Composable () -> Unit = {
             if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(170.dp)), shape = RoundedCornerShape(10.dp)) {
-                Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("KEYWORDS / HASHTAGS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Column(Modifier.fillMaxSize().padding(5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(modifier = Modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("HASHTAG", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         IconButton(onClick = { clipboardManager.setText(AnnotatedString(meetingKeywords)) }, enabled = meetingKeywords.isNotBlank(), modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép hashtags", modifier = Modifier.size(20.dp))
                         }
@@ -1539,14 +1542,14 @@ private fun MeetingNoteHome(
                     if (isWideTablet || isTabletPortrait) Modifier.fillMaxHeight()
                     else Modifier.height(
                         if (activeWorkspacePage == "asr") 420.dp
-                        else if (transcriptExpanded) 440.dp else 280.dp
+                        else if (transcriptExpanded) 480.dp else 360.dp
                     )
                 ),
                 shape = RoundedCornerShape(10.dp)
             ) {
-                Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("NỘI DUNG GỐC", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+                Column(Modifier.fillMaxSize().padding(5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(modifier = Modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("ND GỐC", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
                         IconButton(onClick = { clipboardManager.setText(AnnotatedString(transcriptText)) }, enabled = transcriptText.isNotBlank(), modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép nội dung gốc", modifier = Modifier.size(20.dp))
                         }
@@ -1769,21 +1772,44 @@ private fun MeetingNoteHome(
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            IconButton(onClick = {
-                scope.launch {
-                    val currentAudio = selectedAudio
-                    if (currentAudio != null && workspaceLoadedFor == currentAudio.uri.toString()) {
-                        withContext(Dispatchers.IO) {
-                            saveMeetingWorkspace(context, currentAudio.uri.toString(),
-                                MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, deletedAnnotationIds))
-                            if (transcriptSegments.isNotEmpty()) saveTranscriptDraft(context, currentAudio, transcriptSegments)
-                        }
-                    }
-                    savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
-                    showSavedMeetingsDialog = true
+            Box {
+                IconButton(onClick = { showAppMenu = true }) {
+                    Text("☰", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
                 }
-            }) {
-                Icon(Icons.Default.GraphicEq, contentDescription = "Mở danh sách phiên họp", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(23.dp))
+                DropdownMenu(expanded = showAppMenu, onDismissRequest = { showAppMenu = false }) {
+                    DropdownMenuItem(text = { Text("Làm việc") }, onClick = { showAppMenu = false; activeWorkspacePage = "workspace" })
+                    DropdownMenuItem(text = { Text("Ghi âm & ASR") }, onClick = { showAppMenu = false; activeWorkspacePage = "asr" })
+                    DropdownMenuItem(text = { Text("Học ASR") }, onClick = { showAppMenu = false; activeWorkspacePage = "learning" })
+                    DropdownMenuItem(text = { Text("Nhật ký hoạt động") }, onClick = { showAppMenu = false; activeWorkspacePage = "logs" })
+                    Divider()
+                    DropdownMenuItem(text = { Text("Kho khóa / Recovery Key") }, onClick = { showAppMenu = false; showVaultDialog = true })
+                    DropdownMenuItem(text = { Text("OneDrive và đồng bộ") }, onClick = { showAppMenu = false; showOneDriveDialog = true })
+                    DropdownMenuItem(text = { Text("Offline / quyền riêng tư") }, onClick = { showAppMenu = false; showPrivacyDialog = true })
+                    DropdownMenuItem(
+                        text = { Text("Danh sách cuộc họp đã lưu") },
+                        onClick = {
+                            showAppMenu = false
+                            scope.launch {
+                                val currentAudio = selectedAudio
+                                if (currentAudio != null && workspaceLoadedFor == currentAudio.uri.toString()) {
+                                    withContext(Dispatchers.IO) {
+                                        saveMeetingWorkspace(context, currentAudio.uri.toString(),
+                                            MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, deletedAnnotationIds))
+                                        if (transcriptSegments.isNotEmpty()) saveTranscriptDraft(context, currentAudio, transcriptSegments)
+                                    }
+                                }
+                                savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
+                                showSavedMeetingsDialog = true
+                            }
+                        }
+                    )
+                    DropdownMenuItem(text = { Text("Chọn thư mục lưu Music") }, onClick = { showAppMenu = false; musicFolderPicker.launch(publicStorageTree) })
+                    DropdownMenuItem(
+                        enabled = false,
+                        text = { Text(publicStorageStatus ?: "Chưa có thông tin lưu trữ", style = MaterialTheme.typography.labelSmall) },
+                        onClick = {}
+                    )
+                }
             }
             Text("Mnote", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             if (selectedAudio != null) {
@@ -1997,23 +2023,6 @@ private fun MeetingNoteHome(
             }, enabled = selectedAudio != null && !isRecording && !isRecordingPaused && meetingNotes.isNotBlank() && !isRecognizing) {
                 Icon(Icons.Default.Save, contentDescription = "Tạo bản âm thanh nội dung chính")
             }
-            IconButton(onClick = { showOneDriveDialog = true }) { Icon(Icons.Default.CloudUpload, contentDescription = "Kết nối OneDrive") }
-            IconButton(onClick = { showVaultDialog = true }) { Icon(Icons.Default.Lock, contentDescription = "Thiết lập kho mã hóa") }
-            IconButton(onClick = { showPrivacyDialog = true }) { Icon(Icons.Default.CloudOff, contentDescription = "Quyền riêng tư") }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            listOf(
-                "workspace" to "Làm việc",
-                "asr" to "Ghi âm & ASR",
-                "learning" to "Học ASR",
-                "logs" to "Nhật ký"
-            ).forEach { (page, label) ->
-                FilterChip(selected = activeWorkspacePage == page, onClick = { activeWorkspacePage = page }, label = { Text(label, maxLines = 1) })
-            }
         }
         if (activeWorkspacePage == "asr") {
             Card(modifier = Modifier.fillMaxWidth().height(170.dp), shape = RoundedCornerShape(10.dp)) {
@@ -2034,16 +2043,6 @@ private fun MeetingNoteHome(
         transcriptError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
         playbackError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
         audioExcerptStatus?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall) }
-        publicStorageStatus?.let { status ->
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(status, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                TextButton(onClick = { musicFolderPicker.launch(publicStorageTree) }) { Text("Chọn lại") }
-                IconButton(onClick = { publicStorageStatus = null }, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.Delete, contentDescription = "Ẩn thông báo", modifier = Modifier.size(16.dp))
-                }
-            }
-        }
 
     if (activeWorkspacePage == "workspace" && isWideTablet) {
         Row(Modifier.fillMaxWidth().heightIn(min = 360.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
