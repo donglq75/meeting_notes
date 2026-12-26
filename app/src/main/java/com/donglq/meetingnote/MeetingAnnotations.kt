@@ -350,7 +350,8 @@ internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWo
                         ?: legacyNoteItemId("transcript-markup", "$start|$end|$color", index)
                 ))
             }
-        }        val personalReviewNotes = buildList {
+        }
+        val personalReviewNotes = buildList {
             val items = root.optJSONArray("personalReviewNotes") ?: JSONArray()
             for (index in 0 until items.length()) {
                 val item = items.optJSONObject(index) ?: continue
