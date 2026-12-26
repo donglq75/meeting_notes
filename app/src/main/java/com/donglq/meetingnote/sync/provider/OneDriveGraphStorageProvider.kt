@@ -158,6 +158,16 @@ class OneDriveGraphStorageProvider(
         ensureFolder()
         val url = "$GRAPH_ROOT/me/drive/root:/${encodePathSegment(folderName)}/${encodePathSegment(fileName(objectId))}:/content"
         val response = request("GET", url, diagnose = false)
+        if (response.status == 404) {
+            val kind = when {
+                objectId.startsWith("m_") -> "manifest phiên họp"
+                objectId.startsWith("d_") -> "dấu xóa"
+                objectId.startsWith("c_") -> "chunk âm thanh"
+                else -> "object Vault chưa phân loại"
+            }
+            onDiagnostic("Vault: OneDrive trả HTTP 404 khi tải $kind (ID …${objectId.takeLast(8)}). Không xóa hay bỏ qua tham chiếu này.")
+            throw GraphObjectNotFoundException(objectId, kind)
+        }
         requireSuccess(response, "Không thể tải object mã hóa từ OneDrive.")
         response.body
     }
@@ -296,6 +306,9 @@ class OneDriveGraphStorageProvider(
         private val OBJECT_FILE_PATTERN = Regex("[A-Za-z0-9_-]{16,128}\\.mnv")
     }
 }
+
+class GraphObjectNotFoundException(val objectId: String, val objectKind: String) :
+    IllegalStateException("OneDrive không tìm thấy $objectKind (ID …${objectId.takeLast(8)}). Danh mục Vault có thể đang chứa tham chiếu cũ; dữ liệu không bị tự động xóa.")
 
 data class GraphDeltaPage(
     val upserts: List<RemoteObject>,
