@@ -133,7 +133,10 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                 )
 
                 val segments = AsrChunkNormalizer.normalize(rawChunks)
-                    .map { segment -> segment.copy(text = AsrLearningStore.apply(appContext, segment.text)) }
+                    .map { segment ->
+                        val learned = AsrLearningStore.apply(appContext, segment.text)
+                        segment.copy(text = TranscriptTextFormatter.format(learned))
+                    }
                     .filter { it.text.isNotBlank() }
 
                 // Empty decode output is a failed ASR pass, not a successful transcript.
@@ -215,7 +218,9 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                         val normalized = AsrChunkNormalizer.normalize(
                             listOf(TranscriptSegment(startMs, endMs, rawText, rawText = rawText))
                         ).firstOrNull() ?: return@withLock null
-                        normalized.copy(text = AsrLearningStore.apply(appContext, normalized.text))
+                        normalized.copy(
+                            text = TranscriptTextFormatter.format(AsrLearningStore.apply(appContext, normalized.text))
+                        )
                     }
                     ActivityLog.record(
                         appContext, "ASR_LIVE", "window_completed", operationId = operationId,
