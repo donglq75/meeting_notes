@@ -11,7 +11,7 @@ class TranscriptMarkupTest {
             emptyList<TranscriptHiddenRange>(),
             hiddenTranscriptRangesForDisplay(text, listOf(TranscriptHiddenRange(0, text.length)))
         )
-        org.junit.Assert.assertTrue(transcriptIsFullyHidden(text, listOf(TranscriptHiddenRange(0, text.length))))
+        org.junit.Assert.assertTrue(transcriptIsEffectivelyHidden(text, listOf(TranscriptHiddenRange(0, text.length))))
     }
 
     @Test fun adjacentHiddenRangesCannotHideTheWholeTranscript() {
@@ -24,7 +24,14 @@ class TranscriptMarkupTest {
         val text = "abcdefghij"
         val ranges = listOf(TranscriptHiddenRange(2, 7))
         assertEquals(ranges, hiddenTranscriptRangesForDisplay(text, ranges))
-        org.junit.Assert.assertFalse(transcriptIsFullyHidden(text, ranges))
+        org.junit.Assert.assertFalse(transcriptIsEffectivelyHidden(text, ranges))
+    }
+
+    @Test fun almostEntireTranscriptHiddenIsAutomaticallyRevealed() {
+        val text = "a".repeat(100)
+        val ranges = listOf(TranscriptHiddenRange(0, 96))
+        assertEquals(emptyList<TranscriptHiddenRange>(), hiddenTranscriptRangesForDisplay(text, ranges))
+        org.junit.Assert.assertTrue(transcriptIsEffectivelyHidden(text, ranges))
     }
 
     @Test fun invalidOrOutOfBoundsHiddenRangesAreIgnored() {
