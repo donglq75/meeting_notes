@@ -1638,7 +1638,7 @@ private fun MeetingNoteHome(
                             Text("Ghi âm hoặc chọn file, sau đó nhấn ASR", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
                     } else {
-                        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
+                        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).heightIn(min = 140.dp).clipToBounds()) {
                             // Preserve BasicTextField selection while giving every note marker
                             // its own real Compose click target.
                             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
