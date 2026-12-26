@@ -1425,6 +1425,22 @@ private fun MeetingNoteHome(
                         IconButton(onClick = { clipboardManager.setText(AnnotatedString(transcriptText)) }, enabled = transcriptText.isNotBlank(), modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép nội dung gốc", modifier = Modifier.size(20.dp))
                         }
+                        if (hiddenTranscriptRanges.isNotEmpty()) {
+                            TextButton(
+                                onClick = { showHiddenTranscript = !showHiddenTranscript },
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                            ) {
+                                Icon(
+                                    if (showHiddenTranscript) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    if (showHiddenTranscript) "Ẩn lại" else "Hiện ${hiddenTranscriptRanges.size} vùng ẩn",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
                         IconButton(onClick = { transcriptExpanded = !transcriptExpanded }) {
                             Icon(if (transcriptExpanded) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                                 contentDescription = if (transcriptExpanded) "Thu nhỏ nội dung gốc" else "Phóng lớn nội dung gốc")
@@ -1635,6 +1651,18 @@ private fun MeetingNoteHome(
                                     cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                                     onTextLayout = { transcriptTextLayout = it }
                                 )
+                                if (transcriptFieldValue.text.isBlank() && transcriptText.isNotBlank()) {
+                                    // Defensive renderer: keep recognized text visible if the editor
+                                    // state ever falls behind the authoritative segment list.
+                                    Text(
+                                        transcriptText,
+                                        style = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                                        modifier = Modifier.fillMaxWidth()
+                                            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
+                                            .padding(8.dp)
+                                            .verticalScroll(rememberScrollState())
+                                    )
+                                }
                                 markerTargets.forEach { target ->
                                     Box(
                                         modifier = Modifier
