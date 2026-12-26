@@ -2197,48 +2197,6 @@ private fun MeetingNoteHome(
             }
         }
     }
-    if (selectedTranscriptText.isNotBlank()) {
-        Surface(
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            shadowElevation = 10.dp,
-            tonalElevation = 5.dp
-        ) {
-            Column(
-                Modifier.padding(horizontal = 4.dp, vertical = 5.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
-                    val color = Color(android.graphics.Color.parseColor(hex))
-                    IconButton(onClick = {
-                        val range = transcriptFieldValue.selection
-                        if (!range.collapsed) {
-                            val quote = transcriptText.substring(range.min, range.max).trim()
-                            if (quote.isNotBlank()) {
-                                markSessionEdited()
-                                saveMarkupUndo()
-                                transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex, newNoteItemId())
-                                meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
-                                transcriptFieldValue = TextFieldValue(
-                                    buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
-                                    selection = TextRange(range.start)
-                                )
-                            }
-                            selectedTranscriptText = ""
-                        }
-                    }, modifier = Modifier.size(40.dp)) {
-                        Box(Modifier.size(23.dp).background(color, CircleShape))
-                    }
-                }
-                IconButton(onClick = { editingReviewNoteId = null; reviewNoteDraft = ""; showReviewDialog = true },
-                    modifier = Modifier.size(40.dp)) {
-                    Icon(Icons.Default.Edit, contentDescription = "Ghi chú cho đoạn chọn", modifier = Modifier.size(22.dp))
-                }
-            }        }
-    }
-
     if (showLearningDialog) {
         AlertDialog(
             onDismissRequest = { showLearningDialog = false },
