@@ -748,6 +748,7 @@ private fun MeetingNoteHome(
         activeWorkspacePage = "workspace"
     }
     var transcriptFieldValue by remember { mutableStateOf(TextFieldValue("")) }
+    var transcriptSelection by remember { mutableStateOf<androidx.compose.foundation.text.selection.Selection?>(null) }
     var selectedTranscriptText by remember { mutableStateOf("") }
     var activeMarkupTool by rememberSaveable { mutableStateOf("highlight") }
     var selectedHighlightColor by rememberSaveable { mutableStateOf("#3988E8") }
@@ -948,7 +949,7 @@ private fun MeetingNoteHome(
             buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
             selection = safeSelection
         )
-        if (transcriptChanged) selectedTranscriptText = ""
+        if (transcriptChanged) { selectedTranscriptText = ""; transcriptSelection = null }
     }
 
     // Persist the open meeting synchronously from the Activity lifecycle when Android
@@ -1552,10 +1553,12 @@ private fun MeetingNoteHome(
                             }
                             Box(Modifier.fillMaxWidth().wrapContentHeight()) {
                                 SelectionContainer(
+                                    selection = transcriptSelection,
                                     onSelectionChange = { selection ->
+                                        transcriptSelection = selection
                                         val safeSelection = TextRange(
-                                            selection.start.coerceIn(0, transcriptText.length),
-                                            selection.end.coerceIn(0, transcriptText.length)
+                                            (selection?.start?.offset ?: 0).coerceIn(0, transcriptText.length),
+                                            (selection?.end?.offset ?: 0).coerceIn(0, transcriptText.length)
                                         )
                                         transcriptFieldValue = TextFieldValue(
                                             buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
