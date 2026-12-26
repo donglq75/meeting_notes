@@ -168,6 +168,66 @@ private fun workspaceFile(context: Context, audioUri: String): File {
     return File(File(context.filesDir, "workspaces").apply { mkdirs() }, "meeting_" + key + ".json")
 }
 
+/** Import a picked audio document into app-private storage using a deterministic source-URI identity. */
+internal fun importExternalAudio(context: Context, sourceUri: Uri, displayName: String): File {
+    require(sourceUri.scheme == "content" || sourceUri.scheme == "file") { "Nguồn audio không được hỗ trợ." }
+    val sourceKey = MessageDigest.getInstance("SHA-256")
+        .digest(sourceUri.toString().toByteArray(Charsets.UTF_8))
+        .take(8).joinToString("") { "%02x".format(it) }
+    val extension = displayName.substringAfterLast(".", "m4a").lowercase(Locale.US)
+        .takeIf { it.matches(Regex("[a-z0-9]{2,5}")) } ?: "m4a"
+    val safeBase = displayName.substringBeforeLast(".", displayName)
+        .replace(Regex("[^A-Za-z0-9_-]"), "_").trim("_").take(36).ifBlank { "Audio" }
+    val directory = File(context.filesDir, "recordings").apply {
+        if (!exists() && !mkdirs()) error("Không tạo được thư mục lưu audio nội bộ.")
+    }
+    val destination = File(directory, "Imported_${safeBase}_${sourceKey}.$extension")
+    if (destination.isFile && destination.length() > 0L) return destination
+    val temporary = File(directory, destination.name + ".tmp")
+    try {
+        val input = if (sourceUri.scheme == "file") {
+            File(sourceUri.path ?: error("Đường dẫn audio không hợp lệ.")).inputStream()
+        } else {
+            context.contentResolver.openInputStream(sourceUri) ?: error("Không mở được tệp audio đã chọn.")
+        }
+        input.use { source -> temporary.outputStream().buffered().use { target -> source.copyTo(target) } }
+        if (!temporary.isFile || temporary.length() <= 0L) error("Tệp audio nhập vào rỗng.")
+        if (destination.exists() && !destination.delete()) error("Không thay thế được bản nhập audio tạm.")
+        if (!temporary.renameTo(destination)) error("Không hoàn tất được việc nhập audio vào Mnote.")
+    } catch (error: Exception) {
+        temporary.delete()
+        throw error
+    }
+    return destination
+}
+
+/** Re-key existing local workspace/transcript JSON when an external URI becomes an internal file URI. */
+internal fun migrateSessionUri(context: Context, oldUri: String, newUri: String, newName: String) {
+    if (oldUri == newUri) return
+    fun migrate(source: File, destination: File, transcript: Boolean) {
+        if (!source.isFile || destination.exists()) return
+        runCatching {
+            val root = JSONObject(readAtomicText(source))
+            if (root.optString("audioUri") != oldUri) return@runCatching
+            root.put("audioUri", newUri)
+            if (transcript) root.put("audioName", newName)
+            writeAtomicText(destination, root.toString())
+            source.delete()
+        }
+    }
+    fun keyedFile(folder: String, prefix: String): File {
+        val key = MessageDigest.getInstance("SHA-256").digest(oldUri.toByteArray(Charsets.UTF_8))
+            .take(12).joinToString("") { "%02x".format(it) }
+        return File(File(context.filesDir, folder), prefix + key + ".json")
+    }
+    fun targetFile(folder: String, prefix: String): File {
+        val key = MessageDigest.getInstance("SHA-256").digest(newUri.toByteArray(Charsets.UTF_8))
+            .take(12).joinToString("") { "%02x".format(it) }
+        return File(File(context.filesDir, folder), prefix + key + ".json")
+    }
+    migrate(keyedFile("workspaces", "meeting_"), targetFile("workspaces", "meeting_"), false)
+    migrate(keyedFile("transcripts", "draft_"), targetFile("transcripts", "draft_"), true)
+}
 private fun listSavedMeetingSessionsRaw(context: Context): List<SavedMeetingSession> {
     val sessions = linkedMapOf<String, SavedMeetingSession>()
     val workspaceDirectory = File(context.filesDir, "workspaces")
