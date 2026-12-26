@@ -1561,8 +1561,13 @@ private fun MeetingNoteHome(
                                 }
                             }
                             Box(Modifier.fillMaxWidth().wrapContentHeight()) {
+                                val usePlainTranscriptFallback = transcriptText.isNotBlank() && (
+                                    transcriptFieldValue.text.isBlank() ||
+                                        transcriptFieldValue.text != transcriptText ||
+                                        transcriptFieldIsEffectivelyInvisible(transcriptFieldValue)
+                                    )
                                 BasicTextField(
-                                    value = transcriptFieldValue,
+                                    value = if (usePlainTranscriptFallback) TextFieldValue("") else transcriptFieldValue,
                                     onValueChange = { value ->
                                         transcriptFieldValue = value
                                         val selection = value.selection
@@ -1658,7 +1663,7 @@ private fun MeetingNoteHome(
                                     cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                                     onTextLayout = { transcriptTextLayout = it }
                                 )
-                                if (transcriptFieldValue.text.isBlank() && transcriptText.isNotBlank()) {
+                                if (usePlainTranscriptFallback) {
                                     // Defensive renderer: keep recognized text visible if the editor
                                     // state ever falls behind the authoritative segment list.
                                     Text(
@@ -3068,6 +3073,29 @@ private fun buildTranscriptAnnotatedString(text: String, highlights: List<Transc
         val end = item.end
         if (end > start) addStyle(SpanStyle(color = Color.Transparent, background = Color.Transparent), start, end)
     }
+}
+
+/** Detect stale Compose text state whose transparent spans cover almost the whole source. */
+private fun transcriptFieldIsEffectivelyInvisible(value: TextFieldValue): Boolean {
+    val textLength = value.text.length
+    if (textLength == 0) return false
+    val hidden = value.annotatedString.spanStyles
+        .filter { it.item.color == Color.Transparent }
+        .mapNotNull { span ->
+            val start = span.start.coerceIn(0, textLength)
+            val end = span.end.coerceIn(start, textLength)
+            if (start < end) start to end else null
+        }
+        .sortedBy { it.first }
+    if (hidden.isEmpty()) return false
+    var coveredUntil = 0
+    var covered = 0
+    for ((start, end) in hidden) {
+        if (end <= coveredUntil) continue
+        covered += end - maxOf(start, coveredUntil)
+        coveredUntil = maxOf(coveredUntil, end)
+    }
+    return covered.toDouble() / textLength >= 0.90
 }
 
 private fun formatTranscriptSegments(segments: List<TranscriptSegment>): String =
