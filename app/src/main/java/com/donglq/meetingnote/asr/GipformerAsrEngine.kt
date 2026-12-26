@@ -187,6 +187,51 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
         return peak / 32768f
     }
 
+    suspend fun transcribePcmWindow(pcmBytes: ByteArray, startSample: Long): TranscriptSegment? =
+        withContext(Dispatchers.IO) {
+            recognizerMutex.withLock {
+                val sampleCount = pcmBytes.size / 2
+                if (sampleCount <= 0) return@withLock null
+                val operationId = ActivityLog.newOperationId()
+                val startedAt = System.nanoTime()
+                ActivityLog.record(
+                    appContext, "ASR_LIVE", "window_started", operationId = operationId,
+                    details = mapOf("startSample" to startSample, "sampleCount" to sampleCount)
+                )
+                val activeRecognizer = recognizer ?: run {
+                    val modelDirectory = GipformerModelStore.ensureInstalled(appContext)
+                    createRecognizer(modelDirectory).also { recognizer = it }
+                }
+                val buffer = ByteBuffer.wrap(pcmBytes, 0, sampleCount * 2).order(ByteOrder.LITTLE_ENDIAN)
+                val samples = FloatArray(sampleCount) { buffer.short.toFloat() / 32768.0f }
+                val stream = activeRecognizer.createStream()
+                try {
+                    stream.acceptWaveform(samples, TARGET_SAMPLE_RATE)
+                    activeRecognizer.decode(stream)
+                    val rawText = activeRecognizer.getResult(stream).text.trim()
+                    val result = if (rawText.isEmpty()) null else {
+                        val startMs = startSample * 1000L / TARGET_SAMPLE_RATE
+                        val endMs = (startSample + sampleCount) * 1000L / TARGET_SAMPLE_RATE
+                        val normalized = AsrChunkNormalizer.normalize(
+                            listOf(TranscriptSegment(startMs, endMs, rawText, rawText = rawText))
+                        ).firstOrNull() ?: return@withLock null
+                        normalized.copy(text = AsrLearningStore.apply(appContext, normalized.text))
+                    }
+                    ActivityLog.record(
+                        appContext, "ASR_LIVE", "window_completed", operationId = operationId,
+                        details = mapOf(
+                            "hasText" to (result != null),
+                            "textChars" to (result?.text?.length ?: 0),
+                            "durationMs" to ((System.nanoTime() - startedAt) / 1_000_000L)
+                        )
+                    )
+                    result
+                } finally {
+                    stream.release()
+                }
+            }
+        }
+
     private fun createRecognizer(modelDirectory: File): OfflineRecognizer {
         val model = OfflineModelConfig(
             transducer = OfflineTransducerModelConfig(
