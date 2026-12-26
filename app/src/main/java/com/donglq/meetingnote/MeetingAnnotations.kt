@@ -290,7 +290,7 @@ private fun listSavedMeetingSessionsRaw(context: Context): List<SavedMeetingSess
     // Include locally recorded audio even before the first transcript or note is saved.
     val recordingsDirectory = File(context.filesDir, "recordings")
     recordingsDirectory.listFiles()
-        ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) && it.length() > 0L }
+        ?.filter { it.isFile && it.extension.lowercase(Locale.US) in setOf("m4a", "wav", "mp3", "aac", "flac", "ogg", "opus", "3gp", "mp4") && it.length() > 0L }
         ?.forEach { file ->
             val audioUri = Uri.fromFile(file).toString()
             if (audioUri !in sessions) {
