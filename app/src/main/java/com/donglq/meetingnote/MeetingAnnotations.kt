@@ -61,7 +61,7 @@ internal data class TranscriptHiddenRange(
 )
 
 /**
- * Returns true only when valid hidden ranges cover every character of the
+ * Returns true when valid hidden ranges cover nearly all characters of the
  * transcript. This is a safety check: stale/corrupt annotation offsets must
  * never make the entire source transcript disappear from the editor.
  */
@@ -95,7 +95,7 @@ internal fun hiddenTranscriptRangesForDisplay(
     text: String,
     ranges: List<TranscriptHiddenRange>
 ): List<TranscriptHiddenRange> {
-    if (transcriptIsEffectivelyHidden(text, ranges) return emptyList()
+    if (transcriptIsEffectivelyHidden(text, ranges)) return emptyList()
     return ranges.filter { it.start >= 0 && it.end > it.start && it.start < text.length }
         .mapNotNull { range ->
             val end = range.end.coerceAtMost(text.length)
