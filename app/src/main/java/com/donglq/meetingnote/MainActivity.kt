@@ -170,10 +170,12 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         activityForeground.set(true)
+        ActivityLog.record(applicationContext, "APP", "foreground")
     }
 
     override fun onStop() {
         activityForeground.set(false)
+        ActivityLog.record(applicationContext, "APP", "background")
         super.onStop()
     }
 
@@ -184,6 +186,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ActivityLog.record(applicationContext, "APP", "created")
         oneDriveAuthManager = OneDriveAuthManager(applicationContext)
         oneDriveAuthManager.initialize { status -> runOnUiThread { oneDriveStatus.value = status } }
         setContent {
@@ -279,13 +282,17 @@ class MainActivity : ComponentActivity() {
         // Automatic sync must stop when the Activity leaves the foreground.
         // Explicit manual runs remain available even if lifecycle state changes.
         val shouldContinueSync = { forceManual || shouldContinueAutoSyncNow() }
+        val syncOperationId = ActivityLog.newOperationId()
         if (!shouldContinueSync()) {
+            ActivityLog.record(applicationContext, "SYNC", "skipped", "WARN", syncOperationId,
+                details = mapOf("source" to if (forceManual) "manual" else "automatic"))
             onProgress("Tự đồng bộ đang tắt; bỏ qua lượt quét OneDrive.")
             onComplete(Result.success("Đã bỏ qua lượt đồng bộ vì Auto Sync đang tắt hoặc ứng dụng không ở nền trước."))
             return
         }
         onProgress("Đang yêu cầu quyền truy cập Microsoft / OneDrive…")
         if (!VaultOperationCoordinator.tryAcquireActivityGate()) {
+            ActivityLog.record(applicationContext, "SYNC", "already_running", "WARN", syncOperationId)
             // A previous catalog pass is still running. Do not publish a fake
             // "sync result" every 30 seconds: that overwrites the useful status
             // of the in-flight pass and makes a long scan look permanently stuck.
@@ -295,6 +302,10 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        ActivityLog.record(
+            applicationContext, "SYNC", "started", operationId = syncOperationId,
+            details = mapOf("source" to if (forceManual) "manual" else "automatic")
+        )
         // MSAL callbacks are asynchronous and may never arrive (for example while
         // initialization is stalled). Never leave the process-wide AutoSync gate
         // locked indefinitely while waiting for a token.
@@ -303,6 +314,7 @@ class MainActivity : ComponentActivity() {
         val tokenTimeout = Runnable {
             if (tokenRequestResolved.compareAndSet(false, true)) {
                 VaultOperationCoordinator.releaseActivityGate()
+                ActivityLog.record(applicationContext, "SYNC", "token_timeout", "ERROR", syncOperationId)
                 onComplete(Result.failure(
                     IllegalStateException("MSAL không phản hồi yêu cầu token sau 45 giây. Khóa AutoSync đã được giải phóng; hãy kiểm tra kết nối OneDrive.")
                 ))
@@ -318,6 +330,7 @@ class MainActivity : ComponentActivity() {
                 mainHandler.removeCallbacks(tokenTimeout)
 
                 tokenResult.onSuccess { token ->
+                    ActivityLog.record(applicationContext, "SYNC", "token_ready", operationId = syncOperationId)
                     if (!shouldContinueSync()) {
                         VaultOperationCoordinator.releaseActivityGate()
                         onProgress("Tự đồng bộ đã được tắt trong lúc chờ token; không truy cập OneDrive.")
@@ -335,6 +348,15 @@ class MainActivity : ComponentActivity() {
                                 runOnUiThread { onProgress("Vault: $message") }
                             }
                             val imported = sync.importMissingRemoteSessions()
+                            ActivityLog.record(
+                                applicationContext, "SYNC", "remote_catalog_loaded", operationId = syncOperationId,
+                                details = mapOf(
+                                    "resultCount" to imported.remoteSessions,
+                                    "importedCount" to imported.imported,
+                                    "failedCount" to imported.failed,
+                                    "conflictCount" to imported.conflicts
+                                )
+                            )
                             runOnUiThread { onProgress("Đã đọc danh mục OneDrive: ${imported.remoteSessions} phiên. Đang đối chiếu dữ liệu cục bộ…") }
                             if (!shouldContinueSync()) return@runCatching "Đã dừng sau bước kiểm tra Vault vì Auto Sync đã tắt."
                             val sessions = listSavedMeetingSessions(applicationContext)
@@ -363,6 +385,7 @@ class MainActivity : ComponentActivity() {
                                         else -> uploaded++
                                     }
                                 }.onFailure { error ->
+                    ActivityLog.record(applicationContext, "SYNC", "token_failed", "ERROR", syncOperationId, error = error)
                                     val message = error.localizedMessage
                                         ?.takeIf { it.isNotBlank() }
                                         ?: error.javaClass.simpleName
@@ -384,6 +407,17 @@ class MainActivity : ComponentActivity() {
                             }
                             runOnUiThread { onProgress("Đã xử lý các phiên cục bộ. Đang tổng hợp kết quả đồng bộ…") }
                             val localCount = listSavedMeetingSessions(applicationContext).size
+                            ActivityLog.record(
+                                applicationContext, "SYNC", "completed", if (failed > 0 || conflicts > 0) "WARN" else "OK", syncOperationId,
+                                details = mapOf(
+                                    "resultCount" to imported.remoteSessions,
+                                    "importedCount" to imported.imported,
+                                    "uploadedCount" to uploaded,
+                                    "unchangedCount" to unchanged,
+                                    "conflictCount" to conflicts,
+                                    "failedCount" to failed
+                                )
+                            )
                             "Đồng bộ Vault: đã quét ${imported.remoteSessions} phiên trên OneDrive; nhận ${imported.imported} phiên mới; đã có ${imported.alreadyPresent}; tải lên/cập nhật $uploaded; đã khớp $unchanged; bỏ qua do đã xóa $deleted; xung đột $conflicts; lỗi $failed. Tổng phiên cục bộ: $localCount."
                         }
                         runOnUiThread {
@@ -406,6 +440,7 @@ class MainActivity : ComponentActivity() {
             }
         } catch (error: Throwable) {
             mainHandler.removeCallbacks(tokenTimeout)
+            ActivityLog.record(applicationContext, "SYNC", "start_failed", "ERROR", syncOperationId, error = error)
             if (tokenRequestResolved.compareAndSet(false, true)) {
                 VaultOperationCoordinator.releaseActivityGate()
                 runOnUiThread { onComplete(Result.failure(error)) }
@@ -662,17 +697,27 @@ class MainActivity : ComponentActivity() {
             startForegroundService(Intent(this, RecordingService::class.java).setAction(RecordingService.ACTION_START))
             RecordingService.startRecorder(output)
             activeRecording = output
+            ActivityLog.record(applicationContext, "RECORDING", "started", details = mapOf("fileExt" to "m4a"))
             null
         } catch (error: Exception) {
             RecordingService.stopRecorder()
             activeRecording = null
+            ActivityLog.record(applicationContext, "RECORDING", "start_failed", "ERROR", error = error)
             error.message ?: "Không thể bắt đầu ghi âm. Hãy kiểm tra quyền micro."
         }
     }
 
-    private fun pauseRecording(): Boolean = RecordingService.pauseRecorder()
+    private fun pauseRecording(): Boolean {
+        val paused = RecordingService.pauseRecorder()
+        ActivityLog.record(applicationContext, "RECORDING", "pause", if (paused) "OK" else "ERROR")
+        return paused
+    }
 
-    private fun resumeRecording(): Boolean = RecordingService.resumeRecorder()
+    private fun resumeRecording(): Boolean {
+        val resumed = RecordingService.resumeRecorder()
+        ActivityLog.record(applicationContext, "RECORDING", "resume", if (resumed) "OK" else "ERROR")
+        return resumed
+    }
 
     private fun activeRecordingSelection(): AudioSelection? {
         val output = activeRecording ?: RecordingService.currentRecordingFile() ?: return null
@@ -686,9 +731,15 @@ class MainActivity : ComponentActivity() {
         activeRecording = null
         stopService(Intent(this, RecordingService::class.java))
         val file = stopped ?: output
-        return file?.takeIf { it.exists() && it.length() > 0L }?.let {
+        val selection = file?.takeIf { it.exists() && it.length() > 0L }?.let {
             AudioSelection(Uri.fromFile(it), it.name, it.length())
         }
+        ActivityLog.record(
+            applicationContext, "RECORDING", "stopped",
+            if (selection != null) "OK" else "WARN",
+            details = mapOf("bytes" to (selection?.sizeBytes ?: 0L))
+        )
+        return selection
     }
 
     override fun onDestroy() {
@@ -777,6 +828,16 @@ private fun MeetingNoteHome(
     // Transcript text is derived from the recognized/saved segments, so the
     // original-text panel cannot drift away from the segment list.
     val transcriptText = remember(transcriptSegments) { formatTranscriptSegments(transcriptSegments) }
+    LaunchedEffect(activeWorkspacePage, transcriptSegments.size, transcriptText.length) {
+        ActivityLog.record(
+            context, "UI", "transcript_panel_state",
+            details = mapOf(
+                "page" to activeWorkspacePage,
+                "segmentCount" to transcriptSegments.size,
+                "textChars" to transcriptText.length
+            )
+        )
+    }
     // Invalidates an in-flight draft restore if a newer ASR pass starts first.
     var transcriptLoadGeneration by remember { mutableStateOf(0) }
     var transcriptStatus by remember { mutableStateOf<String?>(null) }
@@ -1021,8 +1082,17 @@ private fun MeetingNoteHome(
 
     LaunchedEffect(selectedAudio?.uri, remoteRefreshVersion) {
         val audio = selectedAudio ?: return@LaunchedEffect
+        val openOperationId = ActivityLog.newOperationId()
         val audioKey = audio.uri.toString()
         val loadGeneration = transcriptLoadGeneration
+        ActivityLog.record(
+            context, "SESSION", "open_started", operationId = openOperationId,
+            details = mapOf(
+                "uriScheme" to audio.uri.scheme,
+                "fileExt" to audio.name.substringAfterLast('.', "").lowercase(Locale.US),
+                "bytes" to (audio.sizeBytes ?: 0L)
+            )
+        )
 
         // Clear the previous meeting immediately. Never leave its transcript or
         // important content visible while a different session is being loaded.
@@ -1045,8 +1115,15 @@ private fun MeetingNoteHome(
         selectedTranscriptText = ""
         selectedMainText = ""
 
-        val loaded = withContext(Dispatchers.IO) {
-            loadMeetingWorkspace(context, audioKey) to loadTranscriptDraft(context, audio)
+        val loaded = try {
+            withContext(Dispatchers.IO) {
+                loadMeetingWorkspace(context, audioKey) to loadTranscriptDraft(context, audio)
+            }
+        } catch (error: Exception) {
+            ActivityLog.record(context, "SESSION", "open_failed", "ERROR", openOperationId, error = error)
+            transcriptError = "Không mở được dữ liệu phiên họp: ${error.javaClass.simpleName}"
+            transcriptStatus = "Lỗi khi đọc dữ liệu đã lưu."
+            return@LaunchedEffect
         }
         // ASR may have completed while the initial draft read was still in flight.
         // Never let that older, empty draft overwrite the newly recognized transcript.
@@ -1069,6 +1146,18 @@ private fun MeetingNoteHome(
                 else -> "Chưa có phụ đề đã lưu cho phiên này."
             }
             workspaceLoadedFor = audioKey
+            ActivityLog.record(
+                context, "SESSION", "open_completed", operationId = openOperationId,
+                details = mapOf(
+                    "segmentCount" to transcriptSegments.size,
+                    "textChars" to formatTranscriptSegments(transcriptSegments).length,
+                    "noteCount" to meetingNotes.lines().count { it.isNotBlank() },
+                    "highlightCount" to transcriptHighlights.size,
+                    "hasWorkspace" to (meetingTitle.isNotBlank() || meetingNotes.isNotBlank() || meetingKeywords.isNotBlank())
+                )
+            )
+        } else {
+            ActivityLog.record(context, "SESSION", "open_result_discarded", "WARN", openOperationId)
         }
     }
 
@@ -1189,6 +1278,15 @@ private fun MeetingNoteHome(
             playbackDuration = 0
             playbackError = null
             val selection = describeAudio(uri)
+            val importOperationId = ActivityLog.newOperationId()
+            ActivityLog.record(
+                context, "IMPORT", "file_selected", operationId = importOperationId,
+                details = mapOf(
+                    "uriScheme" to uri.scheme,
+                    "fileExt" to selection.name.substringAfterLast('.', "").lowercase(Locale.US),
+                    "bytes" to (selection.sizeBytes ?: 0L)
+                )
+            )
             recordingError = null
             transcriptError = null
             transcriptStatus = "Đang nhập tệp vào bộ nhớ riêng của Mnote…"
@@ -1204,16 +1302,22 @@ private fun MeetingNoteHome(
                 }.onSuccess { imported ->
                     selectedAudio = AudioSelection(Uri.fromFile(imported), imported.name, imported.length())
                     transcriptStatus = "Đã nhập audio vào Mnote. Có thể chạy ASR và lưu phiên như bản ghi trực tiếp."
+                    ActivityLog.record(
+                        context, "IMPORT", "private_copy_completed", operationId = importOperationId,
+                        details = mapOf("bytes" to imported.length(), "fileExt" to "m4a")
+                    )
                 }.onFailure { error ->
                     // Keep the source selectable even if private import fails; never discard the user file.
                     selectedAudio = selection
                     transcriptError = "Không nhập được tệp vào bộ nhớ Mnote: ${error.localizedMessage ?: error.javaClass.simpleName}"
                     transcriptStatus = null
+                    ActivityLog.record(context, "IMPORT", "private_copy_failed", "ERROR", importOperationId, error = error)
                 }
             }
         }
     }
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        ActivityLog.record(context, "PERMISSION", "microphone", if (granted) "OK" else "WARN")
         if (granted) {
             recordingError = startRecording()
             isRecording = recordingError == null
@@ -1766,6 +1870,17 @@ private fun MeetingNoteHome(
             }
             IconButton(onClick = {
                 val audio = selectedAudio ?: return@IconButton
+                val asrOperationId = ActivityLog.newOperationId()
+                val asrStartedAt = SystemClock.elapsedRealtime()
+                ActivityLog.record(
+                    context, "ASR", "started", operationId = asrOperationId,
+                    details = mapOf(
+                        "uriScheme" to audio.uri.scheme,
+                        "fileExt" to audio.name.substringAfterLast('.', "").lowercase(Locale.US),
+                        "bytes" to (audio.sizeBytes ?: 0L),
+                        "model" to "Gipformer"
+                    )
+                )
                 val targetAudioUri = audio.uri.toString()
                 val previousTranscript = transcriptText
                 val previousHighlights = transcriptHighlights.toList()
@@ -1798,6 +1913,13 @@ private fun MeetingNoteHome(
                         }
                         val regeneratedText = formatTranscriptSegments(result.segments)
                         if (regeneratedText.isBlank()) {
+                            ActivityLog.record(
+                                context, "ASR", "completed_empty", "WARN", asrOperationId,
+                                details = mapOf(
+                                    "segmentCount" to result.segments.size,
+                                    "durationMs" to (SystemClock.elapsedRealtime() - asrStartedAt)
+                                )
+                            )
                             // An empty first pass is a failure too: never persist an empty draft.
                             transcriptError = if (previousTranscript.isNotBlank()) {
                                 "ASR không tạo được văn bản. Transcript và chú thích đã có được giữ nguyên."
@@ -1821,6 +1943,14 @@ private fun MeetingNoteHome(
                                 withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
                                 transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng."
                                     else "Hoàn tất · ${result.segments.size} đoạn"
+                                ActivityLog.record(
+                                    context, "ASR", "completed", "OK", asrOperationId,
+                                    details = mapOf(
+                                        "segmentCount" to result.segments.size,
+                                        "textChars" to regeneratedText.length,
+                                        "durationMs" to (SystemClock.elapsedRealtime() - asrStartedAt)
+                                    )
+                                )
                             } else {
                                 // The user switched meetings while ASR was running. Persist
                                 // the result against its original audio/workspace, never the
@@ -1836,9 +1966,22 @@ private fun MeetingNoteHome(
                                         )
                                     )
                                 }
+                                ActivityLog.record(
+                                    context, "ASR", "result_saved_for_previous_session", "WARN", asrOperationId,
+                                    details = mapOf(
+                                        "segmentCount" to result.segments.size,
+                                        "textChars" to regeneratedText.length,
+                                        "durationMs" to (SystemClock.elapsedRealtime() - asrStartedAt)
+                                    )
+                                )
                             }
                         }
                     } catch (error: Exception) {
+                        ActivityLog.record(
+                            context, "ASR", "failed", "ERROR", asrOperationId,
+                            details = mapOf("durationMs" to (SystemClock.elapsedRealtime() - asrStartedAt)),
+                            error = error
+                        )
                         transcriptError = error.localizedMessage ?: "Nhận dạng thất bại."
                         transcriptStatus = "ASR thất bại; giữ nguyên transcript và chú thích đã lưu."
                     } finally { isRecognizing = false }
@@ -1867,7 +2010,12 @@ private fun MeetingNoteHome(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            listOf("workspace" to "Làm việc", "asr" to "Ghi âm & ASR", "learning" to "Học ASR").forEach { (page, label) ->
+            listOf(
+                "workspace" to "Làm việc",
+                "asr" to "Ghi âm & ASR",
+                "learning" to "Học ASR",
+                "logs" to "Nhật ký"
+            ).forEach { (page, label) ->
                 FilterChip(selected = activeWorkspacePage == page, onClick = { activeWorkspacePage = page }, label = { Text(label, maxLines = 1) })
             }
         }
@@ -1915,10 +2063,14 @@ private fun MeetingNoteHome(
             Box(Modifier.weight(0.34f).fillMaxWidth()) { importantPanel() }
             Box(Modifier.weight(0.18f).fillMaxWidth()) { hashtagsPanel() }
         }
-    } else {
+    } else if (activeWorkspacePage != "learning" && activeWorkspacePage != "logs") {
         transcriptPanel()
         importantPanel()
         hashtagsPanel()
+    }
+
+    if (activeWorkspacePage == "logs") {
+        ActivityLogPanel(context)
     }
 
     if (activeWorkspacePage == "learning") {
@@ -3131,17 +3283,38 @@ private fun saveTranscriptDraft(context: android.content.Context, audio: AudioSe
     val serialized = root.toString()
     if (!file.isFile || runCatching { readAtomicText(file) }.getOrNull() != serialized) {
         writeAtomicText(file, serialized)
+        ActivityLog.record(
+            context, "TRANSCRIPT", "draft_saved",
+            details = mapOf(
+                "segmentCount" to segments.size,
+                "textChars" to formatTranscriptSegments(segments).length,
+                "bytes" to file.length()
+            )
+        )
     }
 }
 
 private fun loadTranscriptDraft(context: android.content.Context, audio: AudioSelection): List<TranscriptSegment>? {
     val file = transcriptDraftFile(context, audio)
-    if (!file.isFile) return null
+    if (!file.isFile) {
+        ActivityLog.record(
+            context, "TRANSCRIPT", "draft_missing", "WARN",
+            details = mapOf("uriScheme" to audio.uri.scheme)
+        )
+        return null
+    }
     return try {
         val root = JSONObject(readAtomicText(file))
-        if (root.optString("audioUri") != audio.uri.toString()) return null
-        val items = root.optJSONArray("segments") ?: return null
-        buildList {
+        if (root.optString("audioUri") != audio.uri.toString()) {
+            ActivityLog.record(context, "TRANSCRIPT", "draft_uri_mismatch", "WARN")
+            return null
+        }
+        val items = root.optJSONArray("segments")
+        if (items == null) {
+            ActivityLog.record(context, "TRANSCRIPT", "draft_segments_missing", "WARN")
+            return null
+        }
+        val segments = buildList {
             for (index in 0 until items.length()) {
                 val item = items.optJSONObject(index) ?: continue
                 add(TranscriptSegment(
@@ -3153,7 +3326,18 @@ private fun loadTranscriptDraft(context: android.content.Context, audio: AudioSe
                 ))
             }
         }
-    } catch (_: Exception) {
+        ActivityLog.record(
+            context, "TRANSCRIPT", "draft_loaded",
+            if (segments.isEmpty()) "WARN" else "OK",
+            details = mapOf(
+                "segmentCount" to segments.size,
+                "textChars" to formatTranscriptSegments(segments).length,
+                "bytes" to file.length()
+            )
+        )
+        segments
+    } catch (error: Exception) {
+        ActivityLog.record(context, "TRANSCRIPT", "draft_load_failed", "ERROR", error = error)
         null
     }
 }

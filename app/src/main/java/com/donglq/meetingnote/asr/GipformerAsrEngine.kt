@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import com.donglq.meetingnote.ActivityLog
 import com.donglq.meetingnote.core.asr.AsrCapabilities
 import com.donglq.meetingnote.core.asr.AsrEngine
 import com.donglq.meetingnote.core.asr.AsrResult
@@ -52,25 +53,45 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
     ): AsrResult = withContext(Dispatchers.IO) {
         recognizerMutex.withLock {
             val startedAt = System.nanoTime()
+            val operationId = ActivityLog.newOperationId()
             val temporaryAudio = File.createTempFile("meetingnote-asr-", ".audio", appContext.cacheDir)
             val temporaryPcm = File.createTempFile("meetingnote-asr-", ".pcm", appContext.cacheDir)
+            ActivityLog.record(
+                appContext, "ASR_ENGINE", "pipeline_started", operationId = operationId,
+                details = mapOf("model" to engineVersion)
+            )
             try {
                 onProgress(0.01f)
                 val modelDirectory = GipformerModelStore.ensureInstalled(appContext) { fraction ->
                     onProgress(0.02f + 0.18f * fraction.coerceIn(0f, 1f))
                 }
+                ActivityLog.record(
+                    appContext, "ASR_ENGINE", "model_ready", operationId = operationId,
+                    details = mapOf("model" to engineVersion)
+                )
                 onProgress(0.20f)
                 audio.use { input ->
                     FileOutputStream(temporaryAudio).buffered().use { output ->
                         input.copyTo(output)
                     }
                 }
+                ActivityLog.record(
+                    appContext, "ASR_ENGINE", "audio_staged", operationId = operationId,
+                    details = mapOf("bytes" to temporaryAudio.length())
+                )
 
                 onProgress(0.22f)
                 val sampleCount = AndroidAudioDecoder.decodeToMono16k(temporaryAudio, temporaryPcm) { fraction ->
                     onProgress(0.22f + 0.22f * fraction.coerceIn(0f, 1f))
                 }
                 require(sampleCount > 0L) { "Tệp âm thanh không có dữ liệu tiếng nói có thể giải mã." }
+                ActivityLog.record(
+                    appContext, "ASR_ENGINE", "audio_decoded", operationId = operationId,
+                    details = mapOf(
+                        "durationMs" to (sampleCount * 1000L / TARGET_SAMPLE_RATE),
+                        "bytes" to temporaryPcm.length()
+                    )
+                )
                 onProgress(0.45f)
 
                 val activeRecognizer = recognizer ?: createRecognizer(modelDirectory).also { recognizer = it }
@@ -106,6 +127,10 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                         onProgress(0.45f + 0.52f * samplesRead.toFloat() / sampleCount.toFloat())
                     }
                 }
+                ActivityLog.record(
+                    appContext, "ASR_ENGINE", "chunks_decoded", operationId = operationId,
+                    details = mapOf("segmentCount" to rawChunks.size)
+                )
 
                 val segments = AsrChunkNormalizer.normalize(rawChunks)
                     .map { segment -> segment.copy(text = AsrLearningStore.apply(appContext, segment.text)) }
@@ -125,6 +150,14 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                     }
                 }
                 onProgress(1f)
+                ActivityLog.record(
+                    appContext, "ASR_ENGINE", "normalization_completed", operationId = operationId,
+                    details = mapOf(
+                        "segmentCount" to segments.size,
+                        "textChars" to segments.sumOf { it.text.length },
+                        "durationMs" to ((System.nanoTime() - startedAt) / 1_000_000L)
+                    )
+                )
 
                 AsrResult(
                     segments = segments,
@@ -132,6 +165,9 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                     engineId = engineId,
                     engineVersion = engineVersion
                 )
+            } catch (error: Throwable) {
+                ActivityLog.record(appContext, "ASR_ENGINE", "pipeline_failed", "ERROR", operationId, error = error)
+                throw error
             } finally {
                 temporaryAudio.delete()
                 temporaryPcm.delete()
