@@ -33,6 +33,8 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -761,6 +763,7 @@ private val audioSelectionSaver = Saver<AudioSelection?, String>(
 )
 
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MeetingNoteHome(
     describeAudio: (Uri) -> AudioSelection,
@@ -1552,85 +1555,65 @@ private fun MeetingNoteHome(
                                 contentDescription = if (transcriptExpanded) "Thu nhỏ nội dung gốc" else "Phóng lớn nội dung gốc")
                         }
                     }
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FilterChip(selected = activeMarkupTool == "highlight", onClick = { activeMarkupTool = "highlight" }, label = { Text("Highlight") })
-                            IconButton(onClick = { activeMarkupTool = "pencil" }, modifier = Modifier.size(38.dp)) {
-                                Text("abc", style = MaterialTheme.typography.labelLarge,
-                                    textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough,
-                                    color = if (activeMarkupTool == "pencil") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            IconButton(onClick = {
-                                activeMarkupTool = "note"
-                                selectedTranscriptText = ""
-                            }, modifier = Modifier.size(38.dp)) {
-                                Icon(Icons.Default.Edit, contentDescription = "Chọn đoạn để ghi chú",
-                                    tint = if (activeMarkupTool == "note") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            IconButton(onClick = {
-                                val previous = markupUndoStack.lastOrNull()
-                                if (previous != null) {
-                                    markupRedoStack = (markupRedoStack + currentMarkupSnapshot()).takeLast(30)
-                                    transcriptHighlights = previous.highlights
-                                    meetingNotes = previous.importantContent
-                                    deletedAnnotationIds = previous.deletedIds
-                                    markupUndoStack = markupUndoStack.dropLast(1)
-                                    transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights))
-                                    selectedTranscriptText = ""
-                                    markSessionEdited()
-                                }
-                            }, enabled = markupUndoStack.isNotEmpty(), modifier = Modifier.size(38.dp)) {
-                                Icon(Icons.Default.Undo, contentDescription = "Hoàn tác thao tác đánh dấu")
-                            }
-                            IconButton(onClick = {
-                                val next = markupRedoStack.lastOrNull()
-                                if (next != null) {
-                                    markupUndoStack = (markupUndoStack + currentMarkupSnapshot()).takeLast(30)
-                                    transcriptHighlights = next.highlights
-                                    meetingNotes = next.importantContent
-                                    deletedAnnotationIds = next.deletedIds
-                                    markupRedoStack = markupRedoStack.dropLast(1)
-                                    transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights))
-                                    selectedTranscriptText = ""
-                                    markSessionEdited()
-                                }
-                            }, enabled = markupRedoStack.isNotEmpty(), modifier = Modifier.size(38.dp)) {
-                                Icon(Icons.Default.Redo, contentDescription = "Làm lại thao tác đánh dấu")
-                            }
-                            IconButton(
-                                onClick = { fingerMarkupEnabled = !fingerMarkupEnabled },
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Icon(
-                                    if (fingerMarkupEnabled) Icons.Default.TouchApp else Icons.Default.Create,
-                                    contentDescription = if (fingerMarkupEnabled) "Đang dùng ngón tay; nhấn để chuyển sang S Pen" else "Đang dùng S Pen; nhấn để chuyển sang ngón tay",
-                                    tint = if (fingerMarkupEnabled) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF2E7D32)
-                                )
-                            }
-                            // On tablets, keep the complete markup toolbar on one line.
-                            // Phones retain the separate color row below to avoid cramped targets.                            if (isWideTablet || isTabletPortrait) {
-                                listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
-                                    val swatch = Color(android.graphics.Color.parseColor(hex))
-                                    IconButton(onClick = { selectedHighlightColor = hex; activeMarkupTool = "highlight" }, modifier = Modifier.size(30.dp)) {
-                                        Box(Modifier.size(if (selectedHighlightColor == hex && activeMarkupTool == "highlight") 23.dp else 18.dp).background(swatch, CircleShape))
-                                    }
-                                }
-                            }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        FilterChip(selected = activeMarkupTool == "highlight", onClick = { activeMarkupTool = "highlight" }, label = { Text("Highlight") })
+                        IconButton(onClick = { activeMarkupTool = "pencil" }, modifier = Modifier.size(38.dp)) {
+                            Text("abc", style = MaterialTheme.typography.labelLarge,
+                                textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough,
+                                color = if (activeMarkupTool == "pencil") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (!isWideTablet && !isTabletPortrait) Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
-                                val swatch = Color(android.graphics.Color.parseColor(hex))
-                                IconButton(onClick = { selectedHighlightColor = hex; activeMarkupTool = "highlight" }, modifier = Modifier.size(30.dp)) {
-                                    Box(Modifier.size(if (selectedHighlightColor == hex && activeMarkupTool == "highlight") 23.dp else 18.dp).background(swatch, CircleShape))
-                                }
+                        IconButton(onClick = {
+                            activeMarkupTool = "note"
+                            selectedTranscriptText = ""
+                        }, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Default.Edit, contentDescription = "Chọn đoạn để ghi chú",
+                                tint = if (activeMarkupTool == "note") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(onClick = {
+                            val previous = markupUndoStack.lastOrNull()
+                            if (previous != null) {
+                                markupRedoStack = (markupRedoStack + currentMarkupSnapshot()).takeLast(30)
+                                transcriptHighlights = previous.highlights
+                                meetingNotes = previous.importantContent
+                                deletedAnnotationIds = previous.deletedIds
+                                markupUndoStack = markupUndoStack.dropLast(1)
+                                transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights))
+                                selectedTranscriptText = ""
+                                markSessionEdited()
+                            }
+                        }, enabled = markupUndoStack.isNotEmpty(), modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Default.Undo, contentDescription = "Hoàn tác thao tác đánh dấu")
+                        }
+                        IconButton(onClick = {
+                            val next = markupRedoStack.lastOrNull()
+                            if (next != null) {
+                                markupUndoStack = (markupUndoStack + currentMarkupSnapshot()).takeLast(30)
+                                transcriptHighlights = next.highlights
+                                meetingNotes = next.importantContent
+                                deletedAnnotationIds = next.deletedIds
+                                markupRedoStack = markupRedoStack.dropLast(1)
+                                transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights))
+                                selectedTranscriptText = ""
+                                markSessionEdited()
+                            }
+                        }, enabled = markupRedoStack.isNotEmpty(), modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Default.Redo, contentDescription = "Làm lại thao tác đánh dấu")
+                        }
+                        IconButton(onClick = { fingerMarkupEnabled = !fingerMarkupEnabled }, modifier = Modifier.size(38.dp)) {
+                            Icon(
+                                if (fingerMarkupEnabled) Icons.Default.TouchApp else Icons.Default.Create,
+                                contentDescription = if (fingerMarkupEnabled) "Đang dùng ngón tay; nhấn để chuyển sang S Pen" else "Đang dùng S Pen; nhấn để chuyển sang ngón tay",
+                                tint = if (fingerMarkupEnabled) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF2E7D32)
+                            )
+                        }
+                        listOf("#55B86A", "#3988E8", "#E65B5B", "#E8C547", "#9B72CF").forEach { hex ->
+                            val swatch = Color(android.graphics.Color.parseColor(hex))
+                            IconButton(onClick = { selectedHighlightColor = hex; activeMarkupTool = "highlight" }, modifier = Modifier.size(30.dp)) {
+                                Box(Modifier.size(if (selectedHighlightColor == hex && activeMarkupTool == "highlight") 23.dp else 18.dp).background(swatch, CircleShape))
                             }
                         }
                     }
@@ -1638,7 +1621,7 @@ private fun MeetingNoteHome(
                             Text("Ghi âm hoặc chọn file, sau đó nhấn ASR", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
                     } else {
-                        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).heightIn(min = 140.dp).clipToBounds()) {
+                        Box(Modifier.fillMaxWidth().weight(1f).heightIn(min = 160.dp)) {
                             // Preserve BasicTextField selection while giving every note marker
                             // its own real Compose click target.
                             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -1743,7 +1726,18 @@ private fun MeetingNoteHome(
                                         }
                                         ,
                                         style = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                                        onTextLayout = { transcriptTextLayout = it }
+                                        onTextLayout = {
+                                            transcriptTextLayout = it
+                                            ActivityLog.record(
+                                                context, "UI", "transcript_text_layout",
+                                                details = mapOf(
+                                                    "widthPx" to it.size.width,
+                                                    "heightPx" to it.size.height,
+                                                    "lineCount" to it.lineCount,
+                                                    "textChars" to transcriptText.length
+                                                )
+                                            )
+                                        }
                                     )
                                 }
                                 markerTargets.forEach { target ->
