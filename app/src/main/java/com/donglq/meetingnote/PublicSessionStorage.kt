@@ -103,10 +103,7 @@ internal fun syncPublicSessionFiles(
                 put(JSONObject().put("start", it.start).put("end", it.end).put("colorHex", it.colorHex))
             }
         })
-        .put("hiddenTranscriptRanges", JSONArray().apply {
-            workspace.hiddenTranscriptRanges.forEach { put(JSONObject().put("start", it.start).put("end", it.end)) }
-        })
-        .put("segmentAnnotations", JSONObject().apply {
+.put("segmentAnnotations", JSONObject().apply {
             workspace.segmentAnnotations.forEach { (key, value) ->
                 put(key, JSONObject().put("note", value.note).put("category", value.category)
                     .put("highlighted", value.highlighted).put("hashtags", value.hashtags))
