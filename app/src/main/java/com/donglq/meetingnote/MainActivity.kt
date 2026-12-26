@@ -157,7 +157,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 private data class MarkupUndoSnapshot(
     val highlights: List<TranscriptHighlight>,
     val importantContent: String,
-    val hiddenRanges: List<TranscriptHiddenRange>,
     val deletedIds: Set<String>
 )
 
@@ -757,9 +756,7 @@ private fun MeetingNoteHome(
     var reviewNoteType by remember { mutableStateOf("Ý kiến cá nhân") }
     var personalReviewNotes by remember { mutableStateOf<List<PersonalReviewNote>>(emptyList()) }
     var transcriptHighlights by remember { mutableStateOf<List<TranscriptHighlight>>(emptyList()) }
-    var hiddenTranscriptRanges by remember { mutableStateOf<List<TranscriptHiddenRange>>(emptyList()) }
     var deletedAnnotationIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var showHiddenTranscript by remember { mutableStateOf(false) }
     var showReviewDialog by remember { mutableStateOf(false) }
     var showSavedNotesDialog by remember { mutableStateOf(false) }
     var showSavedMeetingsDialog by remember { mutableStateOf(false) }
@@ -789,7 +786,7 @@ private fun MeetingNoteHome(
     var markupUndoStack by remember { mutableStateOf<List<MarkupUndoSnapshot>>(emptyList()) }
     var markupRedoStack by remember { mutableStateOf<List<MarkupUndoSnapshot>>(emptyList()) }
     val currentMarkupSnapshot: () -> MarkupUndoSnapshot = {
-        MarkupUndoSnapshot(transcriptHighlights.toList(), meetingNotes, hiddenTranscriptRanges.toList(), deletedAnnotationIds.toSet())
+        MarkupUndoSnapshot(transcriptHighlights.toList(), meetingNotes, deletedAnnotationIds.toSet())
     }
     val saveMarkupUndo: () -> Unit = {
         markupUndoStack = (markupUndoStack + currentMarkupSnapshot()).takeLast(30)
@@ -936,7 +933,7 @@ private fun MeetingNoteHome(
         }
     }
 
-    LaunchedEffect(transcriptText, transcriptHighlights, hiddenTranscriptRanges, showHiddenTranscript) {
+    LaunchedEffect(transcriptText, transcriptHighlights) {
         val transcriptChanged = transcriptFieldValue.text != transcriptText
         val oldSelection = transcriptFieldValue.selection
         val safeSelection = if (transcriptChanged) {
@@ -948,7 +945,7 @@ private fun MeetingNoteHome(
             )
         }
         transcriptFieldValue = TextFieldValue(
-            buildTranscriptAnnotatedString(transcriptText, transcriptHighlights, if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges),
+            buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
             selection = safeSelection
         )
         if (transcriptChanged) selectedTranscriptText = ""
@@ -962,7 +959,7 @@ private fun MeetingNoteHome(
         mutableStateOf(lifecycleActivity?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true)
     }
     DisposableEffect(lifecycleActivity, selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords,
-        timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges, deletedAnnotationIds,
+        timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, deletedAnnotationIds,
         transcriptSegments, workspaceLoadedFor, isRecording, isRecordingPaused) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START) {
@@ -972,7 +969,7 @@ private fun MeetingNoteHome(
                 val audio = selectedAudio
                 if (audio != null && workspaceLoadedFor == audio.uri.toString()) {
                     val workspace = MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords,
-                        timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges, deletedAnnotationIds)
+                        timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, deletedAnnotationIds)
                     val transcriptSnapshot = transcriptSegments.toList()
                     lifecycleActivity?.lifecycleScope?.launch(Dispatchers.IO) {
                         runCatching {
@@ -1036,9 +1033,7 @@ private fun MeetingNoteHome(
         transcriptFieldValue = TextFieldValue("")
         transcriptSegments = emptyList()
         transcriptHighlights = emptyList()
-        hiddenTranscriptRanges = emptyList()
         deletedAnnotationIds = emptySet()
-        showHiddenTranscript = false
         transcriptStatus = "Đang mở phiên họp…"
         transcriptError = null
         meetingTitle = ""
@@ -1065,7 +1060,6 @@ private fun MeetingNoteHome(
             segmentAnnotations = workspace.segmentAnnotations
             personalReviewNotes = workspace.personalReviewNotes
             transcriptHighlights = workspace.transcriptHighlights
-            hiddenTranscriptRanges = workspace.hiddenTranscriptRanges
             deletedAnnotationIds = workspace.deletedAnnotationIds
             transcriptSegments = draft.orEmpty()
             transcriptStatus = when {
@@ -1078,13 +1072,13 @@ private fun MeetingNoteHome(
         }
     }
 
-    LaunchedEffect(selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges, deletedAnnotationIds, workspaceLoadedFor, transcriptSegments, isRecording, isRecordingPaused, publicStorageTree) {
+    LaunchedEffect(selectedAudio?.uri, meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, deletedAnnotationIds, workspaceLoadedFor, transcriptSegments, isRecording, isRecordingPaused, publicStorageTree) {
         val audio = selectedAudio ?: return@LaunchedEffect
         if (workspaceLoadedFor != audio.uri.toString()) return@LaunchedEffect
         delay(500)
         try {
             val storageResult = withContext(Dispatchers.IO) {
-                val workspace = MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges, deletedAnnotationIds)
+                val workspace = MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, deletedAnnotationIds)
                 saveMeetingWorkspace(context, audio.uri.toString(), workspace)
                 if (!isRecording && !isRecordingPaused) publicStorageTree?.let { syncPublicSessionFiles(context, it, audio.uri, audio.name, workspace, transcriptSegments) } else null
             }
@@ -1449,22 +1443,6 @@ private fun MeetingNoteHome(
                         IconButton(onClick = { clipboardManager.setText(AnnotatedString(transcriptText)) }, enabled = transcriptText.isNotBlank(), modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép nội dung gốc", modifier = Modifier.size(20.dp))
                         }
-                        if (hiddenTranscriptRanges.isNotEmpty()) {
-                            TextButton(
-                                onClick = { showHiddenTranscript = !showHiddenTranscript },
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)
-                            ) {
-                                Icon(
-                                    if (showHiddenTranscript) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    if (showHiddenTranscript) "Ẩn lại" else "Hiện ${hiddenTranscriptRanges.size} vùng ẩn",
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                        }
                         IconButton(onClick = { transcriptExpanded = !transcriptExpanded }) {
                             Icon(if (transcriptExpanded) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                                 contentDescription = if (transcriptExpanded) "Thu nhỏ nội dung gốc" else "Phóng lớn nội dung gốc")
@@ -1477,6 +1455,11 @@ private fun MeetingNoteHome(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             FilterChip(selected = activeMarkupTool == "highlight", onClick = { activeMarkupTool = "highlight" }, label = { Text("Highlight") })
+                            IconButton(onClick = { activeMarkupTool = "pencil" }, modifier = Modifier.size(38.dp)) {
+                                Text("abc", style = MaterialTheme.typography.labelLarge,
+                                    textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough,
+                                    color = if (activeMarkupTool == "pencil") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                             IconButton(onClick = {
                                 activeMarkupTool = "note"
                                 selectedTranscriptText = ""
@@ -1490,11 +1473,9 @@ private fun MeetingNoteHome(
                                     markupRedoStack = (markupRedoStack + currentMarkupSnapshot()).takeLast(30)
                                     transcriptHighlights = previous.highlights
                                     meetingNotes = previous.importantContent
-                                    hiddenTranscriptRanges = previous.hiddenRanges
                                     deletedAnnotationIds = previous.deletedIds
                                     markupUndoStack = markupUndoStack.dropLast(1)
-                                    transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
-                                        if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges))
+                                    transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights))
                                     selectedTranscriptText = ""
                                     markSessionEdited()
                                 }
@@ -1507,11 +1488,9 @@ private fun MeetingNoteHome(
                                     markupUndoStack = (markupUndoStack + currentMarkupSnapshot()).takeLast(30)
                                     transcriptHighlights = next.highlights
                                     meetingNotes = next.importantContent
-                                    hiddenTranscriptRanges = next.hiddenRanges
                                     deletedAnnotationIds = next.deletedIds
                                     markupRedoStack = markupRedoStack.dropLast(1)
-                                    transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
-                                        if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges))
+                                    transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights))
                                     selectedTranscriptText = ""
                                     markSessionEdited()
                                 }
@@ -1551,13 +1530,6 @@ private fun MeetingNoteHome(
                             }
                         }
                     }
-                    if (transcriptIsEffectivelyHidden(transcriptText, hiddenTranscriptRanges)) {
-                        Text(
-                            "Các vùng ẩn đã phủ toàn bộ transcript. Mnote tự hiện lại nội dung gốc để tránh màn hình trắng.",
-                            color = MaterialTheme.colorScheme.tertiary,
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    }
                     if (transcriptText.isBlank()) {                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("Ghi âm hoặc chọn file, sau đó nhấn ASR", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
@@ -1587,11 +1559,7 @@ private fun MeetingNoteHome(
                                 // spans and stale TextFieldValue styling must never hide source text.
                                 BasicTextField(
                                     value = TextFieldValue(
-                                        buildTranscriptAnnotatedString(
-                                            transcriptText,
-                                            transcriptHighlights,
-                                            if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges
-                                        ),
+                                        buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
                                         selection = safeTranscriptSelection
                                     ),
                                     onValueChange = { value ->
@@ -1677,8 +1645,7 @@ private fun MeetingNoteHome(
                                                     if (activeMarkupTool != "note") {
                                                         selectedTranscriptText = ""
                                                         transcriptFieldValue = TextFieldValue(
-                                                            buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
-                                                                if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges),
+                                                            buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
                                                             selection = TextRange(start)
                                                         )
                                                     }
@@ -1722,7 +1689,7 @@ private fun MeetingNoteHome(
                     if (currentAudio != null && workspaceLoadedFor == currentAudio.uri.toString()) {
                         withContext(Dispatchers.IO) {
                             saveMeetingWorkspace(context, currentAudio.uri.toString(),
-                                MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, hiddenTranscriptRanges, deletedAnnotationIds))
+                                MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, deletedAnnotationIds))
                             if (transcriptSegments.isNotEmpty()) saveTranscriptDraft(context, currentAudio, transcriptSegments)
                         }
                     }
@@ -1816,7 +1783,6 @@ private fun MeetingNoteHome(
                 val targetAudioUri = audio.uri.toString()
                 val previousTranscript = transcriptText
                 val previousHighlights = transcriptHighlights.toList()
-                val previousHiddenRanges = hiddenTranscriptRanges.toList()
                 val previousPersonalNotes = personalReviewNotes.toList()
                 // Invalidate any slower initial draft restore before it can replace this ASR result.
                 transcriptLoadGeneration++
@@ -1857,19 +1823,15 @@ private fun MeetingNoteHome(
                             val rebasedHighlights = reanchorTranscriptHighlights(
                                 previousTranscript, regeneratedText, previousHighlights
                             )
-                            val rebasedHiddenRanges = reanchorHiddenTranscriptRanges(
-                                previousTranscript, regeneratedText, previousHiddenRanges
-                            )
                             val rebasedPersonalNotes = reanchorPersonalReviewNotes(
                                 previousTranscript, regeneratedText, previousPersonalNotes
                             )
                             if (selectedAudio?.uri?.toString() == targetAudioUri) {
                                 markSessionEdited()
                                 transcriptHighlights = rebasedHighlights
-                                hiddenTranscriptRanges = rebasedHiddenRanges
                                 personalReviewNotes = rebasedPersonalNotes
                                 transcriptSegments = result.segments
-                                transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(regeneratedText, rebasedHighlights, if (showHiddenTranscript) emptyList() else rebasedHiddenRanges))
+                                transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(regeneratedText, rebasedHighlights))
                                 withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
                                 transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng."
                                     else "Hoàn tất · ${result.segments.size} đoạn"
@@ -1884,7 +1846,6 @@ private fun MeetingNoteHome(
                                         context, targetAudioUri,
                                         oldWorkspace.copy(
                                             transcriptHighlights = rebasedHighlights,
-                                            hiddenTranscriptRanges = rebasedHiddenRanges,
                                             personalReviewNotes = rebasedPersonalNotes
                                         )
                                     )
@@ -2128,8 +2089,7 @@ private fun MeetingNoteHome(
                                 transcriptHighlights = transcriptHighlights + TranscriptHighlight(range.min, range.max, hex, newNoteItemId())
                                 meetingNotes = if (meetingNotes.isBlank()) quote else meetingNotes.trimEnd() + "\n" + quote
                                 transcriptFieldValue = TextFieldValue(
-                                    buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
-                                        if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges),
+                                    buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
                                     selection = TextRange(range.start)
                                 )
                             }
@@ -2138,31 +2098,7 @@ private fun MeetingNoteHome(
                     }, modifier = Modifier.size(40.dp)) {
                         Box(Modifier.size(23.dp).background(color, CircleShape))
                     }
-                }
-                IconButton(onClick = {
-                    val range = transcriptFieldValue.selection
-                    if (!range.collapsed) {
-                        val start = range.min.coerceIn(0, transcriptText.length)
-                        val end = range.max.coerceIn(start, transcriptText.length)
-                        if (end > start) {
-                            markSessionEdited()
-                            saveMarkupUndo()
-                            hiddenTranscriptRanges = if (showHiddenTranscript) {
-                            val removed = hiddenTranscriptRanges.filter { it.start < end && it.end > start }
-                            deletedAnnotationIds = deletedAnnotationIds + removed.map { it.id }
-                            hiddenTranscriptRanges.filterNot { it.start < end && it.end > start }
-                        } else (hiddenTranscriptRanges + TranscriptHiddenRange(start, end, newNoteItemId())).distinctBy { it.start to it.end }
-                        }
-                        selectedTranscriptText = ""
-                        transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(transcriptText, transcriptHighlights,
-                            if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges), selection = TextRange(start))
-                    }
-                }, modifier = Modifier.size(40.dp)) {
-                    Icon(if (showHiddenTranscript) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                        contentDescription = if (showHiddenTranscript) "Bỏ ẩn đoạn đã chọn" else "Ẩn đoạn đã chọn",
-                        modifier = Modifier.size(22.dp))
-                }
-                IconButton(onClick = { editingReviewNoteId = null; reviewNoteDraft = ""; showReviewDialog = true },
+                } reviewNoteDraft = ""; showReviewDialog = true },
                     modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Default.Edit, contentDescription = "Ghi chú cho đoạn chọn", modifier = Modifier.size(22.dp))
                 }
@@ -3069,7 +3005,7 @@ private fun resolveAudioExcerptRanges(
     return merged
 }
 
-private fun buildTranscriptAnnotatedString(text: String, highlights: List<TranscriptHighlight>, hiddenRanges: List<TranscriptHiddenRange> = emptyList()): AnnotatedString = buildAnnotatedString {
+private fun buildTranscriptAnnotatedString(text: String, highlights: List<TranscriptHighlight>): AnnotatedString = buildAnnotatedString {
     append(text)
     highlights.forEach { item ->
         val start = item.start.coerceIn(0, text.length)
@@ -3081,36 +3017,7 @@ private fun buildTranscriptAnnotatedString(text: String, highlights: List<Transc
                 runCatching { addStyle(SpanStyle(background = Color(android.graphics.Color.parseColor(item.colorHex))), start, end) }
             }
         }
-    }
-    hiddenTranscriptRangesForDisplay(text, hiddenRanges).forEach { item ->
-        val start = item.start
-        val end = item.end
-        if (end > start) addStyle(SpanStyle(color = Color.Transparent, background = Color.Transparent), start, end)
-    }
-}
-
-/** Detect stale Compose text state whose transparent spans cover almost the whole source. */
-private fun transcriptFieldIsEffectivelyInvisible(value: TextFieldValue): Boolean {
-    val textLength = value.text.length
-    if (textLength == 0) return false
-    val hidden = value.annotatedString.spanStyles
-        .filter { it.item.color == Color.Transparent }
-        .mapNotNull { span ->
-            val start = span.start.coerceIn(0, textLength)
-            val end = span.end.coerceIn(start, textLength)
-            if (start < end) start to end else null
-        }
-        .sortedBy { it.first }
-    if (hidden.isEmpty()) return false
-    var coveredUntil = 0
-    var covered = 0
-    for ((start, end) in hidden) {
-        if (end <= coveredUntil) continue
-        covered += end - maxOf(start, coveredUntil)
-        coveredUntil = maxOf(coveredUntil, end)
-    }
-    return covered.toDouble() / textLength >= 0.90
-}
+    }}
 
 private fun formatTranscriptSegments(segments: List<TranscriptSegment>): String =
     segments.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
