@@ -1406,7 +1406,19 @@ private fun MeetingNoteHome(
     
     }
     val transcriptPanel: @Composable () -> Unit = {
-            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(if (transcriptExpanded) 440.dp else 280.dp)), shape = RoundedCornerShape(10.dp)) {
+            // The original-transcript window must remain available on the ASR page:
+            // that page reports recognition progress/results, while this panel renders
+            // the actual normalized text. Hiding it here made successful ASR look blank.
+            if (activeWorkspacePage == "workspace" || activeWorkspacePage == "asr") Card(
+                modifier = Modifier.fillMaxWidth().then(
+                    if (isWideTablet || isTabletPortrait) Modifier.fillMaxHeight()
+                    else Modifier.height(
+                        if (activeWorkspacePage == "asr") 420.dp
+                        else if (transcriptExpanded) 440.dp else 280.dp
+                    )
+                ),
+                shape = RoundedCornerShape(10.dp)
+            ) {
                 Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("NỘI DUNG GỐC", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
