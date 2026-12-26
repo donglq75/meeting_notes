@@ -1575,41 +1575,33 @@ private fun MeetingNoteHome(
                                 val layout = transcriptTextLayout
                                 if (layout == null) emptyList() else {
                                     val anchors = resolvePersonalNoteAnchors(transcriptText, personalReviewNotes).sortedBy { it.second }
-                                    var insertedCharacters = 0
+                                    // Layout is source-only: no synthetic marker characters.
                                     anchors.mapNotNull { (note, anchorEnd) ->
-                                        val triangleOffset = anchorEnd + insertedCharacters + 1
-                                        val glyph = if (triangleOffset in 0 until layout.layoutInput.text.length) layout.getBoundingBox(triangleOffset) else null
-                                        insertedCharacters += 2
-                                        glyph?.let { Triple(note, it.left, it.top) }
+                                        val glyphOffset = (anchorEnd - 1).coerceIn(0, (layout.layoutInput.text.length - 1).coerceAtLeast(0))
+                                        val glyph = if (layout.layoutInput.text.isNotEmpty()) layout.getBoundingBox(glyphOffset) else null
+                                        glyph?.let { Triple(note, it.right, it.top) }
                                     }
                                 }
                             }
                             Box(Modifier.fillMaxWidth().wrapContentHeight()) {
-                                val usePlainTranscriptFallback = transcriptText.isNotBlank() && (
-                                    transcriptFieldValue.text.isBlank() ||
-                                        transcriptFieldValue.text != transcriptText ||
-                                        transcriptFieldIsEffectivelyInvisible(transcriptFieldValue)
-                                    )
                                 val safeTranscriptSelection = TextRange(
                                     transcriptFieldValue.selection.start.coerceIn(0, transcriptText.length),
                                     transcriptFieldValue.selection.end.coerceIn(0, transcriptText.length)
                                 )
+                                // Always render from canonical ASR segments. Persisted transparent
+                                // spans and stale TextFieldValue styling must never hide source text.
                                 BasicTextField(
-                                    value = if (usePlainTranscriptFallback) {
-                                        // Rebuild from the authoritative segments and preserve highlights,
-                                        // but discard stale transparent spans from the editor's old state.
-                                        TextFieldValue(
-                                            buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
-                                            selection = safeTranscriptSelection
-                                        )
-                                    } else transcriptFieldValue,
+                                    value = TextFieldValue(
+                                        buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
+                                        selection = safeTranscriptSelection
+                                    ),
                                     onValueChange = { value ->
                                         transcriptFieldValue = value
                                         val selection = value.selection
                                         selectedTranscriptText = if (!selection.collapsed) value.text.substring(selection.min, selection.max) else ""
                                     },
                                     readOnly = true,
-                                    visualTransformation = TranscriptNoteMarkerTransformation(personalReviewNotes, markerTransparent = true),
+                                    visualTransformation = VisualTransformation.None,
                                     modifier = Modifier.fillMaxWidth().wrapContentHeight()
                                         .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
                                         .padding(start = 8.dp, top = 6.dp, end = 6.dp, bottom = 6.dp)
