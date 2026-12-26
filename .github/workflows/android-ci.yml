@@ -1,0 +1,190 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main, "feature/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# A new commit supersedes an older build for the same PR/branch.
+# Avoid several expensive model/runtime downloads and Gradle test jobs running in parallel.
+concurrency:
+  group: android-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      MEETINGNOTE_KEYSTORE_PASSWORD: ${{ secrets.MEETINGNOTE_KEYSTORE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Prepare Sherpa offline runtime and ASR model manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Pin sherpa-onnx runtime and compile its Kotlin/JNI API into this APK.
+          git clone --depth 1 --branch v2.0.4 https://github.com/k2-fsa/sherpa-onnx.git /tmp/sherpa-onnx
+          curl --fail --location --retry 3 \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-android.tar.bz2 \
+            --output /tmp/sherpa-onnx-android.tar.bz2
+          mkdir -p /tmp/sherpa-onnx-release
+          tar -xjf /tmp/sherpa-onnx-android.tar.bz2 -C /tmp/sherpa-onnx-release
+
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp -v /tmp/sherpa-onnx-release/jniLibs/arm64-v8a/*.so app/src/main/jniLibs/arm64-v8a/
+          mkdir -p app/src/main/java/com/k2fsa/sherpa/onnx
+          cp -v /tmp/sherpa-onnx/android/SherpaOnnxAar/sherpa_onnx/src/main/java/com/k2fsa/sherpa/onnx/*.kt \
+            app/src/main/java/com/k2fsa/sherpa/onnx/
+
+          # Pin model weights to an immutable Hugging Face revision, but never package
+          # the weights in the APK. The APK receives only a tiny manifest containing
+          # the exact file sizes and SHA-256 values used by the on-device installer.
+          model_revision="dd9227dcd8705c13f33bdbe59728d546ab94480f"
+          model_version="gipformer1.5-68M-rnnt-dd9227d"
+          model_base="https://huggingface.co/g-group-ai-lab/gipformer1.5-68M-rnnt/resolve/${model_revision}"
+          model_dir="app/src/main/assets/gipformer"
+          model_tmp="/tmp/gipformer-model"
+          rm -rf "${model_dir}" "${model_tmp}"
+          mkdir -p "${model_dir}" "${model_tmp}"
+          for model_file in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do
+            curl --fail --location --retry 3 --retry-delay 2 \
+              "${model_base}/${model_file}?download=true" \
+              --output "${model_tmp}/${model_file}"
+            test -s "${model_tmp}/${model_file}"
+          done
+          files_json=$(for model_file in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do
+            printf '%s\t%s\t%s\n' "${model_file}" "$(sha256sum "${model_tmp}/${model_file}" | cut -d' ' -f1)" "$(stat -c%s "${model_tmp}/${model_file}")"
+          done | jq -Rn '[inputs | split("\t") | {name:.[0], sha256:.[1], size:(.[2] | tonumber)}]')
+          jq -n --arg version "${model_version}" --arg base "${model_base}" --argjson files "${files_json}" \
+            '{modelVersion:$version, baseUrl:$base, files:$files}' > "${model_dir}/MODEL_MANIFEST.json"
+          test -s "${model_dir}/MODEL_MANIFEST.json"
+          rm -rf "${model_tmp}"
+
+          # Network access is limited to MSAL sign-in and encrypted cloud transport.
+          # Keep cleartext traffic disabled in AndroidManifest.xml.
+          internet_permissions=$(grep -Rho 'android.permission.INTERNET' app/src/main/AndroidManifest.xml | wc -l)
+          test "$internet_permissions" -eq 1
+          grep -q 'android:usesCleartextTraffic="false"' app/src/main/AndroidManifest.xml
+
+      - name: Run local unit tests
+        run: gradle --no-daemon :app:testDebugUnitTest
+
+      - name: Restore or create persistent test-only debug signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .signing app
+          if [ -f .signing/meetingnote-debug.jks ]; then
+            cp .signing/meetingnote-debug.jks app/meetingnote-debug.jks
+          else
+            keytool -genkeypair -noprompt \
+              -keystore .signing/meetingnote-debug.jks \
+              -storetype JKS \
+              -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android \
+              -dname "CN=Android Debug, OU=MeetingNote, O=MeetingNote, L=Hanoi, ST=Hanoi, C=VN"
+            cp .signing/meetingnote-debug.jks app/meetingnote-debug.jks
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f .signing/meetingnote-debug.jks
+            git commit -m "[skip ci] Persist test-only debug signing key"
+            git push
+          fi
+          keytool -list -keystore app/meetingnote-debug.jks -storepass android -alias androiddebugkey >/dev/null
+
+      - name: Print MSAL Android redirect signature hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          signature_hash=$(keytool -exportcert -keystore app/meetingnote-debug.jks -storepass android -alias androiddebugkey | openssl sha1 -binary | openssl base64 -A)
+          echo "MSAL_ANDROID_PACKAGE=com.donglq.meetingnote.debug"
+          echo "MSAL_ANDROID_SIGNATURE_HASH=${signature_hash}"
+          echo "MSAL_ANDROID_REDIRECT_URI=msauth://com.donglq.meetingnote.debug/${signature_hash}"
+
+      - name: Build debug APK
+        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mnote-debug-${{ github.run_number }}
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Prepare persistent release signing key
+        if: ${{ env.MEETINGNOTE_KEYSTORE_PASSWORD != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .signing
+          if [ -f .signing/meetingnote-upload.jks.enc ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+              -in .signing/meetingnote-upload.jks.enc \
+              -out app/meetingnote-upload.jks \
+              -pass env:MEETINGNOTE_KEYSTORE_PASSWORD
+          else
+            keytool -genkeypair -noprompt \
+              -keystore app/meetingnote-upload.jks \
+              -storetype JKS \
+              -alias meetingnote-upload \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$MEETINGNOTE_KEYSTORE_PASSWORD" \
+              -keypass "$MEETINGNOTE_KEYSTORE_PASSWORD" \
+              -dname "CN=MeetingNote Upload, OU=Android, O=MeetingNote, L=Hanoi, ST=Hanoi, C=VN"
+            openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 \
+              -in app/meetingnote-upload.jks \
+              -out .signing/meetingnote-upload.jks.enc \
+              -pass env:MEETINGNOTE_KEYSTORE_PASSWORD
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .signing/meetingnote-upload.jks.enc
+            git commit -m "Add encrypted Android release signing key"
+            git push
+          fi
+
+      - name: Build signed release APK
+        if: ${{ env.MEETINGNOTE_KEYSTORE_PASSWORD != '' }}
+        run: gradle --no-daemon :app:assembleRelease
+
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f app/meetingnote-upload.jks app/meetingnote-debug.jks
+
+      # APKs are published as GitHub Release assets, not Actions artifacts.
+      # This keeps the Actions artifact storage quota untouched.
+      - name: Publish debug APK to GitHub Releases
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: meetingnote-ci-${{ github.run_number }}
+          name: MeetingNote CI build ${{ github.run_number }}
+          prerelease: true
+          files: app/build/outputs/apk/debug/app-debug.apk
+          fail_on_unmatched_files: true
+
+      - name: Publish signed release APK to GitHub Releases
+        if: ${{ github.event_name != 'pull_request' && env.MEETINGNOTE_KEYSTORE_PASSWORD != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: meetingnote-ci-${{ github.run_number }}
+          name: MeetingNote CI build ${{ github.run_number }}
+          prerelease: true
+          files: app/build/outputs/apk/release/app-release.apk
+          fail_on_unmatched_files: true
