@@ -1477,11 +1477,6 @@ private fun MeetingNoteHome(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             FilterChip(selected = activeMarkupTool == "highlight", onClick = { activeMarkupTool = "highlight" }, label = { Text("Highlight") })
-                            IconButton(onClick = { activeMarkupTool = "pencil" }, modifier = Modifier.size(38.dp)) {
-                                Text("abc", style = MaterialTheme.typography.labelLarge,
-                                    textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough,
-                                    color = if (activeMarkupTool == "pencil") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
                             IconButton(onClick = {
                                 activeMarkupTool = "note"
                                 selectedTranscriptText = ""
@@ -1592,7 +1587,11 @@ private fun MeetingNoteHome(
                                 // spans and stale TextFieldValue styling must never hide source text.
                                 BasicTextField(
                                     value = TextFieldValue(
-                                        buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
+                                        buildTranscriptAnnotatedString(
+                                            transcriptText,
+                                            transcriptHighlights,
+                                            if (showHiddenTranscript) emptyList() else hiddenTranscriptRanges
+                                        ),
                                         selection = safeTranscriptSelection
                                     ),
                                     onValueChange = { value ->
