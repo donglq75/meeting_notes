@@ -1532,6 +1532,13 @@ private fun MeetingNoteHome(
                             }
                         }
                     }
+                    if (transcriptIsFullyHidden(transcriptText, hiddenTranscriptRanges)) {
+                        Text(
+                            "Các vùng ẩn đã phủ toàn bộ transcript. Mnote tự hiện lại nội dung gốc để tránh màn hình trắng.",
+                            color = MaterialTheme.colorScheme.tertiary,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
                     if (transcriptText.isBlank()) {                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("Ghi âm hoặc chọn file, sau đó nhấn ASR", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
