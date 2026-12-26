@@ -5,6 +5,34 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class TranscriptMarkupTest {
+    @Test fun fullyHiddenTranscriptIsAutomaticallyMadeVisible() {
+        val text = "Nội dung cuộc họp"
+        assertEquals(
+            emptyList<TranscriptHiddenRange>(),
+            hiddenTranscriptRangesForDisplay(text, listOf(TranscriptHiddenRange(0, text.length)))
+        )
+        org.junit.Assert.assertTrue(transcriptIsFullyHidden(text, listOf(TranscriptHiddenRange(0, text.length))))
+    }
+
+    @Test fun adjacentHiddenRangesCannotHideTheWholeTranscript() {
+        val text = "abcdefghij"
+        val ranges = listOf(TranscriptHiddenRange(0, 4), TranscriptHiddenRange(4, text.length))
+        assertEquals(emptyList<TranscriptHiddenRange>(), hiddenTranscriptRangesForDisplay(text, ranges))
+    }
+
+    @Test fun partialHiddenRangesRemainApplied() {
+        val text = "abcdefghij"
+        val ranges = listOf(TranscriptHiddenRange(2, 7))
+        assertEquals(ranges, hiddenTranscriptRangesForDisplay(text, ranges))
+        org.junit.Assert.assertFalse(transcriptIsFullyHidden(text, ranges))
+    }
+
+    @Test fun invalidOrOutOfBoundsHiddenRangesAreIgnored() {
+        val text = "abcdefghij"
+        val ranges = listOf(TranscriptHiddenRange(-1, 4), TranscriptHiddenRange(8, 30))
+        assertEquals(listOf(TranscriptHiddenRange(8, 10, ranges[1].id)), hiddenTranscriptRangesForDisplay(text, ranges))
+    }
+
     @Test fun selectionSnapsToWholeVietnameseWord() {
         assertEquals(4..7, snapTranscriptSelectionToWords("Tôi đang họp", 5, 6))
     }
