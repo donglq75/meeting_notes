@@ -2098,7 +2098,8 @@ private fun MeetingNoteHome(
                     }, modifier = Modifier.size(40.dp)) {
                         Box(Modifier.size(23.dp).background(color, CircleShape))
                     }
-                                IconButton(onClick = { editingReviewNoteId = null; reviewNoteDraft = ""; showReviewDialog = true },
+                }
+                IconButton(onClick = { editingReviewNoteId = null; reviewNoteDraft = ""; showReviewDialog = true },
                     modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Default.Edit, contentDescription = "Ghi chú cho đoạn chọn", modifier = Modifier.size(22.dp))
                 }
