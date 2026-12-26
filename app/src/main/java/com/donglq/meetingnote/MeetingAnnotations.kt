@@ -65,7 +65,7 @@ internal data class TranscriptHiddenRange(
  * transcript. This is a safety check: stale/corrupt annotation offsets must
  * never make the entire source transcript disappear from the editor.
  */
-internal fun transcriptIsFullyHidden(
+internal fun transcriptIsEffectivelyHidden(
     text: String,
     ranges: List<TranscriptHiddenRange>
 ): Boolean {
@@ -78,12 +78,16 @@ internal fun transcriptIsFullyHidden(
     if (valid.isEmpty()) return false
 
     var coveredUntil = 0
+    var coveredCharacters = 0
     for ((start, end) in valid) {
-        if (start > coveredUntil) return false
+        if (end <= coveredUntil) continue
+        coveredCharacters += end - maxOf(start, coveredUntil)
         coveredUntil = maxOf(coveredUntil, end)
-        if (coveredUntil >= text.length) return true
     }
-    return false
+    // A stale range that leaves only a stray character is still a blank editor
+    // from the user's perspective. Preserve ordinary partial hiding, but not
+    // when 95% or more of the source would become invisible.
+    return coveredCharacters.toDouble() / text.length >= 0.95
 }
 
 /** Keep valid partial hides, but never apply a set that would hide the whole source. */
@@ -91,7 +95,7 @@ internal fun hiddenTranscriptRangesForDisplay(
     text: String,
     ranges: List<TranscriptHiddenRange>
 ): List<TranscriptHiddenRange> {
-    if (transcriptIsFullyHidden(text, ranges)) return emptyList()
+    if (transcriptIsEffectivelyHidden(text, ranges) return emptyList()
     return ranges.filter { it.start >= 0 && it.end > it.start && it.start < text.length }
         .mapNotNull { range ->
             val end = range.end.coerceAtMost(text.length)
