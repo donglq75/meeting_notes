@@ -105,7 +105,7 @@ internal object ActivityLog {
     private fun safeValue(value: Any?): String {
         val raw = value?.toString().orEmpty()
         return raw.replace(Regex("[\\r\\n\\t|]"), " ")
-            .replace(Regex("(?i)(bearer\\s+)[^ ]+"), "$1[redacted]")
+            .replace(Regex("(?i)(bearer\\s+)[^ ]+"), "\\$1[redacted]")
             .take(100)
     }
 }
