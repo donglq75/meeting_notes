@@ -1911,22 +1911,15 @@ private fun MeetingNoteHome(
                                 withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
                                 transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng."
                                     else "Hoàn tất · ${result.segments.size} đoạn"
-                            }
-                            ActivityLog.record(
-                                context, "ASR", "completed", "OK", asrOperationId,
-                                details = mapOf(
-                                    "segmentCount" to result.segments.size,
-                                    "textChars" to regeneratedText.length,
-                                    "durationMs" to (SystemClock.elapsedRealtime() - asrStartedAt)
-                                )
-                            )
-                            if (selectedAudio?.uri?.toString() != targetAudioUri) {
                                 ActivityLog.record(
-                                    context, "ASR", "result_saved_for_previous_session", "WARN", asrOperationId,
-                                    details = mapOf("segmentCount" to result.segments.size, "textChars" to regeneratedText.length)
+                                    context, "ASR", "completed", "OK", asrOperationId,
+                                    details = mapOf(
+                                        "segmentCount" to result.segments.size,
+                                        "textChars" to regeneratedText.length,
+                                        "durationMs" to (SystemClock.elapsedRealtime() - asrStartedAt)
+                                    )
                                 )
-                            }
-                            else {
+                            } else {
                                 // The user switched meetings while ASR was running. Persist
                                 // the result against its original audio/workspace, never the
                                 // currently displayed meeting.
@@ -1941,6 +1934,14 @@ private fun MeetingNoteHome(
                                         )
                                     )
                                 }
+                                ActivityLog.record(
+                                    context, "ASR", "result_saved_for_previous_session", "WARN", asrOperationId,
+                                    details = mapOf(
+                                        "segmentCount" to result.segments.size,
+                                        "textChars" to regeneratedText.length,
+                                        "durationMs" to (SystemClock.elapsedRealtime() - asrStartedAt)
+                                    )
+                                )
                             }
                         }
                     } catch (error: Exception) {
