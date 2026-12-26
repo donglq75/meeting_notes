@@ -3,7 +3,6 @@ package com.donglq.meetingnote.sync
 import com.donglq.meetingnote.MeetingWorkspace
 import com.donglq.meetingnote.PersonalReviewNote
 import com.donglq.meetingnote.TranscriptHighlight
-import com.donglq.meetingnote.TranscriptHiddenRange
 import com.donglq.meetingnote.TimedMeetingNote
 import com.donglq.meetingnote.SegmentAnnotation
 import com.donglq.meetingnote.legacyNoteItemId
@@ -39,7 +38,6 @@ class NoteItemIdentityTest {
                 PersonalReviewNote("quote", "Ghi chú", "detail", 1, 6, "context", "review-id")
             ),
             transcriptHighlights = listOf(TranscriptHighlight(1, 6, "#3988E8", "highlight-id")),
-            hiddenTranscriptRanges = listOf(TranscriptHiddenRange(8, 12, "hidden-id")),
             deletedAnnotationIds = setOf("deleted-id")
         )
 
@@ -48,7 +46,6 @@ class NoteItemIdentityTest {
         assertEquals("segment-id", json.getJSONObject("segmentAnnotations").getJSONObject("1000_2000").getString("id"))
         assertEquals("review-id", json.getJSONArray("personalReviewNotes").getJSONObject(0).getString("id"))
         assertEquals("highlight-id", json.getJSONArray("transcriptHighlights").getJSONObject(0).getString("id"))
-        assertEquals("hidden-id", json.getJSONArray("hiddenTranscriptRanges").getJSONObject(0).getString("id"))
         assertEquals("deleted-id", json.getJSONArray("deletedAnnotationIds").getString(0))
     }
 
