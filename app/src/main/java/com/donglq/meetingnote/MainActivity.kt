@@ -3251,17 +3251,38 @@ private fun saveTranscriptDraft(context: android.content.Context, audio: AudioSe
     val serialized = root.toString()
     if (!file.isFile || runCatching { readAtomicText(file) }.getOrNull() != serialized) {
         writeAtomicText(file, serialized)
+        ActivityLog.record(
+            context, "TRANSCRIPT", "draft_saved",
+            details = mapOf(
+                "segmentCount" to segments.size,
+                "textChars" to formatTranscriptSegments(segments).length,
+                "bytes" to file.length()
+            )
+        )
     }
 }
 
 private fun loadTranscriptDraft(context: android.content.Context, audio: AudioSelection): List<TranscriptSegment>? {
     val file = transcriptDraftFile(context, audio)
-    if (!file.isFile) return null
+    if (!file.isFile) {
+        ActivityLog.record(
+            context, "TRANSCRIPT", "draft_missing", "WARN",
+            details = mapOf("uriScheme" to audio.uri.scheme)
+        )
+        return null
+    }
     return try {
         val root = JSONObject(readAtomicText(file))
-        if (root.optString("audioUri") != audio.uri.toString()) return null
-        val items = root.optJSONArray("segments") ?: return null
-        buildList {
+        if (root.optString("audioUri") != audio.uri.toString()) {
+            ActivityLog.record(context, "TRANSCRIPT", "draft_uri_mismatch", "WARN")
+            return null
+        }
+        val items = root.optJSONArray("segments")
+        if (items == null) {
+            ActivityLog.record(context, "TRANSCRIPT", "draft_segments_missing", "WARN")
+            return null
+        }
+        val segments = buildList {
             for (index in 0 until items.length()) {
                 val item = items.optJSONObject(index) ?: continue
                 add(TranscriptSegment(
@@ -3273,7 +3294,18 @@ private fun loadTranscriptDraft(context: android.content.Context, audio: AudioSe
                 ))
             }
         }
-    } catch (_: Exception) {
+        ActivityLog.record(
+            context, "TRANSCRIPT", "draft_loaded",
+            if (segments.isEmpty()) "WARN" else "OK",
+            details = mapOf(
+                "segmentCount" to segments.size,
+                "textChars" to formatTranscriptSegments(segments).length,
+                "bytes" to file.length()
+            )
+        )
+        segments
+    } catch (error: Exception) {
+        ActivityLog.record(context, "TRANSCRIPT", "draft_load_failed", "ERROR", error = error)
         null
     }
 }
