@@ -1573,8 +1573,19 @@ private fun MeetingNoteHome(
                                         transcriptFieldValue.text != transcriptText ||
                                         transcriptFieldIsEffectivelyInvisible(transcriptFieldValue)
                                     )
+                                val safeTranscriptSelection = TextRange(
+                                    transcriptFieldValue.selection.start.coerceIn(0, transcriptText.length),
+                                    transcriptFieldValue.selection.end.coerceIn(0, transcriptText.length)
+                                )
                                 BasicTextField(
-                                    value = if (usePlainTranscriptFallback) TextFieldValue("") else transcriptFieldValue,
+                                    value = if (usePlainTranscriptFallback) {
+                                        // Rebuild from the authoritative segments and preserve highlights,
+                                        // but discard stale transparent spans from the editor's old state.
+                                        TextFieldValue(
+                                            buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
+                                            selection = safeTranscriptSelection
+                                        )
+                                    } else transcriptFieldValue,
                                     onValueChange = { value ->
                                         transcriptFieldValue = value
                                         val selection = value.selection
@@ -1670,18 +1681,6 @@ private fun MeetingNoteHome(
                                     cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                                     onTextLayout = { transcriptTextLayout = it }
                                 )
-                                if (usePlainTranscriptFallback) {
-                                    // Defensive renderer: keep recognized text visible if the editor
-                                    // state ever falls behind the authoritative segment list.
-                                    Text(
-                                        transcriptText,
-                                        style = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                                        modifier = Modifier.fillMaxWidth()
-                                            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
-                                            .padding(8.dp)
-                                            .verticalScroll(rememberScrollState())
-                                    )
-                                }
                                 markerTargets.forEach { target ->
                                     Box(
                                         modifier = Modifier
