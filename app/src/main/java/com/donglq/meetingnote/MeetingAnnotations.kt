@@ -87,7 +87,7 @@ internal fun transcriptIsEffectivelyHidden(
     // A stale range that leaves only a stray character is still a blank editor
     // from the user's perspective. Preserve ordinary partial hiding, but not
     // when 95% or more of the source would become invisible.
-    return coveredCharacters.toDouble() / text.length >= 0.95
+    return coveredCharacters.toDouble() / text.length >= 0.80
 }
 
 /** Keep valid partial hides, but never apply a set that would hide the whole source. */
