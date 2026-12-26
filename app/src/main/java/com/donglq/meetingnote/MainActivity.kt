@@ -1532,7 +1532,7 @@ private fun MeetingNoteHome(
                             }
                         }
                     }
-                    if (transcriptIsFullyHidden(transcriptText, hiddenTranscriptRanges)) {
+                    if (transcriptIsEffectivelyHidden(transcriptText, hiddenTranscriptRanges)) {
                         Text(
                             "Các vùng ẩn đã phủ toàn bộ transcript. Mnote tự hiện lại nội dung gốc để tránh màn hình trắng.",
                             color = MaterialTheme.colorScheme.tertiary,
