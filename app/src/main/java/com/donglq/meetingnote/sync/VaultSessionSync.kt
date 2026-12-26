@@ -11,7 +11,6 @@ import com.donglq.meetingnote.PersonalReviewNote
 import com.donglq.meetingnote.SegmentAnnotation
 import com.donglq.meetingnote.TimedMeetingNote
 import com.donglq.meetingnote.TranscriptHighlight
-import com.donglq.meetingnote.TranscriptHiddenRange
 import com.donglq.meetingnote.legacyNoteItemId
 import com.donglq.meetingnote.readAtomicText
 import com.donglq.meetingnote.writeAtomicText
@@ -64,9 +63,6 @@ internal fun workspaceToJson(w: MeetingWorkspace) = JSONObject()
     .put("transcriptHighlights", JSONArray().apply { w.transcriptHighlights.forEach {
         put(JSONObject().put("id", it.id).put("start", it.start).put("end", it.end).put("colorHex", it.colorHex))
     } })
-    .put("hiddenTranscriptRanges", JSONArray().apply { w.hiddenTranscriptRanges.forEach {
-        put(JSONObject().put("id", it.id).put("start", it.start).put("end", it.end))
-    } })
     .put("deletedAnnotationIds", JSONArray().apply { w.deletedAnnotationIds.sorted().forEach { put(it) } })
 
 
@@ -88,9 +84,7 @@ internal fun workspaceToPreIdentityJson(w: MeetingWorkspace) = JSONObject()
     .put("transcriptHighlights", JSONArray().apply { w.transcriptHighlights.forEach {
         put(JSONObject().put("start", it.start).put("end", it.end).put("colorHex", it.colorHex))
     } })
-    .put("hiddenTranscriptRanges", JSONArray().apply { w.hiddenTranscriptRanges.forEach {
-        put(JSONObject().put("start", it.start).put("end", it.end))
-    } })
+
 
 // Compatibility serializer for verifying fingerprints written before annotation keys were sorted.
 internal fun workspaceToLegacyJson(w: MeetingWorkspace) = JSONObject()
@@ -110,9 +104,7 @@ internal fun workspaceToLegacyJson(w: MeetingWorkspace) = JSONObject()
     .put("transcriptHighlights", JSONArray().apply { w.transcriptHighlights.forEach {
         put(JSONObject().put("start", it.start).put("end", it.end).put("colorHex", it.colorHex))
     } })
-    .put("hiddenTranscriptRanges", JSONArray().apply { w.hiddenTranscriptRanges.forEach {
-        put(JSONObject().put("start", it.start).put("end", it.end))
-    } })
+
 
 /**
  * Full meeting-session sync. Every audio chunk and the final manifest is encrypted
@@ -1413,9 +1405,6 @@ internal class VaultSessionSync(
             personalReviewNotes = workspaces.flatMap { it.personalReviewNotes }.distinctBy { it.id }
                 .filterNot { it.id in deletedIds },
             transcriptHighlights = mergedHighlights,
-            hiddenTranscriptRanges = workspaces.flatMap { it.hiddenTranscriptRanges }.distinctBy { it.id }
-                .filterNot { it.id in deletedIds }
-                .sortedWith(compareBy<TranscriptHiddenRange> { it.start }.thenBy { it.end }),
             deletedAnnotationIds = deletedIds
         )
     }
@@ -1924,7 +1913,6 @@ internal class VaultSessionSync(
             segmentAnnotations = annotations,
             personalReviewNotes = union(primary.personalReviewNotes, secondary.personalReviewNotes).distinctBy { it.id }.filterNot { it.id in deletedIds },
             transcriptHighlights = union(primary.transcriptHighlights, secondary.transcriptHighlights).distinctBy { it.id }.filterNot { it.id in deletedIds },
-            hiddenTranscriptRanges = union(primary.hiddenTranscriptRanges, secondary.hiddenTranscriptRanges).distinctBy { it.id }.filterNot { it.id in deletedIds },
             deletedAnnotationIds = deletedIds
         )
     }
@@ -1995,18 +1983,12 @@ internal class VaultSessionSync(
                 x.optString("id").takeIf { it.isNotBlank() }
                     ?: legacyNoteItemId("transcript-markup", x.optInt("start").toString() + "|" + x.optInt("end") + "|" + x.optString("colorHex"), i)))
         } }
-        val hidden = buildList { val a = array("hiddenTranscriptRanges"); for (i in 0 until a.length()) {
-            val x = a.optJSONObject(i) ?: continue
-            add(TranscriptHiddenRange(x.optInt("start"), x.optInt("end"),
-                x.optString("id").takeIf { it.isNotBlank() }
-                    ?: legacyNoteItemId("hidden-range", x.optInt("start").toString() + "|" + x.optInt("end"), i)))
-        } }
         val deletedIds = buildSet {
             val ids = root.optJSONArray("deletedAnnotationIds") ?: JSONArray()
             for (i in 0 until ids.length()) ids.optString(i).takeIf { it.isNotBlank() }?.let(::add)
         }
         return MeetingWorkspace(root.optString("title"), root.optString("notes"), root.optString("keywords"),
-            timed, annotations, reviews, highlights, hidden, deletedIds)
+            timed, annotations, reviews, highlights, deletedIds)
     }
 
     private fun newObjectId(type: String = ""): String = ByteArray(24).also(random::nextBytes)
