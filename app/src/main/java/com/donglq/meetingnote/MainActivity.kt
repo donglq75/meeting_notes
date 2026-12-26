@@ -1065,10 +1065,9 @@ private fun MeetingNoteHome(
         if (isRecording) showRecordReminder = false
     }
 
-    LaunchedEffect(isRecording, isRecordingPaused, selectedAudio?.uri, workspaceLoadedFor) {
+    LaunchedEffect(selectedAudio?.uri, workspaceLoadedFor) {
         val audio = selectedAudio ?: return@LaunchedEffect
         if (workspaceLoadedFor != audio.uri.toString()) return@LaunchedEffect
-        if (isRecordingPaused) return@LaunchedEffect
         val livePcm = RecordingService.currentPcmFile() ?: return@LaunchedEffect
         val expectedPcmPath = audio.uri.path?.let { path ->
             File(File(path).parentFile, File(path).nameWithoutExtension + ".pcm").absolutePath
@@ -1087,7 +1086,15 @@ private fun MeetingNoteHome(
                 ActivityLog.record(context, "ASR_LIVE", "started", operationId = liveOperationId,
                     details = mapOf("windowSeconds" to 10, "cursorBytes" to offset))
             }
-            while (isRecording && !isRecordingPaused) {
+            // Keep one worker for the whole recording. Pausing waits without cancelling
+            // an in-flight window, so the byte cursor and transcript append stay atomic.
+            while (true) {
+                if (isRecordingPaused) {
+                    transcriptStatus = "Đang tạm dừng phụ đề trực tiếp…"
+                    delay(300)
+                    continue
+                }
+                if (!isRecording) break
                 val available = RecordingService.capturedPcmBytes()
                 if (available - offset >= windowBytes) {
                     val pcm = withContext(Dispatchers.IO) {
