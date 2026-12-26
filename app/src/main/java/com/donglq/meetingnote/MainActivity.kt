@@ -1466,8 +1466,21 @@ private fun MeetingNoteHome(
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val isWideTablet = maxWidth >= 840.dp && maxWidth > maxHeight
     val isTabletPortrait = maxWidth >= 600.dp && maxHeight > maxWidth
+    // Phone workspace is a fixed viewport: only the text inside each panel scrolls.
+    // Reserve space for the two pinned top rows and status area, then size the three
+    // workspace panels from the remaining height so transcript growth cannot move
+    // the app/recording/markup toolbars off-screen.
+    val isCompactPhone = !isWideTablet && !isTabletPortrait
+    val phoneWorkspaceHeight = (maxHeight - 170.dp).coerceAtLeast(260.dp)
+    val phoneTranscriptHeight = phoneWorkspaceHeight * when {
+        activeWorkspacePage == "asr" -> 0.64f
+        transcriptExpanded -> 0.60f
+        else -> 0.50f
+    }
+    val phoneImportantHeight = phoneWorkspaceHeight * if (mainContentExpanded) 0.32f else 0.29f
+    val phoneHashtagsHeight = (phoneWorkspaceHeight - phoneTranscriptHeight - phoneImportantHeight).coerceAtLeast(72.dp)
     val importantPanel: @Composable () -> Unit = {
-            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(if (mainContentExpanded) 440.dp else 220.dp)), shape = RoundedCornerShape(10.dp)) {
+            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(phoneImportantHeight)), shape = RoundedCornerShape(10.dp)) {
                 Column(Modifier.fillMaxSize().padding(5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(modifier = Modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("NDQT", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
@@ -1594,7 +1607,7 @@ private fun MeetingNoteHome(
     }
 
     val hashtagsPanel: @Composable () -> Unit = {
-            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(170.dp)), shape = RoundedCornerShape(10.dp)) {
+            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(phoneHashtagsHeight)), shape = RoundedCornerShape(10.dp)) {
                 Column(Modifier.fillMaxSize().padding(5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(modifier = Modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("HASHTAG", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -1666,8 +1679,7 @@ private fun MeetingNoteHome(
                 modifier = Modifier.fillMaxWidth().then(
                     if (isWideTablet || isTabletPortrait) Modifier.fillMaxHeight()
                     else Modifier.height(
-                        if (activeWorkspacePage == "asr") 420.dp
-                        else if (transcriptExpanded) 480.dp else 360.dp
+                        phoneTranscriptHeight
                     )
                 ),
                 shape = RoundedCornerShape(10.dp)
@@ -1893,7 +1905,7 @@ private fun MeetingNoteHome(
 
     Column(
         modifier = Modifier.fillMaxWidth().fillMaxSize().statusBarsPadding().padding(horizontal = if (isWideTablet || isTabletPortrait) 8.dp else 2.dp, vertical = 4.dp)
-            .then(if (isWideTablet || isTabletPortrait) Modifier else Modifier.verticalScroll(rememberScrollState())) ,
+            ,
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2154,7 +2166,7 @@ private fun MeetingNoteHome(
             }
         }
         if (activeWorkspacePage == "asr") {
-            Card(modifier = Modifier.fillMaxWidth().height(170.dp), shape = RoundedCornerShape(10.dp)) {
+            Card(modifier = Modifier.fillMaxWidth().height(if (isCompactPhone) (phoneWorkspaceHeight * 0.25f).coerceAtLeast(100.dp) else 170.dp), shape = RoundedCornerShape(10.dp)) {
                 Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("GHI ÂM & NHẬN DẠNG", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(selectedAudio?.name ?: "Chưa chọn bản ghi âm", style = MaterialTheme.typography.bodyMedium)
