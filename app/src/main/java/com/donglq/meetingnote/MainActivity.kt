@@ -737,7 +737,6 @@ private fun MeetingNoteHome(
     var recordingError by remember { mutableStateOf<String?>(null) }
     var isRecognizing by remember { mutableStateOf(false) }
     var asrProgress by remember { mutableStateOf(0f) }
-    var transcriptText by remember { mutableStateOf("") }
     var activeWorkspacePage by rememberSaveable { mutableStateOf("workspace") }
     BackHandler(enabled = activeWorkspacePage != "workspace") {
         activeWorkspacePage = "workspace"
@@ -771,6 +770,11 @@ private fun MeetingNoteHome(
     var learnedPhrases by remember { mutableStateOf<List<AsrLearningStore.LearnedPhrase>>(emptyList()) }
     var sourcePreviewText by remember { mutableStateOf("") }
     var transcriptSegments by remember { mutableStateOf<List<TranscriptSegment>>(emptyList()) }
+    // Transcript text is derived from the recognized/saved segments, so the
+    // original-text panel cannot drift away from the segment list.
+    val transcriptText = remember(transcriptSegments) { formatTranscriptSegments(transcriptSegments) }
+    // Invalidates an in-flight draft restore if a newer ASR pass starts first.
+    var transcriptLoadGeneration by remember { mutableStateOf(0) }
     var transcriptStatus by remember { mutableStateOf<String?>(null) }
     var transcriptError by remember { mutableStateOf<String?>(null) }
     var meetingTitle by remember { mutableStateOf("") }
@@ -1014,6 +1018,7 @@ private fun MeetingNoteHome(
     LaunchedEffect(selectedAudio?.uri, remoteRefreshVersion) {
         val audio = selectedAudio ?: return@LaunchedEffect
         val audioKey = audio.uri.toString()
+        val loadGeneration = transcriptLoadGeneration
 
         // Clear the previous meeting immediately. Never leave its transcript or
         // important content visible while a different session is being loaded.
@@ -1021,7 +1026,6 @@ private fun MeetingNoteHome(
         // Opening an existing meeting is a read operation, not an edit.
         // Suppress the initial AutoSync upload until a real user edit occurs.
         suppressAutoUploadForUri = audioKey
-        transcriptText = ""
         transcriptFieldValue = TextFieldValue("")
         transcriptSegments = emptyList()
         transcriptHighlights = emptyList()
@@ -1042,7 +1046,9 @@ private fun MeetingNoteHome(
         val loaded = withContext(Dispatchers.IO) {
             loadMeetingWorkspace(context, audioKey) to loadTranscriptDraft(context, audio)
         }
-        if (selectedAudio?.uri == audio.uri) {
+        // ASR may have completed while the initial draft read was still in flight.
+        // Never let that older, empty draft overwrite the newly recognized transcript.
+        if (selectedAudio?.uri == audio.uri && transcriptLoadGeneration == loadGeneration) {
             val workspace = loaded.first
             val draft = loaded.second
             meetingTitle = workspace.title
@@ -1055,7 +1061,6 @@ private fun MeetingNoteHome(
             hiddenTranscriptRanges = workspace.hiddenTranscriptRanges
             deletedAnnotationIds = workspace.deletedAnnotationIds
             transcriptSegments = draft.orEmpty()
-            transcriptText = formatTranscriptSegments(transcriptSegments)
             transcriptStatus = when {
                 !draft.isNullOrEmpty() -> "Đã mở phụ đề đã lưu trên thiết bị."
                 audio.uri.scheme == "file" && audio.uri.path?.let { File(it).exists() } == true ->
@@ -1187,8 +1192,7 @@ private fun MeetingNoteHome(
             recordingError = null
             transcriptError = null
             transcriptStatus = null
-            transcriptText = ""
-            transcriptSegments = emptyList()
+                transcriptSegments = emptyList()
         }
     }
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -1402,7 +1406,19 @@ private fun MeetingNoteHome(
     
     }
     val transcriptPanel: @Composable () -> Unit = {
-            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(if (transcriptExpanded) 440.dp else 280.dp)), shape = RoundedCornerShape(10.dp)) {
+            // The original-transcript window must remain available on the ASR page:
+            // that page reports recognition progress/results, while this panel renders
+            // the actual normalized text. Hiding it here made successful ASR look blank.
+            if (activeWorkspacePage == "workspace" || activeWorkspacePage == "asr") Card(
+                modifier = Modifier.fillMaxWidth().then(
+                    if (isWideTablet || isTabletPortrait) Modifier.fillMaxHeight()
+                    else Modifier.height(
+                        if (activeWorkspacePage == "asr") 420.dp
+                        else if (transcriptExpanded) 440.dp else 280.dp
+                    )
+                ),
+                shape = RoundedCornerShape(10.dp)
+            ) {
                 Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("NỘI DUNG GỐC", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
@@ -1748,6 +1764,8 @@ private fun MeetingNoteHome(
                 val previousHighlights = transcriptHighlights.toList()
                 val previousHiddenRanges = hiddenTranscriptRanges.toList()
                 val previousPersonalNotes = personalReviewNotes.toList()
+                // Invalidate any slower initial draft restore before it can replace this ASR result.
+                transcriptLoadGeneration++
                 scope.launch {
                     isRecognizing = true; asrProgress = 0f; transcriptError = null
                     // Keep the last successful transcript and its annotations visible while
@@ -1773,10 +1791,14 @@ private fun MeetingNoteHome(
                             }
                         }
                         val regeneratedText = formatTranscriptSegments(result.segments)
-                        if (regeneratedText.isBlank() && previousTranscript.isNotBlank()) {
-                            // Empty ASR output is not permission to replace a previously
-                            // successful transcript. Keep both transcript and workspace intact.
-                            transcriptStatus = "ASR mới không nhận ra lời nói rõ ràng; giữ nguyên transcript và chú thích trước đó."
+                        if (regeneratedText.isBlank()) {
+                            // An empty first pass is a failure too: never persist an empty draft.
+                            transcriptError = if (previousTranscript.isNotBlank()) {
+                                "ASR không tạo được văn bản. Transcript và chú thích đã có được giữ nguyên."
+                            } else {
+                                "ASR không tạo được văn bản. Không lưu transcript rỗng; hãy kiểm tra tệp âm thanh và thử lại."
+                            }
+                            transcriptStatus = "Chưa có kết quả nhận dạng hợp lệ."
                         } else {
                             val rebasedHighlights = reanchorTranscriptHighlights(
                                 previousTranscript, regeneratedText, previousHighlights
@@ -1793,7 +1815,7 @@ private fun MeetingNoteHome(
                                 hiddenTranscriptRanges = rebasedHiddenRanges
                                 personalReviewNotes = rebasedPersonalNotes
                                 transcriptSegments = result.segments
-                                transcriptText = regeneratedText
+                                transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(regeneratedText, rebasedHighlights, if (showHiddenTranscript) emptyList() else rebasedHiddenRanges))
                                 withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
                                 transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng."
                                     else "Hoàn tất · ${result.segments.size} đoạn"
@@ -1996,10 +2018,19 @@ private fun MeetingNoteHome(
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
-    if (showRecordReminder && !isRecording && !isRecordingPaused) {
+    }
+
+    // Match build #700: floating controls are siblings of the scrollable
+    // workspace Column, so they stay pinned to the screen instead of collapsing
+    // inside its unbounded vertical-scroll content.
+    AnimatedVisibility(
+        visible = showRecordReminder && !isRecording && !isRecordingPaused,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
+        enter = fadeIn() + scaleIn(initialScale = 0.72f),
+        exit = shrinkOut() + fadeOut()
+    ) {
         Surface(
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp).size(112.dp).clickable {
+            modifier = Modifier.size(112.dp).clickable {
                 if (!isRecognizing) microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO)
             },
             shape = CircleShape,
@@ -2084,8 +2115,6 @@ private fun MeetingNoteHome(
             }        }
     }
 
-    }
-
     if (showLearningDialog) {
         AlertDialog(
             onDismissRequest = { showLearningDialog = false },
@@ -2143,8 +2172,6 @@ private fun MeetingNoteHome(
                         if (segmentChanged) {
                             markSessionEdited()
                             transcriptSegments = correctedSegments
-                            transcriptText = formatTranscriptSegments(correctedSegments)
-                            transcriptFieldValue = TextFieldValue(transcriptText)
                         }
                         scope.launch {
                             runCatching {
@@ -2820,7 +2847,6 @@ private fun MeetingNoteHome(
         )
     }
 
-}
 }
 }
 

@@ -107,9 +107,24 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                     }
                 }
 
-                val segments = AsrChunkNormalizer.normalize(rawChunks).map { segment ->
-                    segment.copy(text = AsrLearningStore.apply(appContext, segment.text))
+                val segments = AsrChunkNormalizer.normalize(rawChunks)
+                    .map { segment -> segment.copy(text = AsrLearningStore.apply(appContext, segment.text)) }
+                    .filter { it.text.isNotBlank() }
+
+                // Empty decode output is a failed ASR pass, not a successful transcript.
+                require(segments.isNotEmpty()) {
+                    val durationSeconds = sampleCount / TARGET_SAMPLE_RATE
+                    val peak = pcmPeak(temporaryPcm)
+                    if (peak < 0.002f) {
+                        "Đã đọc tệp âm thanh nhưng PCM giải mã gần như im lặng " +
+                            "(đỉnh tín hiệu ${(peak * 32768f).toInt()}/32768, ${durationSeconds}s). " +
+                            "Không tạo transcript; hãy kiểm tra tệp WAV/codec."
+                    } else {
+                        "Đã giải mã ${durationSeconds}s âm thanh (đỉnh tín hiệu ${(peak * 32768f).toInt()}/32768), " +
+                            "nhưng Gipformer không nhận dạng được từ nào. Không có transcript nào được lưu."
+                    }
                 }
+                onProgress(1f)
 
                 AsrResult(
                     segments = segments,
@@ -122,6 +137,18 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                 temporaryPcm.delete()
             }
         }
+    }
+
+    /** Peak absolute PCM16 sample, used to distinguish silent decoder output from model failure. */
+    private fun pcmPeak(file: File): Float {
+        var peak = 0
+        DataInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
+            while (true) {
+                val sample = try { input.readShort().toInt() } catch (_: java.io.EOFException) { break }
+                peak = maxOf(peak, kotlin.math.abs(sample))
+            }
+        }
+        return peak / 32768f
     }
 
     private fun createRecognizer(modelDirectory: File): OfflineRecognizer {
