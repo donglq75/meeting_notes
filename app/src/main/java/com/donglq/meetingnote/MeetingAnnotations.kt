@@ -53,56 +53,6 @@ internal data class TranscriptHighlight(
     val id: String = legacyNoteItemId("transcript-markup", "$start|$end|$colorHex")
 )
 
-/** A reversible hidden range in the original transcript. Source text is never deleted. */
-internal data class TranscriptHiddenRange(
-    val start: Int,
-    val end: Int,
-    val id: String = legacyNoteItemId("hidden-range", "$start|$end")
-)
-
-/**
- * Returns true when valid hidden ranges cover nearly all characters of the
- * transcript. This is a safety check: stale/corrupt annotation offsets must
- * never make the entire source transcript disappear from the editor.
- */
-internal fun transcriptIsEffectivelyHidden(
-    text: String,
-    ranges: List<TranscriptHiddenRange>
-): Boolean {
-    if (text.isEmpty() || ranges.isEmpty()) return false
-    val valid = ranges.mapNotNull { range ->
-        val start = range.start.coerceAtLeast(0)
-        val end = range.end.coerceAtMost(text.length)
-        if (start < end) start to end else null
-    }.sortedBy { it.first }
-    if (valid.isEmpty()) return false
-
-    var coveredUntil = 0
-    var coveredCharacters = 0
-    for ((start, end) in valid) {
-        if (end <= coveredUntil) continue
-        coveredCharacters += end - maxOf(start, coveredUntil)
-        coveredUntil = maxOf(coveredUntil, end)
-    }
-    // A stale range that leaves only a stray character is still a blank editor
-    // from the user's perspective. Preserve ordinary partial hiding, but not
-    // when 95% or more of the source would become invisible.
-    return coveredCharacters.toDouble() / text.length >= 0.80
-}
-
-/** Keep valid partial hides, but never apply a set that would hide the whole source. */
-internal fun hiddenTranscriptRangesForDisplay(
-    text: String,
-    ranges: List<TranscriptHiddenRange>
-): List<TranscriptHiddenRange> {
-    if (transcriptIsEffectivelyHidden(text, ranges)) return emptyList()
-    return ranges.filter { it.start >= 0 && it.end > it.start && it.start < text.length }
-        .mapNotNull { range ->
-            val end = range.end.coerceAtMost(text.length)
-            range.takeIf { end > it.start }?.copy(end = end)
-        }
-}
-
 internal data class SavedMeetingSession(
     val audioUri: String,
     val audioName: String,
@@ -121,7 +71,6 @@ internal data class MeetingWorkspace(
     val segmentAnnotations: Map<String, SegmentAnnotation> = emptyMap(),
     val personalReviewNotes: List<PersonalReviewNote> = emptyList(),
     val transcriptHighlights: List<TranscriptHighlight> = emptyList(),
-    val hiddenTranscriptRanges: List<TranscriptHiddenRange> = emptyList(),
     /** Item-level deletion ledger; unioned during sync so removed marks cannot resurrect. */
     val deletedAnnotationIds: Set<String> = emptySet()
 )
@@ -401,21 +350,7 @@ internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWo
                         ?: legacyNoteItemId("transcript-markup", "$start|$end|$color", index)
                 ))
             }
-        }
-        val hiddenTranscriptRanges = buildList {
-            val items = root.optJSONArray("hiddenTranscriptRanges") ?: JSONArray()
-            for (index in 0 until items.length()) {
-                val item = items.optJSONObject(index) ?: continue
-                val start = item.optInt("start", -1)
-                val end = item.optInt("end", -1)
-                if (start >= 0 && end > start) add(TranscriptHiddenRange(
-                    start, end,
-                    item.optString("id").takeIf { it.isNotBlank() }
-                        ?: legacyNoteItemId("hidden-range", "$start|$end", index)
-                ))
-            }
-        }
-        val personalReviewNotes = buildList {
+        }        val personalReviewNotes = buildList {
             val items = root.optJSONArray("personalReviewNotes") ?: JSONArray()
             for (index in 0 until items.length()) {
                 val item = items.optJSONObject(index) ?: continue
@@ -437,7 +372,6 @@ internal fun loadMeetingWorkspace(context: Context, audioUri: String): MeetingWo
             segmentAnnotations = annotations,
             personalReviewNotes = personalReviewNotes,
             transcriptHighlights = transcriptHighlights,
-            hiddenTranscriptRanges = hiddenTranscriptRanges,
             deletedAnnotationIds = buildSet {
                 val ids = root.optJSONArray("deletedAnnotationIds") ?: JSONArray()
                 for (i in 0 until ids.length()) ids.optString(i).takeIf { it.isNotBlank() }?.let(::add)
@@ -475,11 +409,6 @@ internal fun saveMeetingWorkspace(
         .put("transcriptHighlights", JSONArray().apply {
             workspace.transcriptHighlights.forEach { item ->
                 put(JSONObject().put("id", item.id).put("start", item.start).put("end", item.end).put("colorHex", item.colorHex))
-            }
-        })
-        .put("hiddenTranscriptRanges", JSONArray().apply {
-            workspace.hiddenTranscriptRanges.forEach { item ->
-                put(JSONObject().put("id", item.id).put("start", item.start).put("end", item.end))
             }
         })
         .put("personalReviewNotes", JSONArray().apply {
@@ -561,14 +490,6 @@ internal fun reanchorTranscriptRange(
 internal fun reanchorTranscriptHighlights(
     oldText: String, newText: String, highlights: List<TranscriptHighlight>
 ): List<TranscriptHighlight> = highlights.map { item ->
-    val range = reanchorTranscriptRange(oldText, newText, item.start, item.end)
-    if (range == null) item.copy(start = -1, end = -1)
-    else item.copy(start = range.first, end = range.last + 1)
-}
-
-internal fun reanchorHiddenTranscriptRanges(
-    oldText: String, newText: String, ranges: List<TranscriptHiddenRange>
-): List<TranscriptHiddenRange> = ranges.map { item ->
     val range = reanchorTranscriptRange(oldText, newText, item.start, item.end)
     if (range == null) item.copy(start = -1, end = -1)
     else item.copy(start = range.first, end = range.last + 1)
