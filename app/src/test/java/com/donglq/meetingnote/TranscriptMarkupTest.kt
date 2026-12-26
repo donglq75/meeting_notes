@@ -34,6 +34,20 @@ class TranscriptMarkupTest {
         org.junit.Assert.assertTrue(transcriptIsEffectivelyHidden(text, ranges))
     }
 
+    @Test fun hidingEightyPercentOrMoreIsTreatedAsAnAccidentalNearBlank() {
+        val text = "a".repeat(100)
+        val ranges = listOf(TranscriptHiddenRange(0, 85))
+        assertEquals(emptyList<TranscriptHiddenRange>(), hiddenTranscriptRangesForDisplay(text, ranges))
+        org.junit.Assert.assertTrue(transcriptIsEffectivelyHidden(text, ranges))
+    }
+
+    @Test fun hidingLessThanEightyPercentRemainsAnIntentionalPartialHide() {
+        val text = "a".repeat(100)
+        val ranges = listOf(TranscriptHiddenRange(0, 79))
+        assertEquals(ranges, hiddenTranscriptRangesForDisplay(text, ranges))
+        org.junit.Assert.assertFalse(transcriptIsEffectivelyHidden(text, ranges))
+    }
+
     @Test fun invalidOrOutOfBoundsHiddenRangesAreIgnored() {
         val text = "abcdefghij"
         val ranges = listOf(TranscriptHiddenRange(-1, 4), TranscriptHiddenRange(8, 30))
