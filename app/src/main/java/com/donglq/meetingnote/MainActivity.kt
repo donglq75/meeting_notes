@@ -729,19 +729,24 @@ class MainActivity : ComponentActivity() {
         return AudioSelection(Uri.fromFile(output), output.name, output.length())
     }
 
-    private fun stopRecording(): AudioSelection? {
+    private suspend fun stopRecording(): AudioSelection? {
         val output = activeRecording
-        val stopped = RecordingService.stopRecorder()
+        val stopped = withContext(Dispatchers.IO) { RecordingService.stopRecorder() }
         activeRecording = null
         stopService(Intent(this, RecordingService::class.java))
         val file = stopped ?: output
-        val selection = file?.takeIf { it.exists() && it.length() > 0L }?.let {
-            AudioSelection(Uri.fromFile(it), it.name, it.length())
+        val readyFile = file?.takeIf { it.exists() && it.length() > 0L }
+        val selection = when {
+            readyFile != null -> AudioSelection(Uri.fromFile(readyFile), readyFile.name, readyFile.length())
+            file != null && RecordingService.currentPcmFile() != null ->
+                AudioSelection(Uri.fromFile(file), file.name, null)
+            else -> null
         }
         ActivityLog.record(
             applicationContext, "RECORDING", "stopped",
             if (selection != null) "OK" else "WARN",
-            details = mapOf("bytes" to (selection?.sizeBytes ?: 0L))
+            details = mapOf("bytes" to (selection?.sizeBytes ?: 0L),
+                "pcmBytes" to RecordingService.capturedPcmBytes())
         )
         return selection
     }
@@ -770,7 +775,7 @@ private val audioSelectionSaver = Saver<AudioSelection?, String>(
 private fun MeetingNoteHome(
     describeAudio: (Uri) -> AudioSelection,
     startRecording: () -> String?,
-    stopRecording: () -> AudioSelection?,
+    stopRecording: suspend () -> AudioSelection?,
     activeRecordingSelection: () -> AudioSelection?,
     pauseRecording: () -> Boolean,
     resumeRecording: () -> Boolean,
@@ -798,6 +803,9 @@ private fun MeetingNoteHome(
     var showRecordReminder by remember { mutableStateOf(true) }
     var recordingError by remember { mutableStateOf<String?>(null) }
     var isRecognizing by remember { mutableStateOf(false) }
+    // Absolute byte cursor into the durable 16 kHz mono PCM spool.
+    // It is preserved across pause/resume and persisted for recovery.
+    var liveAsrProcessedBytes by remember { mutableStateOf(0L) }
     var asrProgress by remember { mutableStateOf(0f) }
     var activeWorkspacePage by rememberSaveable { mutableStateOf("workspace") }
     BackHandler(enabled = activeWorkspacePage != "workspace") {
@@ -1055,6 +1063,115 @@ private fun MeetingNoteHome(
 
     LaunchedEffect(isRecording) {
         if (isRecording) showRecordReminder = false
+    }
+
+    LaunchedEffect(isRecording, isRecordingPaused, selectedAudio?.uri, workspaceLoadedFor) {
+        val audio = selectedAudio ?: return@LaunchedEffect
+        if (workspaceLoadedFor != audio.uri.toString()) return@LaunchedEffect
+        if (isRecordingPaused) return@LaunchedEffect
+        val livePcm = RecordingService.currentPcmFile() ?: return@LaunchedEffect
+        val expectedPcmPath = audio.uri.path?.let { path ->
+            File(File(path).parentFile, File(path).nameWithoutExtension + ".pcm").absolutePath
+        } ?: return@LaunchedEffect
+        if (livePcm.absolutePath != expectedPcmPath) return@LaunchedEffect
+        activeWorkspacePage = "workspace"
+        val cursorPreferences = context.getSharedPreferences("meetingnote_live_asr", android.content.Context.MODE_PRIVATE)
+        val cursorKey = "pcm_cursor_" + audio.uri.toString()
+        var offset = maxOf(liveAsrProcessedBytes, cursorPreferences.getLong(cursorKey, 0L))
+        liveAsrProcessedBytes = offset
+        val windowBytes = 16_000 * 2 * 10
+        val liveOperationId = ActivityLog.newOperationId()
+        try {
+            if (isRecording) {
+                transcriptStatus = "Đang khởi tạo Gipformer offline…"
+                ActivityLog.record(context, "ASR_LIVE", "started", operationId = liveOperationId,
+                    details = mapOf("windowSeconds" to 10, "cursorBytes" to offset))
+            }
+            while (isRecording && !isRecordingPaused) {
+                val available = RecordingService.capturedPcmBytes()
+                if (available - offset >= windowBytes) {
+                    val pcm = withContext(Dispatchers.IO) {
+                        RecordingService.readPcmChunk(offset, windowBytes)
+                    }
+                    if (pcm.size < windowBytes) {
+                        delay(250)
+                    } else {
+                        transcriptStatus = "Đang nhận dạng trực tiếp · đã xử lý ${offset / 32_000}s"
+                        val segment = asrEngine.transcribePcmWindow(pcm, offset / 2)
+                        offset += pcm.size
+                        liveAsrProcessedBytes = offset
+                        cursorPreferences.edit().putLong(cursorKey, offset).apply()
+                        if (segment != null) {
+                            markSessionEdited()
+                            transcriptSegments = transcriptSegments + segment
+                            withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, transcriptSegments) }
+                            transcriptStatus = "Phụ đề trực tiếp · ${transcriptSegments.size} đoạn · ${offset / 32_000}s âm thanh đã xử lý"
+                        }
+                    }
+                } else {
+                    delay(350)
+                }
+            }
+
+            // Drain queued full windows after stop, then process the final short tail.
+            // This preserves every audio window even when ASR lagged behind capture.
+            if (!isRecording && !isRecordingPaused) {
+                var available = RecordingService.capturedPcmBytes()
+                while (available - offset >= windowBytes) {
+                    val pcm = withContext(Dispatchers.IO) {
+                        RecordingService.readPcmChunk(offset, windowBytes)
+                    }
+                    if (pcm.size < windowBytes) break
+                    val segment = asrEngine.transcribePcmWindow(pcm, offset / 2)
+                    offset += pcm.size
+                    liveAsrProcessedBytes = offset
+                    cursorPreferences.edit().putLong(cursorKey, offset).apply()
+                    if (segment != null) {
+                        markSessionEdited()
+                        transcriptSegments = transcriptSegments + segment
+                            withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, transcriptSegments) }
+                    }
+                    available = RecordingService.capturedPcmBytes()
+                }
+                val remaining = (available - offset).coerceAtLeast(0L).toInt()
+                // Process every remaining sample, including a tail shorter than one second.
+                if (remaining > 0) {
+                    val pcm = withContext(Dispatchers.IO) {
+                        RecordingService.readPcmChunk(offset, remaining)
+                    }
+                    if (pcm.isNotEmpty()) {
+                        val segment = asrEngine.transcribePcmWindow(pcm, offset / 2)
+                        offset += pcm.size
+                        liveAsrProcessedBytes = offset
+                        cursorPreferences.edit().putLong(cursorKey, offset).apply()
+                        if (segment != null) {
+                            markSessionEdited()
+                            transcriptSegments = transcriptSegments + segment
+                            withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, transcriptSegments) }
+                        }
+                    }
+                }
+                withContext(Dispatchers.IO) {
+                    saveTranscriptDraft(context, audio, transcriptSegments)
+                }
+                ActivityLog.record(context, "ASR_LIVE", "finished", operationId = liveOperationId,
+                    details = mapOf("processedBytes" to offset, "segmentCount" to transcriptSegments.size))
+                transcriptStatus = if (transcriptSegments.isEmpty()) {
+                    "Không nhận ra lời nói rõ ràng trong bản ghi."
+                } else {
+                    "Hoàn tất phụ đề trực tiếp · ${transcriptSegments.size} đoạn"
+                }
+                if (audio.uri.path?.let { File(it).isFile && File(it).length() > 1_024L } == true) {
+                    RecordingService.releasePcmSpool()
+                }
+                cursorPreferences.edit().remove(cursorKey).apply()
+            }
+        } catch (error: Exception) {
+            ActivityLog.record(context, "ASR_LIVE", "failed", "ERROR", liveOperationId,
+                details = mapOf("processedBytes" to offset), error = error)
+            transcriptError = error.localizedMessage ?: "ASR trực tiếp gặp lỗi."
+            transcriptStatus = "Ghi âm vẫn được giữ; có thể nhận dạng lại sau khi kết thúc."
+        }
     }
 
     // Hide the oversized record shortcut 15 seconds after the user's latest
@@ -1330,6 +1447,7 @@ private fun MeetingNoteHome(
             isRecordingPaused = false
             if (isRecording) {
                 selectedAudio = activeRecordingSelection()
+                liveAsrProcessedBytes = 0L
                 recordingStartedAtElapsed = SystemClock.elapsedRealtime()
                 quickNoteText = ""
             }
@@ -1853,9 +1971,13 @@ private fun MeetingNoteHome(
                     Icon(if (isRecording) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (isRecording) "Tạm dừng ghi âm" else "Tiếp tục ghi âm")
                 }
                 IconButton(onClick = {
-                    selectedAudio = stopRecording()
-                    isRecording = false; isRecordingPaused = false; recordingStartedAtElapsed = null
-                    if (selectedAudio == null) recordingError = "Bản ghi không thể hoàn tất."
+                    scope.launch {
+                        selectedAudio = stopRecording()
+                        isRecording = false
+                        isRecordingPaused = false
+                        recordingStartedAtElapsed = null
+                        if (selectedAudio == null) recordingError = "Bản ghi không thể hoàn tất."
+                    }
                 }, enabled = !isRecognizing) { Icon(Icons.Default.Stop, contentDescription = "Kết thúc phiên ghi âm") }
             } else {
                 IconButton(onClick = { microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO) }, enabled = !isRecognizing) {
