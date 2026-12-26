@@ -60,6 +60,45 @@ internal data class TranscriptHiddenRange(
     val id: String = legacyNoteItemId("hidden-range", "$start|$end")
 )
 
+/**
+ * Returns true only when valid hidden ranges cover every character of the
+ * transcript. This is a safety check: stale/corrupt annotation offsets must
+ * never make the entire source transcript disappear from the editor.
+ */
+internal fun transcriptIsFullyHidden(
+    text: String,
+    ranges: List<TranscriptHiddenRange>
+): Boolean {
+    if (text.isEmpty() || ranges.isEmpty()) return false
+    val valid = ranges.mapNotNull { range ->
+        val start = range.start.coerceAtLeast(0)
+        val end = range.end.coerceAtMost(text.length)
+        if (start < end) start to end else null
+    }.sortedBy { it.first }
+    if (valid.isEmpty()) return false
+
+    var coveredUntil = 0
+    for ((start, end) in valid) {
+        if (start > coveredUntil) return false
+        coveredUntil = maxOf(coveredUntil, end)
+        if (coveredUntil >= text.length) return true
+    }
+    return false
+}
+
+/** Keep valid partial hides, but never apply a set that would hide the whole source. */
+internal fun hiddenTranscriptRangesForDisplay(
+    text: String,
+    ranges: List<TranscriptHiddenRange>
+): List<TranscriptHiddenRange> {
+    if (transcriptIsFullyHidden(text, ranges)) return emptyList()
+    return ranges.filter { it.start >= 0 && it.end > it.start && it.start < text.length }
+        .mapNotNull { range ->
+            val end = range.end.coerceAtMost(text.length)
+            range.takeIf { end > it.start }?.copy(end = end)
+        }
+}
+
 internal data class SavedMeetingSession(
     val audioUri: String,
     val audioName: String,
