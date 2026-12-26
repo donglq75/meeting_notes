@@ -177,7 +177,7 @@ internal fun importExternalAudio(context: Context, sourceUri: Uri, displayName: 
     val extension = displayName.substringAfterLast(".", "m4a").lowercase(Locale.US)
         .takeIf { it.matches(Regex("[a-z0-9]{2,5}")) } ?: "m4a"
     val safeBase = displayName.substringBeforeLast(".", displayName)
-        .replace(Regex("[^A-Za-z0-9_-]"), "_").trim("_").take(36).ifBlank { "Audio" }
+        .replace(Regex("[^A-Za-z0-9_-]"), "_").trim('_').take(36).ifBlank { "Audio" }
     val directory = File(context.filesDir, "recordings").apply {
         if (!exists() && !mkdirs()) error("Không tạo được thư mục lưu audio nội bộ.")
     }
