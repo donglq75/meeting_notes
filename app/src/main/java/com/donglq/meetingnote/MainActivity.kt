@@ -1195,11 +1195,28 @@ private fun MeetingNoteHome(
             playbackDuration = 0
             playbackError = null
             val selection = describeAudio(uri)
-            selectedAudio = selection
             recordingError = null
             transcriptError = null
-            transcriptStatus = null
-                transcriptSegments = emptyList()
+            transcriptStatus = "Đang nhập tệp vào bộ nhớ riêng của Mnote…"
+            transcriptSegments = emptyList()
+            scope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        val imported = importExternalAudio(context, uri, selection.name)
+                        val internalUri = Uri.fromFile(imported).toString()
+                        migrateSessionUri(context, uri.toString(), internalUri, imported.name)
+                        imported
+                    }
+                }.onSuccess { imported ->
+                    selectedAudio = AudioSelection(Uri.fromFile(imported), imported.name, imported.length())
+                    transcriptStatus = "Đã nhập audio vào Mnote. Có thể chạy ASR và lưu phiên như bản ghi trực tiếp."
+                }.onFailure { error ->
+                    // Keep the source selectable even if private import fails; never discard the user file.
+                    selectedAudio = selection
+                    transcriptError = "Không nhập được tệp vào bộ nhớ Mnote: ${error.localizedMessage ?: error.javaClass.simpleName}"
+                    transcriptStatus = null
+                }
+            }
         }
     }
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
