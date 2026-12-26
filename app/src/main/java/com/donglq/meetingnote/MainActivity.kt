@@ -1551,25 +1551,24 @@ private fun MeetingNoteHome(
                                 }
                             }
                             Box(Modifier.fillMaxWidth().wrapContentHeight()) {
-                                val safeTranscriptSelection = TextRange(
-                                    transcriptFieldValue.selection.start.coerceIn(0, transcriptText.length),
-                                    transcriptFieldValue.selection.end.coerceIn(0, transcriptText.length)
-                                )
-                                // Always render from canonical ASR segments. Persisted transparent
-                                // spans and stale TextFieldValue styling must never hide source text.
-                                BasicTextField(
-                                    value = TextFieldValue(
-                                        buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
-                                        selection = safeTranscriptSelection
-                                    ),
-                                    onValueChange = { value ->
-                                        transcriptFieldValue = value
-                                        val selection = value.selection
-                                        selectedTranscriptText = if (!selection.collapsed) value.text.substring(selection.min, selection.max) else ""
-                                    },
-                                    readOnly = true,
-                                    visualTransformation = VisualTransformation.None,
-                                    modifier = Modifier.fillMaxWidth().wrapContentHeight()
+                                SelectionContainer(
+                                    onSelectionChange = { selection ->
+                                        val safeSelection = TextRange(
+                                            selection.start.coerceIn(0, transcriptText.length),
+                                            selection.end.coerceIn(0, transcriptText.length)
+                                        )
+                                        transcriptFieldValue = TextFieldValue(
+                                            buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
+                                            selection = safeSelection
+                                        )
+                                        selectedTranscriptText = if (!safeSelection.collapsed) {
+                                            transcriptText.substring(safeSelection.min, safeSelection.max)
+                                        } else ""
+                                    }
+                                ) {
+                                    Text(
+                                        text = buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
+                                        modifier = Modifier.fillMaxWidth().wrapContentHeight()
                                         .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
                                         .padding(start = 8.dp, top = 6.dp, end = 6.dp, bottom = 6.dp)
                                         .pointerInput(activeMarkupTool, selectedHighlightColor, fingerMarkupEnabled, personalReviewNotes, transcriptText, transcriptTextLayout) {
@@ -1651,11 +1650,12 @@ private fun MeetingNoteHome(
                                                     }
                                                 }
                                             }
-                                        },
-                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                                    cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                                    onTextLayout = { transcriptTextLayout = it }
-                                )
+                                        }
+                                        ,
+                                        style = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                                        onTextLayout = { transcriptTextLayout = it }
+                                    )
+                                }
                                 markerTargets.forEach { target ->
                                     Box(
                                         modifier = Modifier
