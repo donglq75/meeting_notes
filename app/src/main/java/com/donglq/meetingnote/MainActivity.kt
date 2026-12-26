@@ -3056,9 +3056,9 @@ private fun buildTranscriptAnnotatedString(text: String, highlights: List<Transc
             }
         }
     }
-    hiddenRanges.forEach { item ->
-        val start = item.start.coerceIn(0, text.length)
-        val end = item.end.coerceIn(start, text.length)
+    hiddenTranscriptRangesForDisplay(text, hiddenRanges).forEach { item ->
+        val start = item.start
+        val end = item.end
         if (end > start) addStyle(SpanStyle(color = Color.Transparent, background = Color.Transparent), start, end)
     }
 }
