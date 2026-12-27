@@ -64,17 +64,22 @@ class GraphDeltaCatalogStoreTest {
     fun confirmedMissingObjectCanBePrunedWithoutResettingDeltaCheckpoint() = runBlocking {
         val directory = Files.createTempDirectory("mnote-delta-prune").toFile()
         val delta = "https://graph.microsoft.com/v1.0/me/drive/items/folder-1/delta?token=stable"
+        var initialDelta = true
         val http = GraphHttpClient { _, url, _, _, _ ->
             when {
                 url.endsWith("/me/drive/root:/MeetingNoteVault") ->
                     GraphHttpResponse(200, """{"id":"folder-1"}""".toByteArray())
                 url.endsWith("/me/drive?\$select=id") ->
                     GraphHttpResponse(200, """{"id":"drive-1"}""".toByteArray())
-                url.contains("/delta?") ->
+                url.contains("/delta?") && initialDelta -> {
+                    initialDelta = false
                     GraphHttpResponse(200, """{"value":[
                         {"id":"item-1","name":"d_1111111111111111.mnv","size":90,"eTag":"e1"},
                         {"id":"item-2","name":"m_2222222222222222.mnv","size":120,"eTag":"e2"}
                     ],"@odata.deltaLink":"$delta"}""".toByteArray())
+                }
+                url == delta ->
+                    GraphHttpResponse(200, """{"value":[],"@odata.deltaLink":"$delta"}""".toByteArray())
                 else -> error("Unexpected Graph request: $url")
             }
         }
