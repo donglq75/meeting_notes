@@ -457,7 +457,9 @@ internal class VaultSessionSync(
             }
             val committedMetadata = SyncMetadata(sessionId, nextRevision, fingerprint, createdAt)
             if (effectiveWorkspace != workspace) {
-                saveMeetingWorkspace(app, audioUri.toString(), effectiveWorkspace, createdAt)
+                saveMeetingWorkspace(
+                    app, audioUri.toString(), effectiveWorkspace, createdAt, recordMutations = false
+                )
                 onDiagnostic("Đã lưu workspace hợp nhất vào thiết bị sau khi revision mới được xác nhận.")
             }
             if (effectiveTranscript != transcript) {
