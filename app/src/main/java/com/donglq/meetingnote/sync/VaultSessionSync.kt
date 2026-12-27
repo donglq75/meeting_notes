@@ -478,11 +478,13 @@ internal class VaultSessionSync(
                 val candidateIds = remoteChunkArray?.let { array ->
                     (0 until array.length()).map { index -> array.optString(index) }
                 }.orEmpty()
-                val availableIds = getRemoteObjectSnapshot(provider).map { it.objectId }.toSet()
-                val reusable = reusableAudioChunkIds(
-                    remoteAudioFingerprint, localAudioFingerprint, candidateIds,
-                    expectedChunkCount, availableIds
-                )
+                val reusable = if (remoteAudioFingerprint == localAudioFingerprint) {
+                    val availableIds = getRemoteObjectSnapshot(provider).map { it.objectId }.toSet()
+                    reusableAudioChunkIds(
+                        remoteAudioFingerprint, localAudioFingerprint, candidateIds,
+                        expectedChunkCount, availableIds
+                    )
+                } else null
                 if (reusable != null) {
                     chunkIds.addAll(reusable)
                     reusedAudioChunks = true
@@ -495,7 +497,8 @@ internal class VaultSessionSync(
                         "Chunk audio không đủ điều kiện tái sử dụng (fingerprint/danh mục/độ dài); " +
                             "sẽ tạo audio đầy đủ để tránh manifest tham chiếu thiếu dữ liệu."
                     )
-                }            }
+                }
+            }
             val count = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
             if (!reusedAudioChunks) for (index in 0 until count) {
                 val from = index * CHUNK_BYTES
