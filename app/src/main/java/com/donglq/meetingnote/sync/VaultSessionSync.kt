@@ -194,15 +194,8 @@ internal class VaultSessionSync(
                 return@withContext "deleted"
             }
             val localEventFingerprint = WorkspaceMutationLedger.fingerprint(effectiveMutationEvents)
-            if (localMeta?.fingerprint == fingerprint &&
+            val localPayloadUnchanged = localMeta?.fingerprint == fingerprint &&
                 localMeta.eventFingerprint == localEventFingerprint
-            ) {
-                onDiagnostic(
-                    "SYNC_TRACE unchanged session=${localMeta.sessionId.takeLast(8)} revision=${localMeta.revision}; " +
-                        "workspace và nhật ký hành động đều khớp metadata đã xác nhận."
-                )
-                return@withContext "unchanged"
-            }
             if (localMeta?.fingerprint == fingerprint &&
                 localMeta.eventFingerprint != localEventFingerprint
             ) {
@@ -233,6 +226,21 @@ internal class VaultSessionSync(
                     "SYNC_TRACE remote_heads session=${localMeta.sessionId.takeLast(8)} " +
                         "count=${matchingHeads.size} revisions=${matchingHeads.map { it.revision }.distinct().sorted().joinToString(",")} " +
                         "localRevision=${localMeta.revision}"
+                )
+            }
+            if (localPayloadUnchanged && localMeta != null) {
+                val matchingHeads = remoteManifests.filter { it.sessionId == localMeta.sessionId }
+                val highestRevision = matchingHeads.maxOfOrNull { it.revision }
+                val highestHeads = matchingHeads.filter { it.revision == highestRevision }
+                if (highestRevision == localMeta.revision && highestHeads.size == 1) {
+                    onDiagnostic(
+                        "SYNC_TRACE unchanged session=${localMeta.sessionId.takeLast(8)} revision=${localMeta.revision}; " +
+                            "snapshot, nhật ký hành động và revision OneDrive đều khớp."
+                    )
+                    return@withContext "unchanged"
+                }
+                onDiagnostic(
+                    "Local snapshot không đổi nhưng OneDrive có revision/nhánh mới cần đối chiếu; không bỏ qua lượt đồng bộ."
                 )
             }
             val createdAt = localMeta?.createdAt?.takeIf { it > 0L }
