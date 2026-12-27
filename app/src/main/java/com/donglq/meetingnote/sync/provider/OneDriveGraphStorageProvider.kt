@@ -165,7 +165,7 @@ class OneDriveGraphStorageProvider(
                 objectId.startsWith("c_") -> "chunk âm thanh"
                 else -> "object Vault chưa phân loại"
             }
-            onDiagnostic("Vault: OneDrive trả HTTP 404 khi tải $kind (ID …${objectId.takeLast(8)}). Không xóa hay bỏ qua tham chiếu này.")
+            onDiagnostic("Vault: OneDrive trả HTTP 404 khi tải $kind (ID …${objectId.takeLast(8)}); chuyển cho luồng đồng bộ xử lý tham chiếu cũ. Không xóa dữ liệu cuộc họp cục bộ.")
             throw GraphObjectNotFoundException(objectId, kind)
         }
         requireSuccess(response, "Không thể tải object mã hóa từ OneDrive.")
