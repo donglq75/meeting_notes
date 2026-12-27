@@ -43,6 +43,27 @@ internal class GraphDeltaCatalogStore(private val filesDir: File) {
         return catalog.values.sortedBy { it.objectId }
     }
 
+    /**
+     * Removes a catalog entry only after Graph has independently confirmed HTTP 404
+     * for that exact object ID. This repairs stale legacy Delta snapshots without
+     * treating a missing object as a user deletion or touching local tombstones.
+     */
+    suspend fun removeConfirmedMissingObject(
+        provider: OneDriveGraphStorageProvider,
+        objectId: String
+    ): Boolean {
+        require(objectId.matches(Regex("[A-Za-z0-9_-]{16,128}"))) {
+            "Object ID phải là mã opaque an toàn."
+        }
+        val scope = provider.deltaScope()
+        val file = stateFile(scope)
+        val state = readState(file, scope) ?: return false
+        val remaining = state.objects.filterNot { it.objectId == objectId }
+        if (remaining.size == state.objects.size) return false
+        writeState(file, scope, state.deltaLink, remaining)
+        return true
+    }
+
     private suspend fun consumePages(
         provider: OneDriveGraphStorageProvider,
         startingLink: String?,
