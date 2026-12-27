@@ -384,7 +384,7 @@ class MainActivity : ComponentActivity() {
                                 }
                                 uploadResult.onSuccess { value ->
                                     when (value) {
-                                        "unchanged", "linked-existing" -> unchanged++
+                                        "unchanged", "linked-existing", "remote-already-current" -> unchanged++
                                         "deleted" -> deleted++
                                         else -> uploaded++
                                     }
