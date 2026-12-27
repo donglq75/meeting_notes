@@ -137,6 +137,10 @@ internal object WorkspaceMutationLedger {
         }
     }
 
+    fun fingerprint(events: JSONArray): String =
+        MessageDigest.getInstance("SHA-256").digest(events.toString().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
     fun read(context: Context, audioUri: String): JSONArray {
         val root = runCatching { JSONObject(readAtomicText(file(context, audioUri))) }.getOrNull()
             ?: return JSONArray()
