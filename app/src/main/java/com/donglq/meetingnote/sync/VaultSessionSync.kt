@@ -415,8 +415,76 @@ internal class VaultSessionSync(
             )
             fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
 
+            // A remote revision may already contain exactly the merged payload. In that
+            // case, apply it locally and acknowledge its revision instead of publishing
+            // a redundant revision for the same bytes.
+            val latestRemoteForSession = remoteManifests
+                .filter { it.sessionId == sessionId }
+                .maxWithOrNull(compareBy<RemoteManifest> { it.revision }.thenBy { it.updatedAt })
+            if (latestRemoteForSession != null &&
+                latestRemoteForSession.manifest.optString("contentFingerprint") == fingerprint
+            ) {
+                val remoteEvents = latestRemoteForSession.manifest.optJSONArray("workspaceEvents") ?: JSONArray()
+                val mergedEventFingerprint = WorkspaceMutationLedger.fingerprint(effectiveMutationEvents)
+                if (WorkspaceMutationLedger.fingerprint(remoteEvents) == mergedEventFingerprint) {
+                    if (effectiveWorkspace != workspace) {
+                        saveMeetingWorkspace(app, audioUri.toString(), effectiveWorkspace, createdAt, recordMutations = false)
+                    }
+                    if (effectiveTranscript != transcript) {
+                        saveTranscriptDraft(audioUri.toString(), audioName, effectiveTranscript, createdAt)
+                    }
+                    writeSyncMetadata(
+                        audioUri.toString(),
+                        SyncMetadata(sessionId, latestRemoteForSession.revision, fingerprint, createdAt,
+                            eventFingerprint = mergedEventFingerprint)
+                    )
+                    WorkspaceMutationLedger.replace(app, audioUri.toString(), effectiveMutationEvents)
+                    onDiagnostic(
+                        "SYNC_TRACE remote_payload_already_committed session=\${sessionId.takeLast(8)} " +
+                            "revision=\${latestRemoteForSession.revision}; áp dụng cục bộ, không tạo revision mới."
+                    )
+                    return@withContext "remote-already-current"
+                }
+            }
+
+            // Reuse immutable audio chunks when their authenticated audio fingerprint
+            // matches. Older manifests without this field are verified by decrypting
+            // their chunks once; new revisions persist the component fingerprint.
+            val localAudioFingerprint = fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript).audioFingerprint
+            var reusedAudioChunks = false
+            if (latestRemoteForSession != null) {
+                var remoteAudioFingerprint = latestRemoteForSession.manifest.optString("audioFingerprint")
+                if (remoteAudioFingerprint.isBlank()) {
+                    remoteAudioFingerprint = runCatching {
+                        inspectManifestPayload(latestRemoteForSession, key, provider, forceRecompute = true).audioFingerprint
+                    }.getOrDefault("")
+                }
+                val remoteChunkArray = latestRemoteForSession.manifest.optJSONArray("chunkIds")
+                val expectedChunkCount = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
+                val candidateIds = remoteChunkArray?.let { array ->
+                    (0 until array.length()).map { index -> array.optString(index) }
+                }.orEmpty()
+                if (remoteAudioFingerprint == localAudioFingerprint &&
+                    candidateIds.size == expectedChunkCount && candidateIds.all { it.isNotBlank() }
+                ) {
+                    val availableIds = getRemoteObjectSnapshot(provider).map { it.objectId }.toSet()
+                    if (candidateIds.all { it in availableIds }) {
+                        chunkIds.addAll(candidateIds)
+                        reusedAudioChunks = true
+                        onDiagnostic(
+                            "SYNC_TRACE audio_chunks_reused session=\${sessionId.takeLast(8)} " +
+                                "chunks=\${chunkIds.size}; audio fingerprint khớp, không upload lại audio."
+                        )
+                    } else {
+                        onDiagnostic(
+                            "Một số chunk audio của revision mới nhất không còn trong danh mục OneDrive; " +
+                                "sẽ tạo lại audio đầy đủ để tránh manifest tham chiếu thiếu dữ liệu."
+                        )
+                    }
+                }
+            }
             val count = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
-            for (index in 0 until count) {
+            if (!reusedAudioChunks) for (index in 0 until count) {
                 val from = index * CHUNK_BYTES
                 val to = minOf(audio.size, from + CHUNK_BYTES)
                 val plain = ByteArrayOutputStream(to - from + 16).also { buffer ->
@@ -449,6 +517,7 @@ internal class VaultSessionSync(
                 // Stable content identity lets deletion markers cover legacy duplicate
                 // Vault session IDs created for the same local meeting on older builds.
                 .put("contentFingerprint", fingerprint)
+                .put("audioFingerprint", localAudioFingerprint)
                 .put("chunkIds", JSONArray(chunkIds))
                 .put("workspace", workspaceToJson(effectiveWorkspace))
                 // Immutable per-item operations travel with every new revision. Older
