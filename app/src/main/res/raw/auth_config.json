@@ -1,0 +1,22 @@
+{
+  "client_id": "1385e07d-ae8a-4989-89ae-0b6c8812d964",
+  "authorization_user_agent": "DEFAULT",
+  "redirect_uri": "msauth://com.donglq.meetingnote.debug/zFYxWeVJS1lVne3xMj9aHcZneyI%3D",
+  "broker_redirect_uri_registered": false,
+  "account_mode": "SINGLE",
+  "authorities": [
+    {
+      "type": "AAD",
+      "audience": {
+        "type": "AzureADMyOrg",
+        "tenant_id": "f9747091-70b3-46fb-a756-82f8fac4e17d",
+        "default": true
+      }
+    }
+  ],
+  "logging": {
+    "pii_enabled": false,
+    "log_level": "WARNING",
+    "logcat_enabled": false
+  }
+}
