@@ -3,6 +3,7 @@ package com.donglq.meetingnote.sync
 import android.content.Context
 import android.net.Uri
 import com.donglq.meetingnote.MeetingWorkspace
+import com.donglq.meetingnote.WorkspaceMutationLedger
 import com.donglq.meetingnote.DeletedSessionStore
 import com.donglq.meetingnote.LocalTombstoneAction
 import com.donglq.meetingnote.classifyLocalTombstoneMatch
@@ -162,6 +163,9 @@ internal class VaultSessionSync(
             var localMeta = readSyncMetadata(audioUri.toString())
             var effectiveWorkspace = workspace
             var effectiveTranscript = transcript
+            // The append-only journal is independent of the mutable workspace snapshot.
+            // Keep it pending locally until OneDrive confirms the manifest commit.
+            var effectiveMutationEvents = WorkspaceMutationLedger.read(app, audioUri.toString())
             var fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
             val initialBreakdown = fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript)
             onDiagnostic(
@@ -294,6 +298,20 @@ internal class VaultSessionSync(
                         workspaceFromJson(item.manifest.optJSONObject("workspace") ?: JSONObject())
                     }
                     val remoteTranscripts = verifiedHeads.map { (item, _) -> transcriptFromManifest(item) }
+                    val remoteMutationEvents = JSONArray()
+                    verifiedHeads.forEach { (item, _) ->
+                        val history = item.manifest.optJSONArray("workspaceEvents") ?: JSONArray()
+                        for (eventIndex in 0 until history.length()) {
+                            history.optJSONObject(eventIndex)?.let { remoteMutationEvents.put(JSONObject(it.toString())) }
+                        }
+                    }
+                    effectiveMutationEvents = WorkspaceMutationLedger.union(
+                        effectiveMutationEvents, remoteMutationEvents
+                    )
+                    onDiagnostic(
+                        "WORKSPACE_EVENT_SYNC local+cloud events=${effectiveMutationEvents.length()} " +
+                            "(local=${WorkspaceMutationLedger.read(app, audioUri.toString()).length()}, cloud=${remoteMutationEvents.length()})."
+                    )
                     val mergedTranscript = mergeCompatibleTranscripts(listOf(effectiveTranscript) + remoteTranscripts)
                     if (mergedTranscript != null) {
                         effectiveTranscript = mergedTranscript
@@ -327,14 +345,29 @@ internal class VaultSessionSync(
                             "Chẩn đoán transcript phiên …${localMeta.sessionId.takeLast(8)}: local=${effectiveTranscript.size} đoạn; ${mismatchSummary.joinToString("; ")}."
                         )
                         onDiagnostic(
-                            "Không thể hợp nhất phiên …${localMeta.sessionId.takeLast(8)}: transcript có các đoạn sửa khác nhau; giữ nguyên dữ liệu hai phía."
-                        )
-                        throw IllegalStateException(
-                            "Transcript trên thiết bị không khớp nhánh OneDrive nào; đã dừng hợp nhất để bảo toàn dữ liệu."
+                            "Transcript trên hai thiết bị có nhánh sửa khác nhau; không chọn hoặc ghi đè nhánh nào. " +
+                                "Tiếp tục upload Workspace độc lập; các event được giữ trong nhật ký để đối chiếu sau."
                         )
                     }
+                    val workspaceCandidates = if (mergedTranscript != null ||
+                        remoteTranscripts.any { it == effectiveTranscript }) {
+                        listOf(effectiveWorkspace) + remoteWorkspaces
+                    } else {
+                        // Character-offset marks belong to a specific transcript. Do not
+                        // apply another branch's ranges to the local transcript. Keep the
+                        // note text, but detach review-note anchors until a safe re-anchor
+                        // can be proven. The immutable event history remains in the manifest.
+                        listOf(effectiveWorkspace) + remoteWorkspaces.map { remoteWorkspace ->
+                            remoteWorkspace.copy(
+                                transcriptHighlights = emptyList(),
+                                personalReviewNotes = remoteWorkspace.personalReviewNotes.map {
+                                    it.copy(anchorStart = -1, anchorEnd = -1, anchorContext = "")
+                                }
+                            )
+                        }
+                    }
                     effectiveWorkspace = mergeWorkspaceVariants(
-                        listOf(effectiveWorkspace) + remoteWorkspaces,
+                        workspaceCandidates,
                         effectiveTranscript.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
                     )
                     fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
@@ -382,6 +415,9 @@ internal class VaultSessionSync(
                 .put("contentFingerprint", fingerprint)
                 .put("chunkIds", JSONArray(chunkIds))
                 .put("workspace", workspaceToJson(effectiveWorkspace))
+                // Immutable per-item operations travel with every new revision. Older
+                // manifests remain readable because this field is optional.
+                .put("workspaceEvents", effectiveMutationEvents)
                 .put("transcript", JSONArray().apply {
                     effectiveTranscript.forEach { segment ->
                         put(JSONObject()
@@ -416,6 +452,8 @@ internal class VaultSessionSync(
                 onDiagnostic("Đã lưu transcript đầy đủ hơn vào thiết bị sau khi revision mới được xác nhận.")
             }
             writeSyncMetadata(audioUri.toString(), committedMetadata)
+            // Acknowledge the merged journal only after OneDrive has confirmed commit.
+            WorkspaceMutationLedger.replace(app, audioUri.toString(), effectiveMutationEvents)
             onDiagnostic(
                 "SYNC_TRACE manifest_committed session=${sessionId.takeLast(8)} revision=$nextRevision " +
                     "manifest=${manifestId.takeLast(8)} workspace=${fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript).workspaceFingerprint.take(12)} " +
@@ -603,6 +641,10 @@ internal class VaultSessionSync(
             ?: selected.updatedAt
         if (!keepOriginalContentUri) outputFile.writeBytes(audio)
         saveMeetingWorkspace(app, audioUri.toString(), workspace, createdAt)
+        val restoredEvents = manifest.optJSONArray("workspaceEvents") ?: JSONArray()
+        if (restoredEvents.length() > 0) {
+            WorkspaceMutationLedger.replace(app, audioUri.toString(), restoredEvents)
+        }
         saveTranscriptDraft(audioUri.toString(), name, segments, createdAt)
         writeSyncMetadata(audioUri.toString(), SyncMetadata(sessionId, revision, restoredFingerprint, createdAt, System.currentTimeMillis()))
         audio.fill(0)
