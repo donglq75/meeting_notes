@@ -437,6 +437,19 @@ internal fun saveMeetingWorkspace(
     val existing = runCatching { readAtomicText(file) }.getOrNull()
     if (existing != serialized) {
         writeAtomicText(file, serialized)
+        ActivityLog.record(
+            context, "WORKSPACE", "saved",
+            details = mapOf(
+                "workspaceBytes" to serialized.toByteArray(Charsets.UTF_8).size,
+                "workspaceItems" to (workspace.timedNotes.size + workspace.personalReviewNotes.size +
+                    workspace.segmentAnnotations.size + workspace.transcriptHighlights.size),
+                "timedNoteCount" to workspace.timedNotes.size,
+                "reviewNoteCount" to workspace.personalReviewNotes.size,
+                "segmentAnnotationCount" to workspace.segmentAnnotations.size,
+                "highlightCount" to workspace.transcriptHighlights.size,
+                "changed" to true
+            )
+        )
     }
 }
 
