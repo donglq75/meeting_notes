@@ -193,12 +193,22 @@ internal class VaultSessionSync(
                 // edited copy must never be detached and uploaded as a new session.
                 return@withContext "deleted"
             }
-            if (localMeta?.fingerprint == fingerprint) {
+            val localEventFingerprint = WorkspaceMutationLedger.fingerprint(effectiveMutationEvents)
+            if (localMeta?.fingerprint == fingerprint &&
+                localMeta.eventFingerprint == localEventFingerprint
+            ) {
                 onDiagnostic(
                     "SYNC_TRACE unchanged session=${localMeta.sessionId.takeLast(8)} revision=${localMeta.revision}; " +
-                        "local workspace/audio/transcript fingerprint khớp metadata đã lưu."
+                        "workspace và nhật ký hành động đều khớp metadata đã xác nhận."
                 )
                 return@withContext "unchanged"
+            }
+            if (localMeta?.fingerprint == fingerprint &&
+                localMeta.eventFingerprint != localEventFingerprint
+            ) {
+                onDiagnostic(
+                    "Workspace snapshot không đổi nhưng nhật ký hành động có cập nhật chưa được OneDrive xác nhận; tiếp tục upload."
+                )
             }
             if (localMeta != null) {
                 onDiagnostic("Phiên …${localMeta.sessionId.takeLast(8)} cần cập nhật revision ${localMeta.revision}: fingerprint nội dung note/transcript đã thay đổi.")
@@ -245,7 +255,10 @@ internal class VaultSessionSync(
                 val existing = matchingRemote.maxByOrNull { it.updatedAt }
                 if (existing != null) {
                     writeSyncMetadata(audioUri.toString(),
-                        SyncMetadata(existing.sessionId, existing.revision, fingerprint, createdAt))
+                        SyncMetadata(
+                            existing.sessionId, existing.revision, fingerprint, createdAt,
+                            eventFingerprint = localEventFingerprint
+                        ))
                     onDiagnostic("Chặn bản ghi trùng hoàn toàn tên và nội dung; liên kết với phiên Vault đã có.")
                     return@withContext "linked-existing"
                 }
@@ -455,7 +468,10 @@ internal class VaultSessionSync(
                 encryptedManifest.fill(0)
                 manifestBytes.fill(0)
             }
-            val committedMetadata = SyncMetadata(sessionId, nextRevision, fingerprint, createdAt)
+            val committedMetadata = SyncMetadata(
+                sessionId, nextRevision, fingerprint, createdAt,
+                eventFingerprint = WorkspaceMutationLedger.fingerprint(effectiveMutationEvents)
+            )
             if (effectiveWorkspace != workspace) {
                 saveMeetingWorkspace(
                     app, audioUri.toString(), effectiveWorkspace, createdAt, recordMutations = false
@@ -661,7 +677,13 @@ internal class VaultSessionSync(
             WorkspaceMutationLedger.replace(app, audioUri.toString(), restoredEvents)
         }
         saveTranscriptDraft(audioUri.toString(), name, segments, createdAt)
-        writeSyncMetadata(audioUri.toString(), SyncMetadata(sessionId, revision, restoredFingerprint, createdAt, System.currentTimeMillis()))
+        writeSyncMetadata(
+            audioUri.toString(),
+            SyncMetadata(
+                sessionId, revision, restoredFingerprint, createdAt, System.currentTimeMillis(),
+                WorkspaceMutationLedger.fingerprint(restoredEvents)
+            )
+        )
         audio.fill(0)
         return RestoredSession(audioUri, name, audio.size.toLong(), outputFile, workspace, segments)
     }
@@ -1924,7 +1946,8 @@ internal class VaultSessionSync(
             json.getLong("revision"),
             json.optString("fingerprint").takeIf { it.isNotBlank() },
             json.optLong("createdAt", 0L),
-            json.optLong("importedAt", 0L).takeIf { it > 0L }
+            json.optLong("importedAt", 0L).takeIf { it > 0L },
+            json.optString("eventFingerprint").takeIf { it.isNotBlank() }
         )
     }.getOrNull()
 
@@ -1937,7 +1960,8 @@ internal class VaultSessionSync(
                     .put("revision", metadata.revision)
                     .put("fingerprint", metadata.fingerprint ?: JSONObject.NULL)
                     .put("createdAt", metadata.createdAt)
-                    .put("importedAt", metadata.importedAt ?: JSONObject.NULL).toString(),
+                    .put("importedAt", metadata.importedAt ?: JSONObject.NULL)
+                    .put("eventFingerprint", metadata.eventFingerprint ?: JSONObject.NULL).toString(),
                 Charsets.UTF_8
             )
             if (!temporary.renameTo(file)) {
@@ -1954,7 +1978,8 @@ internal class VaultSessionSync(
         val revision: Long,
         val fingerprint: String? = null,
         val createdAt: Long = 0L,
-        val importedAt: Long? = null
+        val importedAt: Long? = null,
+        val eventFingerprint: String? = null
     )
     private data class RemoteManifest(
         val remote: com.donglq.meetingnote.sync.provider.RemoteObject,
