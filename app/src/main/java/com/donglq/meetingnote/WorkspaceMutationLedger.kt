@@ -87,12 +87,12 @@ internal object WorkspaceMutationLedger {
         val text = runCatching {
             val root = JSONObject(readAtomicText(draft))
             val segments = root.optJSONArray("segments") ?: JSONArray()
-            buildString {
+            buildList {
                 for (i in 0 until segments.length()) {
                     val item = segments.optJSONObject(i) ?: continue
-                    append(item.optString("text")).append(' ')
+                    item.optString("text").trim().takeIf { it.isNotEmpty() }?.let(::add)
                 }
-            }.trim()
+            }.joinToString(" ")
         }.getOrDefault("")
         return MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -272,14 +272,16 @@ internal object WorkspaceMutationLedger {
 
     /** Persist a merged journal only after the matching remote manifest is committed. */
     fun replace(context: Context, audioUri: String, events: JSONArray) {
+        // Preserve mutations appended locally while the just-committed snapshot was
+        // being saved (for example, legacy items promoted into the event journal).
+        val merged = union(read(context, audioUri), events)
         var clock = 0L
-        var device = deviceId(context)
-        for (i in 0 until events.length()) {
-            val event = events.optJSONObject(i) ?: continue
+        val device = deviceId(context)
+        for (i in 0 until merged.length()) {
+            val event = merged.optJSONObject(i) ?: continue
             clock = maxOf(clock, event.optLong("clock"))
-            if (event.optString("deviceId") == device) device = event.optString("deviceId")
         }
         writeAtomicText(file(context, audioUri), JSONObject().put("format", 1).put("clock", clock)
-            .put("deviceId", device).put("events", events).toString())
+            .put("deviceId", device).put("events", merged).toString())
     }
 }
