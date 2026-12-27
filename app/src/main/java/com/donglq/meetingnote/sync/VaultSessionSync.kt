@@ -379,6 +379,13 @@ internal class VaultSessionSync(
                 sessionId = localMeta.sessionId
                 nextRevision = highestRevision + 1L
             }
+            val effectiveTranscriptText = effectiveTranscript.map { it.text.trim() }
+                .filter { it.isNotEmpty() }.joinToString(" ")
+            effectiveWorkspace = WorkspaceMutationLedger.apply(
+                effectiveWorkspace, effectiveMutationEvents, effectiveTranscriptText
+            )
+            fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
+
             val count = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
             for (index in 0 until count) {
                 val from = index * CHUNK_BYTES
