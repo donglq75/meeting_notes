@@ -31,6 +31,27 @@ class WorkspaceMutationLedgerTest {
         .apply { if (payload != null) put("payload", payload) }
 
     @Test
+    fun audioChunksAreReusedOnlyWhenFingerprintAndEveryReferenceMatch() {
+        val available = setOf("c_one", "c_two", "c_orphan")
+        assertEquals(
+            listOf("c_one", "c_two"),
+            reusableAudioChunkIds("audio-hash", "audio-hash", listOf("c_one", "c_two"), 2, available)
+        )
+        assertEquals(
+            null,
+            reusableAudioChunkIds("old-hash", "new-hash", listOf("c_one", "c_two"), 2, available)
+        )
+        assertEquals(
+            null,
+            reusableAudioChunkIds("audio-hash", "audio-hash", listOf("c_one", "missing"), 2, available)
+        )
+        assertEquals(
+            null,
+            reusableAudioChunkIds("audio-hash", "audio-hash", listOf("c_one"), 2, available)
+        )
+    }
+
+    @Test
     fun latestMutationWinsForSameHighlight() {
         val old = event(
             "h1", "highlight", "upsert", 10,
