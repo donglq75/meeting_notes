@@ -1215,14 +1215,34 @@ internal class VaultSessionSync(
                                     throw kotlinx.coroutines.CancellationException("Auto Sync đã tắt.")
                                 }
                                 val cachedCiphertext = readCachedManifestCiphertext(remote)
-                                var encrypted = cachedCiphertext ?: provider.downloadObject(remote.objectId)
+                                var encrypted = cachedCiphertext ?: try {
+                                    provider.downloadObject(remote.objectId)
+                                } catch (missing: GraphObjectNotFoundException) {
+                                    val pruned = graphDeltaCatalogStore.removeConfirmedMissingObject(provider, remote.objectId)
+                                    onDiagnostic(
+                                        "Vault: OneDrive xác nhận manifest …${remote.objectId.takeLast(8)} không còn tồn tại (HTTP 404); " +
+                                            if (pruned) "đã loại tham chiếu cũ khỏi danh mục Delta, không xóa dữ liệu cuộc họp cục bộ."
+                                            else "tham chiếu đã cũ; dữ liệu cuộc họp cục bộ được giữ nguyên."
+                                    )
+                                    return@withPermit null
+                                }
                                 var usedCachedCiphertext = cachedCiphertext != null
                                 val plain = try {
                                     VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
                                 } catch (_: Exception) {
                                     encrypted.fill(0)
                                     if (cachedCiphertext == null) return@withPermit null
-                                    encrypted = provider.downloadObject(remote.objectId)
+                                    encrypted = try {
+                                        provider.downloadObject(remote.objectId)
+                                    } catch (missing: GraphObjectNotFoundException) {
+                                        val pruned = graphDeltaCatalogStore.removeConfirmedMissingObject(provider, remote.objectId)
+                                        onDiagnostic(
+                                            "Vault: Cache manifest không hợp lệ và OneDrive xác nhận manifest …${remote.objectId.takeLast(8)} không còn tồn tại (HTTP 404); " +
+                                                if (pruned) "đã loại tham chiếu cũ khỏi danh mục Delta, không xóa dữ liệu cuộc họp cục bộ."
+                                                else "tham chiếu đã cũ; dữ liệu cuộc họp cục bộ được giữ nguyên."
+                                        )
+                                        return@withPermit null
+                                    }
                                     usedCachedCiphertext = false
                                     try {
                                         VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
