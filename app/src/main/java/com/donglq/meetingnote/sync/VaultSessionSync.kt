@@ -24,6 +24,7 @@ import com.donglq.meetingnote.security.LocalVaultStore
 import com.donglq.meetingnote.security.VaultCrypto
 import com.donglq.meetingnote.sync.provider.OneDriveGraphStorageProvider
 import com.donglq.meetingnote.sync.provider.GraphDeltaCatalogStore
+import com.donglq.meetingnote.sync.provider.GraphObjectNotFoundException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -1026,7 +1027,21 @@ internal class VaultSessionSync(
                 continue
             }
             val cachedCiphertext = readCachedManifestCiphertext(remote)
-            var encrypted = cachedCiphertext ?: provider.downloadObject(remote.objectId)
+            var encrypted = cachedCiphertext ?: try {
+                provider.downloadObject(remote.objectId)
+            } catch (missing: GraphObjectNotFoundException) {
+                // The persisted Delta snapshot can outlive an old marker that was
+                // physically removed from OneDrive. A confirmed 404 is not a new
+                // deletion instruction: prune only this stale cloud-catalog entry,
+                // retain every local tombstone, and continue syncing other markers.
+                val pruned = graphDeltaCatalogStore.removeConfirmedMissingObject(provider, remote.objectId)
+                onDiagnostic(
+                    "Vault: OneDrive xác nhận marker …${remote.objectId.takeLast(8)} không còn tồn tại (HTTP 404); " +
+                        if (pruned) "đã loại tham chiếu cũ khỏi danh mục Delta, giữ nguyên lịch sử dấu xóa cục bộ."
+                        else "tham chiếu đã cũ; giữ nguyên lịch sử dấu xóa cục bộ."
+                )
+                continue
+            }
             var usedCachedCiphertext = cachedCiphertext != null
             val plain = try {
                 VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
@@ -1035,7 +1050,17 @@ internal class VaultSessionSync(
                 if (cachedCiphertext == null) continue
                 onDiagnostic("Vault: Cache dấu xóa không hợp lệ; tải lại marker …${remote.objectId.takeLast(8)}.")
                 usedCachedCiphertext = false
-                encrypted = provider.downloadObject(remote.objectId)
+                encrypted = try {
+                    provider.downloadObject(remote.objectId)
+                } catch (missing: GraphObjectNotFoundException) {
+                    val pruned = graphDeltaCatalogStore.removeConfirmedMissingObject(provider, remote.objectId)
+                    onDiagnostic(
+                        "Vault: Cache marker không hợp lệ và OneDrive xác nhận marker …${remote.objectId.takeLast(8)} không còn tồn tại (HTTP 404); " +
+                            if (pruned) "đã loại tham chiếu cũ khỏi danh mục Delta, giữ nguyên lịch sử dấu xóa cục bộ."
+                            else "giữ nguyên lịch sử dấu xóa cục bộ."
+                    )
+                    continue
+                }
                 try {
                     VaultCrypto.decryptObject(key, encrypted, MANIFEST_AAD)
                 } catch (_: Exception) {
