@@ -1604,7 +1604,7 @@ internal class VaultSessionSync(
                     }
                 }
 
-                val directories = listOf("recordings", "workspaces", "transcripts", "session_sync", "deleted_sessions", "remote_manifest_cache")
+                val directories = listOf("recordings", "workspaces", "transcripts", "workspace_events", "session_sync", "deleted_sessions", "remote_manifest_cache")
                 var localFilesDeleted = 0
                 directories.forEach { name ->
                     val directory = File(app.filesDir, name)
