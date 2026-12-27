@@ -48,6 +48,20 @@ import java.util.Base64
 internal fun sortedSegmentAnnotations(annotations: Map<String, SegmentAnnotation>): Map<String, SegmentAnnotation> =
     annotations.toSortedMap()
 
+/** Returns reusable immutable chunk IDs only when audio identity and every remote reference verify. */
+internal fun reusableAudioChunkIds(
+    remoteAudioFingerprint: String,
+    localAudioFingerprint: String,
+    candidateIds: List<String>,
+    expectedChunkCount: Int,
+    availableObjectIds: Set<String>
+): List<String>? {
+    if (remoteAudioFingerprint.isBlank() || remoteAudioFingerprint != localAudioFingerprint) return null
+    if (candidateIds.size != expectedChunkCount || candidateIds.any { it.isBlank() }) return null
+    if (candidateIds.any { it !in availableObjectIds }) return null
+    return candidateIds
+}
+
 internal fun workspaceToJson(w: MeetingWorkspace) = JSONObject()
     .put("title", w.title).put("notes", w.notes).put("keywords", w.keywords)
     .put("timedNotes", JSONArray().apply { w.timedNotes.forEach {
@@ -440,8 +454,8 @@ internal class VaultSessionSync(
                     )
                     WorkspaceMutationLedger.replace(app, audioUri.toString(), effectiveMutationEvents)
                     onDiagnostic(
-                        "SYNC_TRACE remote_payload_already_committed session=\${sessionId.takeLast(8)} " +
-                            "revision=\${latestRemoteForSession.revision}; áp dụng cục bộ, không tạo revision mới."
+                        "SYNC_TRACE remote_payload_already_committed session=${sessionId.takeLast(8)} " +
+                            "revision=${latestRemoteForSession.revision}; áp dụng cục bộ, không tạo revision mới."
                     )
                     return@withContext "remote-already-current"
                 }
@@ -464,25 +478,24 @@ internal class VaultSessionSync(
                 val candidateIds = remoteChunkArray?.let { array ->
                     (0 until array.length()).map { index -> array.optString(index) }
                 }.orEmpty()
-                if (remoteAudioFingerprint == localAudioFingerprint &&
-                    candidateIds.size == expectedChunkCount && candidateIds.all { it.isNotBlank() }
-                ) {
-                    val availableIds = getRemoteObjectSnapshot(provider).map { it.objectId }.toSet()
-                    if (candidateIds.all { it in availableIds }) {
-                        chunkIds.addAll(candidateIds)
-                        reusedAudioChunks = true
-                        onDiagnostic(
-                            "SYNC_TRACE audio_chunks_reused session=\${sessionId.takeLast(8)} " +
-                                "chunks=\${chunkIds.size}; audio fingerprint khớp, không upload lại audio."
-                        )
-                    } else {
-                        onDiagnostic(
-                            "Một số chunk audio của revision mới nhất không còn trong danh mục OneDrive; " +
-                                "sẽ tạo lại audio đầy đủ để tránh manifest tham chiếu thiếu dữ liệu."
-                        )
-                    }
-                }
-            }
+                val availableIds = getRemoteObjectSnapshot(provider).map { it.objectId }.toSet()
+                val reusable = reusableAudioChunkIds(
+                    remoteAudioFingerprint, localAudioFingerprint, candidateIds,
+                    expectedChunkCount, availableIds
+                )
+                if (reusable != null) {
+                    chunkIds.addAll(reusable)
+                    reusedAudioChunks = true
+                    onDiagnostic(
+                        "SYNC_TRACE audio_chunks_reused session=${sessionId.takeLast(8)} " +
+                            "chunks=${chunkIds.size}; audio fingerprint khớp, không upload lại audio."
+                    )
+                } else if (candidateIds.isNotEmpty()) {
+                    onDiagnostic(
+                        "Chunk audio không đủ điều kiện tái sử dụng (fingerprint/danh mục/độ dài); " +
+                            "sẽ tạo audio đầy đủ để tránh manifest tham chiếu thiếu dữ liệu."
+                    )
+                }            }
             val count = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
             if (!reusedAudioChunks) for (index in 0 until count) {
                 val from = index * CHUNK_BYTES
