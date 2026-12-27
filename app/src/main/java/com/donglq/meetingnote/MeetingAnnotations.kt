@@ -176,6 +176,7 @@ internal fun migrateSessionUri(context: Context, oldUri: String, newUri: String,
     }
     migrate(keyedFile("workspaces", "meeting_"), targetFile("workspaces", "meeting_"), false)
     migrate(keyedFile("transcripts", "draft_"), targetFile("transcripts", "draft_"), true)
+    migrate(keyedFile("workspace_events", "events_"), targetFile("workspace_events", "events_"), false)
 }
 private fun listSavedMeetingSessionsRaw(context: Context): List<SavedMeetingSession> {
     val sessions = linkedMapOf<String, SavedMeetingSession>()
@@ -541,6 +542,7 @@ internal fun deleteSavedMeetingSession(context: Context, audioUri: String) {
     File(File(context.filesDir, "workspaces"), "meeting_${key}.json").delete()
     File(File(context.filesDir, "transcripts"), "draft_${key}.json").delete()
     File(File(context.filesDir, "session_sync"), "sync_${key}.json").delete()
+    File(File(context.filesDir, "workspace_events"), "events_${key}.json").delete()
 
     val uri = Uri.parse(audioUri)
     if (uri.scheme == "file") {
