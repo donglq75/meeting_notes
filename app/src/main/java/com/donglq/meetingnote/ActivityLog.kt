@@ -47,7 +47,8 @@ internal object ActivityLog {
         "page", "source", "fileExt", "mimeType", "uriScheme", "bytes",
         "durationMs", "elapsedMs", "segmentCount", "textChars", "noteCount",
         "highlightCount", "hasWorkspace", "model", "progressStage", "errorType",
-        "recordingState", "resultCount", "importedCount", "failedCount", "conflictCount", "uploadedCount", "unchangedCount"
+        "recordingState", "resultCount", "importedCount", "failedCount", "conflictCount", "uploadedCount", "unchangedCount", "workspaceBytes", "workspaceItems",
+        "timedNoteCount", "reviewNoteCount", "segmentAnnotationCount", "highlightCount", "changed"
     )
 
     fun newOperationId(): String = UUID.randomUUID().toString().take(8)
