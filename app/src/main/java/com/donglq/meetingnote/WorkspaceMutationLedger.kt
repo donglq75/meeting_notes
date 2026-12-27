@@ -50,7 +50,7 @@ internal object WorkspaceMutationLedger {
             put(mapKey, JSONObject().put("id", item.id).put("note", item.note).put("category", item.category)
                 .put("highlighted", item.highlighted).put("hashtags", item.hashtags))
         } })
-        .put("deletedAnnotationIds", JSONArray().apply { workspace.deletedAnnotationIds.sorted().forEach(::put) })
+        .put("deletedAnnotationIds", JSONArray().apply { workspace.deletedAnnotationIds.sorted().forEach { put(it) } })
 
     private fun items(root: JSONObject): Map<String, Pair<String, JSONObject>> {
         val result = linkedMapOf<String, Pair<String, JSONObject>>()
@@ -90,7 +90,7 @@ internal object WorkspaceMutationLedger {
             buildList {
                 for (i in 0 until segments.length()) {
                     val item = segments.optJSONObject(i) ?: continue
-                    item.optString("text").trim().takeIf { it.isNotEmpty() }?.let(::add)
+                    item.optString("text").trim().takeIf { it.isNotEmpty() }?.let { add(it) }
                 }
             }.joinToString(" ")
         }.getOrDefault("")
