@@ -301,18 +301,10 @@ internal class VaultSessionSync(
                         .thenBy { it.remote.objectId }
                 ).first()
 
-                // Do not overwrite an unuploaded local edit with a newer cloud revision.
-                // AutoSync imports first; if the local payload still matches its saved
-                // metadata, a newer cloud revision should already have been restored.
-                val currentLocalFingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
-                if (localMeta.fingerprint == currentLocalFingerprint &&
-                    localMeta.eventFingerprint == localEventFingerprint &&
-                    highestRevision > localMeta.revision && highestHeads.size == 1
-                ) {
-                    throw IllegalStateException(
-                        "OneDrive có revision mới hơn; thiết bị cần nhận bản mới trước khi tải lên."
-                    )
-                }
+                // A newer cloud revision is not itself an error when the local payload is
+                // unchanged: merge its authenticated workspace/events below, then adopt the
+                // already-committed remote payload without creating another revision.
+                // If local content diverged, the compatibility checks below still stop unsafe merges.
 
                 if (localMeta.fingerprint != fingerprint ||
                     localMeta.eventFingerprint != localEventFingerprint ||
