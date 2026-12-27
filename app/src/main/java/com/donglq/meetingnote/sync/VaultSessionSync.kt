@@ -163,6 +163,17 @@ internal class VaultSessionSync(
             var effectiveWorkspace = workspace
             var effectiveTranscript = transcript
             var fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
+            val initialBreakdown = fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript)
+            onDiagnostic(
+                "SYNC_TRACE upload_start session=${localMeta?.sessionId?.takeLast(8) ?: "new"} " +
+                    "workspace=${initialBreakdown.workspaceFingerprint.take(12)} " +
+                    "audio=${initialBreakdown.audioFingerprint.take(12)} " +
+                    "transcript=${initialBreakdown.transcriptFingerprint.take(12)} " +
+                    "items=${effectiveWorkspace.timedNotes.size + effectiveWorkspace.personalReviewNotes.size + effectiveWorkspace.segmentAnnotations.size + effectiveWorkspace.transcriptHighlights.size} " +
+                    "timed=${effectiveWorkspace.timedNotes.size} review=${effectiveWorkspace.personalReviewNotes.size} " +
+                    "segments=${effectiveWorkspace.segmentAnnotations.size} highlights=${effectiveWorkspace.transcriptHighlights.size} " +
+                    "localRevision=${localMeta?.revision ?: 0} fingerprintMatch=${localMeta?.fingerprint == fingerprint}"
+            )
             val linkedTombstone = localMeta?.let { metadata ->
                 DeletedSessionStore.all(app).firstOrNull { it.sessionId == metadata.sessionId }
             }
@@ -172,7 +183,13 @@ internal class VaultSessionSync(
                 // edited copy must never be detached and uploaded as a new session.
                 return@withContext "deleted"
             }
-            if (localMeta?.fingerprint == fingerprint) return@withContext "unchanged"
+            if (localMeta?.fingerprint == fingerprint) {
+                onDiagnostic(
+                    "SYNC_TRACE unchanged session=${localMeta.sessionId.takeLast(8)} revision=${localMeta.revision}; " +
+                        "local workspace/audio/transcript fingerprint khớp metadata đã lưu."
+                )
+                return@withContext "unchanged"
+            }
             if (localMeta != null) {
                 onDiagnostic("Phiên …${localMeta.sessionId.takeLast(8)} cần cập nhật revision ${localMeta.revision}: fingerprint nội dung note/transcript đã thay đổi.")
             } else {
@@ -190,6 +207,14 @@ internal class VaultSessionSync(
                         )
                     }
                 }
+            if (localMeta != null) {
+                val matchingHeads = remoteManifests.filter { it.sessionId == localMeta.sessionId }
+                onDiagnostic(
+                    "SYNC_TRACE remote_heads session=${localMeta.sessionId.takeLast(8)} " +
+                        "count=${matchingHeads.size} revisions=${matchingHeads.map { it.revision }.distinct().sorted().joinToString(",")} " +
+                        "localRevision=${localMeta.revision}"
+                )
+            }
             val createdAt = localMeta?.createdAt?.takeIf { it > 0L }
                 ?: com.donglq.meetingnote.meetingCreatedAt(audioName, audioUri.toString()).takeIf { it > 0L }
                 ?: System.currentTimeMillis()
@@ -391,6 +416,11 @@ internal class VaultSessionSync(
                 onDiagnostic("Đã lưu transcript đầy đủ hơn vào thiết bị sau khi revision mới được xác nhận.")
             }
             writeSyncMetadata(audioUri.toString(), committedMetadata)
+            onDiagnostic(
+                "SYNC_TRACE manifest_committed session=${sessionId.takeLast(8)} revision=$nextRevision " +
+                    "manifest=${manifestId.takeLast(8)} workspace=${fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript).workspaceFingerprint.take(12)} " +
+                    "items=${effectiveWorkspace.timedNotes.size + effectiveWorkspace.personalReviewNotes.size + effectiveWorkspace.segmentAnnotations.size + effectiveWorkspace.transcriptHighlights.size}"
+            )
             committedRemoteManifest?.let { remote ->
                 val cached = remoteManifestSnapshot
                 if (cached != null) {
