@@ -436,6 +436,10 @@ internal fun saveMeetingWorkspace(
     // Reopening an unchanged meeting must not touch its modified time.
     val existing = runCatching { readAtomicText(file) }.getOrNull()
     if (existing != serialized) {
+        val previousRoot = existing?.let { runCatching { JSONObject(it) }.getOrNull() }
+        // Record immutable item-level mutations before publishing the new snapshot.
+        // The journal survives failed/offline OneDrive uploads and is retried later.
+        WorkspaceMutationLedger.appendChanges(context, audioUri, previousRoot, workspace)
         writeAtomicText(file, serialized)
         ActivityLog.record(
             context, "WORKSPACE", "saved",
