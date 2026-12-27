@@ -1,6 +1,9 @@
 package com.donglq.meetingnote.sync.provider
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -92,6 +95,44 @@ class GraphDeltaCatalogStoreTest {
         assertEquals(listOf("m_2222222222222222"), store.refresh(provider).map { it.objectId })
         assertEquals(false, store.removeConfirmedMissingObject(provider, "d_1111111111111111"))
 
+        directory.deleteRecursively()
+        Unit
+    }
+
+    @Test
+    fun concurrentMissingObjectsArePrunedWithoutCollidingTemporaryFiles() = runBlocking {
+        val directory = Files.createTempDirectory("mnote-delta-concurrent").toFile()
+        val delta = "https://graph.microsoft.com/v1.0/me/drive/items/folder-1/delta?token=concurrent"
+        val ids = (1..12).map { "m_" + it.toString().padStart(16, '0') }
+        var initialDelta = true
+        val http = GraphHttpClient { _, url, _, _, _ ->
+            when {
+                url.endsWith("/me/drive/root:/MeetingNoteVault") ->
+                    GraphHttpResponse(200, """{"id":"folder-1"}""".toByteArray())
+                url.endsWith("/me/drive?\$select=id") ->
+                    GraphHttpResponse(200, """{"id":"drive-1"}""".toByteArray())
+                url.contains("/delta?") && initialDelta -> {
+                    initialDelta = false
+                    val items = ids.mapIndexed { index, id ->
+                        """{"id":"item-$index","name":"$id.mnv","size":120,"eTag":"e$index"}"""
+                    }.joinToString(",")
+                    GraphHttpResponse(200, """{"value":[$items],"@odata.deltaLink":"$delta"}""".toByteArray())
+                }
+                url == delta ->
+                    GraphHttpResponse(200, """{"value":[],"@odata.deltaLink":"$delta"}""".toByteArray())
+                else -> error("Unexpected Graph request: $url")
+            }
+        }
+        val provider = OneDriveGraphStorageProvider(accessToken = { "token" }, http = http)
+        val store = GraphDeltaCatalogStore(directory)
+        assertEquals(ids.sorted(), store.refresh(provider).map { it.objectId }.sorted())
+
+        coroutineScope {
+            ids.map { id ->
+                async { assertTrue(store.removeConfirmedMissingObject(provider, id)) }
+            }.awaitAll()
+        }
+        assertTrue(store.refresh(provider).isEmpty())
         directory.deleteRecursively()
         Unit
     }
