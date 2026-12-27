@@ -438,9 +438,19 @@ internal class VaultSessionSync(
             if (latestRemoteForSession != null &&
                 latestRemoteForSession.manifest.optString("contentFingerprint") == fingerprint
             ) {
+                val latestChunkArray = latestRemoteForSession.manifest.optJSONArray("chunkIds")
+                val latestChunkIds = latestChunkArray?.let { array ->
+                    (0 until array.length()).map { index -> array.optString(index) }
+                }.orEmpty()
+                val expectedLatestChunks = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
+                val availableLatestChunks = getRemoteObjectSnapshot(provider).map { it.objectId }.toSet()
+                val latestAudioReferencesValid = latestChunkIds.size == expectedLatestChunks &&
+                    latestChunkIds.all { it.isNotBlank() && it in availableLatestChunks }
                 val remoteEvents = latestRemoteForSession.manifest.optJSONArray("workspaceEvents") ?: JSONArray()
                 val mergedEventFingerprint = WorkspaceMutationLedger.fingerprint(effectiveMutationEvents)
-                if (WorkspaceMutationLedger.fingerprint(remoteEvents) == mergedEventFingerprint) {
+                if (latestAudioReferencesValid &&
+                    WorkspaceMutationLedger.fingerprint(remoteEvents) == mergedEventFingerprint
+                ) {
                     if (effectiveWorkspace != workspace) {
                         saveMeetingWorkspace(app, audioUri.toString(), effectiveWorkspace, createdAt, recordMutations = false)
                     }
