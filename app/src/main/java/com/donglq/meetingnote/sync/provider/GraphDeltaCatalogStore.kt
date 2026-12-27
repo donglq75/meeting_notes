@@ -7,6 +7,8 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Durable per-OneDrive-drive/per-Vault-folder Graph Delta catalog.
@@ -16,6 +18,10 @@ import java.security.MessageDigest
  * No meeting plaintext, access token, or Vault key is stored here.
  */
 internal class GraphDeltaCatalogStore(private val filesDir: File) {
+
+    // Several parallel manifest workers can discover stale objects at once.
+    // Serialize catalog read-modify-write so they never share the same .tmp file.
+    private val mutationMutex = Mutex()
 
     suspend fun refresh(provider: OneDriveGraphStorageProvider): List<RemoteObject> {
         val scope = provider.deltaScope()
@@ -55,13 +61,15 @@ internal class GraphDeltaCatalogStore(private val filesDir: File) {
         require(objectId.matches(Regex("[A-Za-z0-9_-]{16,128}"))) {
             "Object ID phải là mã opaque an toàn."
         }
-        val scope = provider.deltaScope()
-        val file = stateFile(scope)
-        val state = readState(file, scope) ?: return false
-        val remaining = state.objects.filterNot { it.objectId == objectId }
-        if (remaining.size == state.objects.size) return false
-        writeState(file, scope, state.deltaLink, remaining)
-        return true
+        return mutationMutex.withLock {
+            val scope = provider.deltaScope()
+            val file = stateFile(scope)
+            val state = readState(file, scope) ?: return@withLock false
+            val remaining = state.objects.filterNot { it.objectId == objectId }
+            if (remaining.size == state.objects.size) return@withLock false
+            writeState(file, scope, state.deltaLink, remaining)
+            true
+        }
     }
 
     private suspend fun consumePages(
