@@ -386,7 +386,8 @@ internal fun saveMeetingWorkspace(
     context: Context,
     audioUri: String,
     workspace: MeetingWorkspace,
-    createdAt: Long? = null
+    createdAt: Long? = null,
+    recordMutations: Boolean = true
 ) {
     val file = workspaceFile(context, audioUri)
     val existingCreatedAt = runCatching {
@@ -440,7 +441,9 @@ internal fun saveMeetingWorkspace(
         val previousRoot = existing?.let { runCatching { JSONObject(it) }.getOrNull() }
         // Record immutable item-level mutations before publishing the new snapshot.
         // The journal survives failed/offline OneDrive uploads and is retried later.
-        WorkspaceMutationLedger.appendChanges(context, audioUri, previousRoot, workspace)
+        if (recordMutations) {
+            WorkspaceMutationLedger.appendChanges(context, audioUri, previousRoot, workspace)
+        }
         writeAtomicText(file, serialized)
         ActivityLog.record(
             context, "WORKSPACE", "saved",
