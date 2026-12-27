@@ -696,9 +696,24 @@ internal class VaultSessionSync(
                 }
                 val highest = versions.maxOfOrNull { it.revision } ?: continue
                 val heads = versions.filter { it.revision == highest }
+                onDiagnostic(
+                    "SYNC_TRACE reconcile_heads session=${sessionId.takeLast(8)} total=${versions.size} highestRevision=$highest " +
+                        "headCount=${heads.size} heads=${heads.joinToString(";") { head -> "${head.remote.objectId.takeLast(8)}@${head.revision}:etag=${head.remote.revision?.take(18) ?: "none"}:updated=${head.updatedAt}" }}"
+                )
                 val selected = runCatching { resolveEquivalentHead(heads, key, provider) }
+                    .onSuccess { chosen ->
+                        onDiagnostic(
+                            "SYNC_TRACE reconcile_selected session=${sessionId.takeLast(8)} object=${chosen.remote.objectId.takeLast(8)} revision=${chosen.revision} " +
+                                "sameRevisionHeads=${heads.size}"
+                        )
+                    }
                     .onFailure { error ->
                         conflicts++
+                        onDiagnostic(
+                            "SYNC_TRACE reconcile_conflict session=${sessionId.takeLast(8)} revision=$highest " +
+                                "headCount=${heads.size} errorType=${error.javaClass.simpleName} " +
+                                "reason=${error.localizedMessage?.take(180) ?: "unknown"}"
+                        )
                         onDiagnostic(
                             "Phiên …${sessionId.takeLast(8)} có nhiều nhánh revision $highest với payload khác nhau; giữ nguyên các bản và chuyển sang hợp nhất an toàn khi upload. Chi tiết: ${error.localizedMessage ?: "xung đột manifest"}."
                         )
