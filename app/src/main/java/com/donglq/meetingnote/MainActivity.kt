@@ -1323,6 +1323,10 @@ private fun MeetingNoteHome(
                         "Tự đồng bộ danh mục chưa xong: ${it.localizedMessage ?: "Lỗi OneDrive."}"
                     }
                 )
+                // Vault sync may have merged a remote Workspace into the currently open note.
+                // Reload the editor snapshot after the pass so Compose state cannot keep showing
+                // stale fields (or write that stale snapshot back through the autosave effect).
+                remoteRefreshVersion++
                 scope.launch {
                     savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
                 }
@@ -2657,6 +2661,9 @@ private fun MeetingNoteHome(
                                         "Đồng bộ Vault chưa hoàn tất: ${it.localizedMessage ?: "Lỗi OneDrive."}"
                                     }
                                 )
+                                // Refresh the open editor as well as the meeting list: sync can
+                                // persist a merged remote Workspace without changing selectedAudio.
+                                remoteRefreshVersion++
                                 scope.launch {
                                     savedMeetingSessions = withContext(Dispatchers.IO) {
                                         listSavedMeetingSessions(context)
