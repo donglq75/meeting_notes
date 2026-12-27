@@ -2,6 +2,7 @@ package com.donglq.meetingnote
 
 import org.json.JSONArray
 import org.json.JSONObject
+import com.donglq.meetingnote.sync.reusableAudioChunkIds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,17 +38,14 @@ class WorkspaceMutationLedgerTest {
             listOf("c_one", "c_two"),
             reusableAudioChunkIds("audio-hash", "audio-hash", listOf("c_one", "c_two"), 2, available)
         )
-        assertEquals(
-            null,
-            reusableAudioChunkIds("old-hash", "new-hash", listOf("c_one", "c_two"), 2, available)
+        assertTrue(
+            reusableAudioChunkIds("old-hash", "new-hash", listOf("c_one", "c_two"), 2, available) == null
         )
-        assertEquals(
-            null,
-            reusableAudioChunkIds("audio-hash", "audio-hash", listOf("c_one", "missing"), 2, available)
+        assertTrue(
+            reusableAudioChunkIds("audio-hash", "audio-hash", listOf("c_one", "missing"), 2, available) == null
         )
-        assertEquals(
-            null,
-            reusableAudioChunkIds("audio-hash", "audio-hash", listOf("c_one"), 2, available)
+        assertTrue(
+            reusableAudioChunkIds("audio-hash", "audio-hash", listOf("c_one"), 2, available) == null
         )
     }
 
