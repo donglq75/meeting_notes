@@ -164,8 +164,14 @@ internal class VaultSessionSync(
             var effectiveWorkspace = workspace
             var effectiveTranscript = transcript
             // The append-only journal is independent of the mutable workspace snapshot.
-            // Keep it pending locally until OneDrive confirms the manifest commit.
+            // Replay it before the unchanged check too: this recovers a crash between
+            // journal append and workspace snapshot persistence.
             var effectiveMutationEvents = WorkspaceMutationLedger.read(app, audioUri.toString())
+            val localTranscriptText = effectiveTranscript.map { it.text.trim() }
+                .filter { it.isNotEmpty() }.joinToString(" ")
+            effectiveWorkspace = WorkspaceMutationLedger.apply(
+                effectiveWorkspace, effectiveMutationEvents, localTranscriptText
+            )
             var fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
             val initialBreakdown = fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript)
             onDiagnostic(
