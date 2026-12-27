@@ -284,6 +284,7 @@ internal class VaultSessionSync(
                 // metadata, a newer cloud revision should already have been restored.
                 val currentLocalFingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
                 if (localMeta.fingerprint == currentLocalFingerprint &&
+                    localMeta.eventFingerprint == localEventFingerprint &&
                     highestRevision > localMeta.revision && highestHeads.size == 1
                 ) {
                     throw IllegalStateException(
@@ -291,8 +292,9 @@ internal class VaultSessionSync(
                     )
                 }
 
-                if (localMeta.fingerprint != fingerprint || highestHeads.size > 1 ||
-                    highestRevision > localMeta.revision
+                if (localMeta.fingerprint != fingerprint ||
+                    localMeta.eventFingerprint != localEventFingerprint ||
+                    highestHeads.size > 1 || highestRevision > localMeta.revision
                 ) {
                     // A workspace-only divergence is mergeable: preserve local and every
                     // authenticated remote annotation. Audio and transcript must match
