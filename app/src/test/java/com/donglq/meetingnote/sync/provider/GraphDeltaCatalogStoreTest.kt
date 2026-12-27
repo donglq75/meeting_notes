@@ -61,6 +61,37 @@ class GraphDeltaCatalogStoreTest {
     }
 
     @Test
+    fun confirmedMissingObjectCanBePrunedWithoutResettingDeltaCheckpoint() = runBlocking {
+        val directory = Files.createTempDirectory("mnote-delta-prune").toFile()
+        val delta = "https://graph.microsoft.com/v1.0/me/drive/items/folder-1/delta?token=stable"
+        val http = GraphHttpClient { _, url, _, _, _ ->
+            when {
+                url.endsWith("/me/drive/root:/MeetingNoteVault") ->
+                    GraphHttpResponse(200, """{"id":"folder-1"}""".toByteArray())
+                url.endsWith("/me/drive?\$select=id") ->
+                    GraphHttpResponse(200, """{"id":"drive-1"}""".toByteArray())
+                url.contains("/delta?") ->
+                    GraphHttpResponse(200, """{"value":[
+                        {"id":"item-1","name":"d_1111111111111111.mnv","size":90,"eTag":"e1"},
+                        {"id":"item-2","name":"m_2222222222222222.mnv","size":120,"eTag":"e2"}
+                    ],"@odata.deltaLink":"$delta"}""".toByteArray())
+                else -> error("Unexpected Graph request: $url")
+            }
+        }
+        val provider = OneDriveGraphStorageProvider(accessToken = { "token" }, http = http)
+        val store = GraphDeltaCatalogStore(directory)
+        val initial = store.refresh(provider)
+        assertEquals(2, initial.size)
+
+        assertTrue(store.removeConfirmedMissingObject(provider, "d_1111111111111111"))
+        assertEquals(listOf("m_2222222222222222"), store.refresh(provider).map { it.objectId })
+        assertEquals(false, store.removeConfirmedMissingObject(provider, "d_1111111111111111"))
+
+        directory.deleteRecursively()
+        Unit
+    }
+
+    @Test
     fun expiredCheckpointRebuildsCatalogWithoutRetainingStaleObjects() = runBlocking {
         val directory = Files.createTempDirectory("mnote-delta-expired").toFile()
         val oldDelta = "https://graph.microsoft.com/v1.0/me/drive/items/folder-1/delta?token=old"
