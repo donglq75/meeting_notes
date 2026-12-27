@@ -1,0 +1,93 @@
+package com.donglq.meetingnote
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.security.MessageDigest
+
+class WorkspaceMutationLedgerTest {
+    private fun hash(value: String): String =
+        MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    private fun event(
+        id: String,
+        kind: String,
+        operation: String,
+        occurredAt: Long,
+        payload: JSONObject? = null,
+        transcript: String = ""
+    ) = JSONObject()
+        .put("eventId", "event-$id-$occurredAt")
+        .put("itemKey", "$kind:$id")
+        .put("kind", kind)
+        .put("operation", operation)
+        .put("clock", occurredAt)
+        .put("deviceId", "test-device")
+        .put("occurredAt", occurredAt)
+        .put("transcriptFingerprint", transcript)
+        .apply { if (payload != null) put("payload", payload) }
+
+    @Test
+    fun latestMutationWinsForSameHighlight() {
+        val old = event(
+            "h1", "highlight", "upsert", 10,
+            JSONObject().put("id", "h1").put("start", 0).put("end", 3).put("colorHex", "#ff0000"),
+            hash("abc")
+        )
+        val newer = event(
+            "h1", "highlight", "upsert", 20,
+            JSONObject().put("id", "h1").put("start", 0).put("end", 3).put("colorHex", "#0000ff"),
+            hash("abc")
+        )
+        val merged = WorkspaceMutationLedger.apply(
+            MeetingWorkspace(transcriptHighlights = listOf(TranscriptHighlight(0, 3, "#ff0000", "h1"))),
+            JSONArray().put(old).put(newer),
+            "abc"
+        )
+        assertEquals("#0000ff", merged.transcriptHighlights.single().colorHex)
+    }
+
+    @Test
+    fun highlightIsNotAppliedToDifferentTranscript() {
+        val add = event(
+            "h2", "highlight", "upsert", 20,
+            JSONObject().put("id", "h2").put("start", 0).put("end", 3).put("colorHex", "#00ff00"),
+            hash("old transcript")
+        )
+        val events = JSONArray().put(add)
+        val hidden = WorkspaceMutationLedger.apply(MeetingWorkspace(), events, "new transcript")
+        assertTrue(hidden.transcriptHighlights.isEmpty())
+
+        val restored = WorkspaceMutationLedger.apply(MeetingWorkspace(), events, "old transcript")
+        assertEquals("h2", restored.transcriptHighlights.single().id)
+    }
+
+    @Test
+    fun deletionRemovesItemAndKeepsTombstone() {
+        val delete = event("t1", "timed", "delete", 30)
+        val merged = WorkspaceMutationLedger.apply(
+            MeetingWorkspace(timedNotes = listOf(TimedMeetingNote(100, "old", "t1"))),
+            JSONArray().put(delete),
+            ""
+        )
+        assertTrue(merged.timedNotes.isEmpty())
+        assertTrue("t1" in merged.deletedAnnotationIds)
+    }
+
+    @Test
+    fun independentItemsAreBothRetained() {
+        val first = event(
+            "t1", "timed", "upsert", 10,
+            JSONObject().put("id", "t1").put("timestampMs", 100).put("text", "A")
+        )
+        val second = event(
+            "t2", "timed", "upsert", 11,
+            JSONObject().put("id", "t2").put("timestampMs", 200).put("text", "B")
+        )
+        val merged = WorkspaceMutationLedger.apply(MeetingWorkspace(), JSONArray().put(first).put(second), "")
+        assertEquals(setOf("t1", "t2"), merged.timedNotes.map { it.id }.toSet())
+    }
+}
