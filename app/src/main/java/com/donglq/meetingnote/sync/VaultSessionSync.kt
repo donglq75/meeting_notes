@@ -647,7 +647,7 @@ internal class VaultSessionSync(
             ?: com.donglq.meetingnote.meetingCreatedAt(name, audioUri.toString()).takeIf { it > 0L }
             ?: selected.updatedAt
         if (!keepOriginalContentUri) outputFile.writeBytes(audio)
-        saveMeetingWorkspace(app, audioUri.toString(), workspace, createdAt)
+        saveMeetingWorkspace(app, audioUri.toString(), workspace, createdAt, recordMutations = false)
         val restoredEvents = manifest.optJSONArray("workspaceEvents") ?: JSONArray()
         if (restoredEvents.length() > 0) {
             WorkspaceMutationLedger.replace(app, audioUri.toString(), restoredEvents)
