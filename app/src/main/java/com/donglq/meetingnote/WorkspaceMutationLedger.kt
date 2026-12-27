@@ -162,6 +162,114 @@ internal object WorkspaceMutationLedger {
         }
     }
 
+    private fun fingerprintText(text: String): String =
+        MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    /**
+     * Replay the winning event for each item over the legacy snapshot union.
+     * Wall-clock time orders actions from independent devices; logical clock,
+     * device ID and event ID provide a deterministic tie-break for equal times.
+     * Range-based items are applied only to the transcript revision they target.
+     */
+    fun apply(workspace: MeetingWorkspace, events: JSONArray, transcriptText: String): MeetingWorkspace {
+        val transcriptHash = fingerprintText(transcriptText)
+        val latest = linkedMapOf<String, JSONObject>()
+        for (i in 0 until events.length()) {
+            val event = events.optJSONObject(i) ?: continue
+            val key = event.optString("itemKey")
+            if (key.isBlank()) continue
+            val previous = latest[key]
+            val newer = previous == null ||
+                compareValuesBy(event, previous,
+                    { it.optLong("occurredAt") },
+                    { it.optLong("clock") },
+                    { it.optString("deviceId") },
+                    { it.optString("eventId") }) > 0
+            if (newer) latest[key] = event
+        }
+
+        val timed = workspace.timedNotes.associateBy { it.id }.toMutableMap()
+        val reviews = workspace.personalReviewNotes.associateBy { it.id }.toMutableMap()
+        val highlights = workspace.transcriptHighlights.associateBy { it.id }.toMutableMap()
+        val annotations = workspace.segmentAnnotations.toMutableMap()
+        val deleted = workspace.deletedAnnotationIds.toMutableSet()
+        var title = workspace.title
+        var notes = workspace.notes
+        var keywords = workspace.keywords
+
+        latest.values.forEach { event ->
+            val key = event.optString("itemKey")
+            val kind = event.optString("kind")
+            val id = key.substringAfter(':', "")
+            val isDelete = event.optString("operation") == "delete"
+            val payload = event.optJSONObject("payload") ?: JSONObject()
+            when (kind) {
+                "timed" -> if (isDelete) {
+                    timed.remove(id); deleted += id
+                } else {
+                    timed[id] = TimedMeetingNote(payload.optLong("timestampMs"), payload.optString("text"), id)
+                    deleted.remove(id)
+                }
+                "review" -> if (isDelete) {
+                    reviews.remove(id); deleted += id
+                } else {
+                    val sameTranscript = event.optString("transcriptFingerprint") == transcriptHash
+                    reviews[id] = PersonalReviewNote(
+                        payload.optString("quote"), payload.optString("type"), payload.optString("note"),
+                        if (sameTranscript) payload.optInt("anchorStart", -1) else -1,
+                        if (sameTranscript) payload.optInt("anchorEnd", -1) else -1,
+                        if (sameTranscript) payload.optString("anchorContext") else "",
+                        id
+                    )
+                    deleted.remove(id)
+                }
+                "highlight" -> if (isDelete) {
+                    highlights.remove(id); deleted += id
+                } else if (event.optString("transcriptFingerprint") == transcriptHash) {
+                    highlights[id] = TranscriptHighlight(
+                        payload.optInt("start"), payload.optInt("end"), payload.optString("colorHex"), id
+                    )
+                    deleted.remove(id)
+                }
+                "segment" -> {
+                    val existingKey = annotations.entries.firstOrNull { it.value.id == id }?.key
+                    if (isDelete) {
+                        if (existingKey != null) annotations.remove(existingKey)
+                        deleted += id
+                    } else {
+                        val mapKey = payload.optString("mapKey").ifBlank { existingKey.orEmpty() }
+                        if (mapKey.isNotBlank()) {
+                            if (existingKey != null && existingKey != mapKey) annotations.remove(existingKey)
+                            annotations[mapKey] = SegmentAnnotation(
+                                payload.optString("note"), payload.optString("category"),
+                                payload.optBoolean("highlighted"), payload.optString("hashtags"), id
+                            )
+                            deleted.remove(id)
+                        }
+                    }
+                }
+                "field" -> if (!isDelete) {
+                    when (payload.optString("field")) {
+                        "title" -> title = payload.optString("value")
+                        "notes" -> notes = payload.optString("value")
+                        "keywords" -> keywords = payload.optString("value")
+                    }
+                }
+            }
+        }
+        return MeetingWorkspace(
+            title = title,
+            notes = notes,
+            keywords = keywords,
+            timedNotes = timed.values.sortedBy { it.timestampMs },
+            segmentAnnotations = annotations,
+            personalReviewNotes = reviews.values.toList(),
+            transcriptHighlights = highlights.values.sortedWith(compareBy<TranscriptHighlight> { it.start }.thenBy { it.end }),
+            deletedAnnotationIds = deleted
+        )
+    }
+
     /** Persist a merged journal only after the matching remote manifest is committed. */
     fun replace(context: Context, audioUri: String, events: JSONArray) {
         var clock = 0L
