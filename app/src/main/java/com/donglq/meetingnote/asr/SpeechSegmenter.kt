@@ -1,11 +1,18 @@
 package com.donglq.meetingnote.asr
 
+import java.io.BufferedInputStream
+import java.io.DataInputStream
+import java.io.File
+import java.io.FileInputStream
 import kotlin.math.sqrt
 
 /**
- * Conservative, on-device energy segmenter. It uses adaptive RMS thresholds,
- * hysteresis and pause-aware boundaries; it is intentionally not described as
- * a neural VAD. Original PCM sample offsets are retained for timestamps.
+ * Pause-aware acoustic chunker. It measures short-frame RMS from the PCM file,
+ * joins nearby voiced regions, and places long-recording cuts at local energy
+ * minima rather than at fixed clock boundaries. PCM stays on disk; only a small
+ * per-frame energy array is retained, so memory is bounded for long recordings.
+ *
+ * This is an energy-based VAD heuristic, not a neural VAD or a speaker detector.
  */
 internal object SpeechSegmenter {
     private const val FRAME_MS = 20
@@ -17,6 +24,28 @@ internal object SpeechSegmenter {
     private const val MIN_SPLIT_MS = 5_000
     private const val SPLIT_SEARCH_MS = 2_000
 
+    /** File-backed variant used by production so long PCM is never copied into a FloatArray. */
+    fun split(pcmFile: File, sampleRate: Int): List<IntRange> {
+        if (!pcmFile.isFile || sampleRate <= 0L || pcmFile.length() < 2L) return emptyList()
+        val sampleCount = (pcmFile.length() / 2L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val frameSize = (sampleRate * FRAME_MS / 1000).coerceAtLeast(1)
+        val frameCount = (sampleCount + frameSize - 1) / frameSize
+        val rms = DoubleArray(frameCount)
+        DataInputStream(BufferedInputStream(FileInputStream(pcmFile))).use { input ->
+            for (frame in 0 until frameCount) {
+                val count = minOf(frameSize, sampleCount - frame * frameSize)
+                var energy = 0.0
+                repeat(count) {
+                    val value = input.readShort().toDouble() / 32768.0
+                    energy += value * value
+                }
+                rms[frame] = sqrt(energy / count.coerceAtLeast(1))
+            }
+        }
+        return buildRanges(rms, sampleCount, sampleRate)
+    }
+
+    /** Array variant retained for deterministic unit tests and small callers. */
     fun split(samples: FloatArray, sampleRate: Int): List<IntRange> {
         if (samples.isEmpty() || sampleRate <= 0) return emptyList()
         val frameSize = (sampleRate * FRAME_MS / 1000).coerceAtLeast(1)
@@ -31,7 +60,12 @@ internal object SpeechSegmenter {
             }
             sqrt(energy / (end - start).coerceAtLeast(1))
         }
+        return buildRanges(rms, samples.size, sampleRate)
+    }
 
+    private fun buildRanges(rms: DoubleArray, sampleCount: Int, sampleRate: Int): List<IntRange> {
+        if (rms.isEmpty()) return emptyList()
+        val frameCount = rms.size
         val sorted = rms.sorted()
         val noiseFloor = sorted[((sorted.size - 1) * 0.20).toInt()]
         val speechLevel = sorted[((sorted.size - 1) * 0.75).toInt()]
@@ -47,9 +81,7 @@ internal object SpeechSegmenter {
                 if (rms[index] >= startThreshold) runStart = index
             } else if (rms[index] < stopThreshold) {
                 val runEnd = index
-                if ((runEnd - runStart) * FRAME_MS >= MIN_ACTIVE_MS) {
-                    rawRuns += runStart to runEnd
-                }
+                if ((runEnd - runStart) * FRAME_MS >= MIN_ACTIVE_MS) rawRuns += runStart to runEnd
                 runStart = -1
             }
             index++
@@ -57,9 +89,8 @@ internal object SpeechSegmenter {
         if (runStart >= 0 && (frameCount - runStart) * FRAME_MS >= MIN_ACTIVE_MS) {
             rawRuns += runStart to frameCount
         }
-        // If the gate cannot confidently distinguish speech from noise, keep
-        // the complete audio. Still split long recordings so ASR never receives
-        // one unbounded chunk and quiet speech is not silently discarded.
+
+        // If the gate cannot confidently distinguish speech from noise, retain all audio.
         val merged = ArrayList<Pair<Int, Int>>()
         if (rawRuns.isEmpty()) {
             merged += 0 to frameCount
@@ -81,6 +112,7 @@ internal object SpeechSegmenter {
         val minFrames = (MIN_SPLIT_MS / FRAME_MS).coerceAtLeast(1)
         val searchFrames = (SPLIT_SEARCH_MS / FRAME_MS).coerceAtLeast(1)
         val padding = sampleRate * EDGE_PADDING_MS / 1000
+        val frameSize = (sampleRate * FRAME_MS / 1000).coerceAtLeast(1)
         val result = ArrayList<IntRange>()
 
         for ((regionStart, regionEnd) in merged) {
@@ -99,10 +131,10 @@ internal object SpeechSegmenter {
                         }
                     }
                 }
-                result += toPaddedRange(cursor, splitAt, frameSize, padding, samples.size)
+                result += toPaddedRange(cursor, splitAt, frameSize, padding, sampleCount)
                 cursor = splitAt
             }
-            result += toPaddedRange(cursor, regionEnd, frameSize, padding, samples.size)
+            result += toPaddedRange(cursor, regionEnd, frameSize, padding, sampleCount)
         }
         return result.filter { it.last > it.first }
     }
