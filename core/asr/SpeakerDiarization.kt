@@ -56,7 +56,7 @@ object SpeakerTranscriptAligner {
 
         return segments.map { segment ->
             val duration = (segment.endMs - segment.startMs).coerceAtLeast(0L)
-            if (duration == 0L) return@map segment.copy(speakerId = null)
+            if (duration == 0L) return@map segment
 
             val overlapBySpeaker = turns.asSequence()
                 .filter { it.confidence >= minimumConfidence }
