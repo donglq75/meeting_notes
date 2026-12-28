@@ -72,6 +72,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("org.apache.commons:commons-compress:1.27.1")
     // Microsoft Entra public-client authentication; no client secret is shipped in the APK.
     implementation("com.microsoft.identity.client:msal:5.10.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
