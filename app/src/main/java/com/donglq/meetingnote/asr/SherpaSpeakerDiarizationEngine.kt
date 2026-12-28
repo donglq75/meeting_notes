@@ -95,7 +95,7 @@ internal class SherpaSpeakerDiarizationEngine(
                         startMs = start,
                         endMs = end,
                         speakerId = "speaker-${segment.speaker}",
-                        confidence = if (segment.confidence in 0f..1f) segment.confidence else 0.5f
+                        confidence = when { segment.confidence == -2f -> 0.5f; else -> segment.confidence.coerceIn(0f, 1f) }
                     )
                 }
             } finally {
