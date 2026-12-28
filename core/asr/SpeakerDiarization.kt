@@ -76,11 +76,11 @@ object SpeakerTranscriptAligner {
             val clearlyDominant = second == null ||
                 best!!.value.toFloat() >= second.value.toFloat() * dominanceRatio
 
-            segment.copy(
-                speakerId = best?.key.takeIf {
-                    best != null && coverage >= minimumCoverage && clearlyDominant
-                }
-            )
+            val detectedSpeakerId = best?.key.takeIf {
+                best != null && coverage >= minimumCoverage && clearlyDominant
+            }
+            // Preserve a user-assigned speaker label when diarization has no safe match.
+            segment.copy(speakerId = detectedSpeakerId ?: segment.speakerId)
         }
     }
 }
