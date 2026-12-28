@@ -1,0 +1,76 @@
+name: Cleanup Actions Artifacts
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Chọn đúng mục này để xóa TOÀN BỘ Actions artifacts trong repo'
+        required: true
+        type: choice
+        default: 'NO - cancel'
+        options:
+          - 'NO - cancel'
+          - 'DELETE ALL ARTIFACTS'
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cleanup:
+    name: Delete all Actions artifacts
+    if: inputs.confirm == 'DELETE ALL ARTIFACTS'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete artifacts (all pages)
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+
+            const artifacts = await github.paginate(
+              github.rest.actions.listArtifactsForRepo,
+              { owner, repo, per_page: 100 }
+            );
+
+            core.info(`Found ${artifacts.length} artifact(s).`);
+            let deleted = 0;
+            let failed = 0;
+
+            for (const artifact of artifacts) {
+              try {
+                await github.rest.actions.deleteArtifact({
+                  owner,
+                  repo,
+                  artifact_id: artifact.id
+                });
+                deleted++;
+                core.info(`Deleted: ${artifact.name} (id=${artifact.id})`);
+              } catch (error) {
+                failed++;
+                core.warning(`Could not delete ${artifact.name} (id=${artifact.id}): ${error.message}`);
+              }
+            }
+
+            core.summary
+              .addHeading('Actions artifacts cleanup')
+              .addTable([
+                [{data: 'Result', header: true}, {data: 'Count', header: true}],
+                ['Found', artifacts.length],
+                ['Deleted', deleted],
+                ['Failed', failed]
+              ])
+              .addRaw('Only Actions artifacts were targeted. Workflow run history, source code, and GitHub Releases were not changed.')
+              .write();
+
+            if (failed > 0) {
+              core.setFailed(`${failed} artifact(s) could not be deleted.`);
+            }
+
+  cancelled:
+    name: No deletion requested
+    if: inputs.confirm != 'DELETE ALL ARTIFACTS'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Cancelled safely. No artifacts were deleted."
