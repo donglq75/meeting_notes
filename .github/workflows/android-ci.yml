@@ -75,6 +75,31 @@ jobs:
           test -s "${model_dir}/MODEL_MANIFEST.json"
           rm -rf "${model_tmp}"
 
+          # Pin Sherpa's offline speaker diarization models. We download the upstream
+          # release assets in CI only to compute immutable SHA-256/size metadata;
+          # the APK contains only this small manifest, never model weights.
+          diarization_dir="app/src/main/assets/speaker-diarization"
+          diarization_tmp="/tmp/mnote-speaker-models"
+          mkdir -p "${diarization_dir}" "${diarization_tmp}"
+          segmentation_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2"
+          embedding_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"
+          curl --fail --location --retry 3 --retry-delay 2 "${segmentation_url}" --output "${diarization_tmp}/segmentation.tar.bz2"
+          curl --fail --location --retry 3 --retry-delay 2 "${embedding_url}" --output "${diarization_tmp}/speaker-embedding.onnx"
+          test "$(stat -c%s "${diarization_tmp}/segmentation.tar.bz2")" -eq 6958444
+          test "$(stat -c%s "${diarization_tmp}/speaker-embedding.onnx")" -eq 39593762
+          jq -n \
+            --arg version "sherpa-pyannote3.0-3dspeaker-2026-12" \
+            --arg segmentationUrl "${segmentation_url}" \
+            --arg segmentationSha256 "$(sha256sum "${diarization_tmp}/segmentation.tar.bz2" | cut -d' ' -f1)" \
+            --argjson segmentationSize "$(stat -c%s "${diarization_tmp}/segmentation.tar.bz2")" \
+            --arg embeddingUrl "${embedding_url}" \
+            --arg embeddingSha256 "$(sha256sum "${diarization_tmp}/speaker-embedding.onnx" | cut -d' ' -f1)" \
+            --argjson embeddingSize "$(stat -c%s "${diarization_tmp}/speaker-embedding.onnx")" \
+            '{modelVersion:$version,segmentationUrl:$segmentationUrl,segmentationSha256:$segmentationSha256,segmentationSize:$segmentationSize,embeddingUrl:$embeddingUrl,embeddingSha256:$embeddingSha256,embeddingSize:$embeddingSize}' \
+            > "${diarization_dir}/MODEL_MANIFEST.json"
+          test -s "${diarization_dir}/MODEL_MANIFEST.json"
+          rm -rf "${diarization_tmp}"
+
           # Network access is limited to MSAL sign-in and encrypted cloud transport.
           # Keep cleartext traffic disabled in AndroidManifest.xml.
           internet_permissions=$(grep -Rho 'android.permission.INTERNET' app/src/main/AndroidManifest.xml | wc -l)
