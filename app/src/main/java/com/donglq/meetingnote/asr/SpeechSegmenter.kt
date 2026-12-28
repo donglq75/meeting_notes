@@ -1,22 +1,48 @@
 package com.donglq.meetingnote.asr
 
+import java.io.BufferedInputStream
+import java.io.DataInputStream
+import java.io.File
+import java.io.FileInputStream
 import kotlin.math.sqrt
 
 /**
- * Conservative, on-device energy segmenter. It uses adaptive RMS thresholds,
- * hysteresis and pause-aware boundaries; it is intentionally not described as
- * a neural VAD. Original PCM sample offsets are retained for timestamps.
+ * Pause-aware acoustic chunker. It measures short-frame RMS from the PCM file,
+ * joins nearby voiced regions, and places long-recording cuts at local energy
+ * minima rather than at fixed clock boundaries. PCM stays on disk; only a small
+ * per-frame energy array is retained, so memory is bounded for long recordings.
+ *
+ * This is an energy-based VAD heuristic, not a neural VAD or a speaker detector.
  */
 internal object SpeechSegmenter {
     private const val FRAME_MS = 20
-    private const val MIN_ACTIVE_MS = 60
-    private const val MERGE_GAP_MS = 900
     private const val EDGE_PADDING_MS = 250
+    private const val MIN_PAUSE_MS = 300
     private const val MAX_CHUNK_MS = 14_000
-    private const val TARGET_CHUNK_MS = 10_000
     private const val MIN_SPLIT_MS = 5_000
-    private const val SPLIT_SEARCH_MS = 2_000
 
+    /** File-backed variant used by production so long PCM is never copied into a FloatArray. */
+    fun split(pcmFile: File, sampleRate: Int): List<IntRange> {
+        if (!pcmFile.isFile || sampleRate <= 0 || pcmFile.length() < 2L) return emptyList()
+        val sampleCount = (pcmFile.length() / 2L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val frameSize = (sampleRate * FRAME_MS / 1000).coerceAtLeast(1)
+        val frameCount = ((sampleCount.toLong() + frameSize - 1L) / frameSize).toInt()
+        val rms = DoubleArray(frameCount)
+        DataInputStream(BufferedInputStream(FileInputStream(pcmFile))).use { input ->
+            for (frame in 0 until frameCount) {
+                val count = minOf(frameSize, sampleCount - frame * frameSize)
+                var energy = 0.0
+                repeat(count) {
+                    val value = input.readShort().toDouble() / 32768.0
+                    energy += value * value
+                }
+                rms[frame] = sqrt(energy / count.coerceAtLeast(1))
+            }
+        }
+        return buildRanges(rms, sampleCount, sampleRate)
+    }
+
+    /** Array variant retained for deterministic unit tests and small callers. */
     fun split(samples: FloatArray, sampleRate: Int): List<IntRange> {
         if (samples.isEmpty() || sampleRate <= 0) return emptyList()
         val frameSize = (sampleRate * FRAME_MS / 1000).coerceAtLeast(1)
@@ -31,79 +57,60 @@ internal object SpeechSegmenter {
             }
             sqrt(energy / (end - start).coerceAtLeast(1))
         }
+        return buildRanges(rms, samples.size, sampleRate)
+    }
 
+    private fun buildRanges(rms: DoubleArray, sampleCount: Int, sampleRate: Int): List<IntRange> {
+        if (rms.isEmpty()) return emptyList()
         val sorted = rms.sorted()
         val noiseFloor = sorted[((sorted.size - 1) * 0.20).toInt()]
-        val speechLevel = sorted[((sorted.size - 1) * 0.75).toInt()]
-        // Avoid a single loud transient setting the threshold for the whole file.
-        val startThreshold = maxOf(0.0015, noiseFloor * 1.4, speechLevel * 0.08)
-        val stopThreshold = startThreshold * 0.62
-
-        val rawRuns = ArrayList<Pair<Int, Int>>()
-        var runStart = -1
-        var index = 0
-        while (index < frameCount) {
-            if (runStart < 0) {
-                if (rms[index] >= startThreshold) runStart = index
-            } else if (rms[index] < stopThreshold) {
-                val runEnd = index
-                if ((runEnd - runStart) * FRAME_MS >= MIN_ACTIVE_MS) {
-                    rawRuns += runStart to runEnd
-                }
-                runStart = -1
-            }
-            index++
-        }
-        if (runStart >= 0 && (frameCount - runStart) * FRAME_MS >= MIN_ACTIVE_MS) {
-            rawRuns += runStart to frameCount
-        }
-        // If the gate cannot confidently distinguish speech from noise, keep
-        // the complete audio. Still split long recordings so ASR never receives
-        // one unbounded chunk and quiet speech is not silently discarded.
-        val merged = ArrayList<Pair<Int, Int>>()
-        if (rawRuns.isEmpty()) {
-            merged += 0 to frameCount
-        } else {
-            var current = rawRuns.first()
-            for (next in rawRuns.drop(1)) {
-                if ((next.first - current.second) * FRAME_MS <= MERGE_GAP_MS) {
-                    current = current.first to next.second
-                } else {
-                    merged += current
-                    current = next
-                }
-            }
-            merged += current
-        }
-
+        val typicalLevel = sorted[((sorted.size - 1) * 0.75).toInt()]
+        val silenceThreshold = maxOf(0.0015, noiseFloor * 1.4, typicalLevel * 0.08)
+        val minPauseFrames = (MIN_PAUSE_MS / FRAME_MS).coerceAtLeast(1)
         val maxFrames = (MAX_CHUNK_MS / FRAME_MS).coerceAtLeast(1)
-        val targetFrames = (TARGET_CHUNK_MS / FRAME_MS).coerceAtLeast(1)
         val minFrames = (MIN_SPLIT_MS / FRAME_MS).coerceAtLeast(1)
-        val searchFrames = (SPLIT_SEARCH_MS / FRAME_MS).coerceAtLeast(1)
         val padding = sampleRate * EDGE_PADDING_MS / 1000
-        val result = ArrayList<IntRange>()
+        val frameSize = (sampleRate * FRAME_MS / 1000).coerceAtLeast(1)
+        val boundaries = ArrayList<Int>()
 
-        for ((regionStart, regionEnd) in merged) {
-            var cursor = regionStart
-            while (regionEnd - cursor > maxFrames) {
-                val target = cursor + targetFrames
-                val searchStart = maxOf(cursor + minFrames, target - searchFrames)
-                val searchEnd = minOf(regionEnd - minFrames, target + searchFrames)
-                var splitAt = target.coerceIn(cursor + 1, regionEnd - 1)
-                var lowest = Double.POSITIVE_INFINITY
-                if (searchStart < searchEnd) {
-                    for (frame in searchStart until searchEnd) {
-                        if (rms[frame] < lowest) {
-                            lowest = rms[frame]
-                            splitAt = frame
-                        }
+        // A sustained low-energy pause is a preferred cut even when the recording
+        // is shorter than the memory ceiling. Keep the pause itself in the timeline.
+        var quietStart = -1
+        for (i in 0..rms.size) {
+            val quiet = i < rms.size && rms[i] < silenceThreshold
+            if (quiet && quietStart < 0) quietStart = i
+            if (!quiet && quietStart >= 0) {
+                if (i - quietStart >= minPauseFrames) {
+                    val midpoint = quietStart + minPauseFrames / 2
+                    if (midpoint >= minFrames && midpoint <= rms.size - minFrames) boundaries += midpoint
+                }
+                quietStart = -1
+            }
+        }
+
+        val result = ArrayList<IntRange>()
+        var cursor = 0
+        while (cursor < rms.size) {
+            val preferred = boundaries.firstOrNull { it - cursor in minFrames..maxFrames }
+            val cut = when {
+                preferred != null -> preferred
+                rms.size - cursor <= maxFrames -> rms.size
+                else -> {
+                    val from = cursor + minFrames
+                    val until = minOf(rms.size - minFrames, cursor + maxFrames)
+                    if (from >= until) minOf(cursor + maxFrames, rms.size)
+                    else {
+                        var best = from
+                        for (i in from + 1 until until) if (rms[i] < rms[best]) best = i
+                        best
                     }
                 }
-                result += toPaddedRange(cursor, splitAt, frameSize, padding, samples.size)
-                cursor = splitAt
             }
-            result += toPaddedRange(cursor, regionEnd, frameSize, padding, samples.size)
+            if (cut <= cursor) break
+            result += toPaddedRange(cursor, cut, frameSize, padding, sampleCount)
+            cursor = cut
         }
+        if (cursor < rms.size) result += toPaddedRange(cursor, rms.size, frameSize, padding, sampleCount)
         return result.filter { it.last > it.first }
     }
 

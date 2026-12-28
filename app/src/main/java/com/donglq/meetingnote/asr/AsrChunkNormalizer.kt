@@ -19,7 +19,9 @@ internal object AsrChunkNormalizer {
 
         while (index < chunks.size) {
             val current = chunks[index]
-            val currentRaw = current.rawText?.takeIf { it.isNotBlank() }
+            // Use the overlap-deduplicated recognition text for normalization; rawText
+            // remains the untouched recognizer output for diagnostics/review.
+            val currentRaw = current.text.takeIf { it.isNotBlank() }
             if (currentRaw == null) {
                 output += current
                 index++
@@ -30,12 +32,12 @@ internal object AsrChunkNormalizer {
             val maxEnd = minOf(chunks.lastIndex, index + MAX_CONTEXT_CHUNKS - 1)
             for (candidateEnd in (index + 1)..maxEnd) {
                 val window = chunks.subList(index, candidateEnd + 1)
-                if (window.any { it.rawText.isNullOrBlank() }) break
+                if (window.any { it.text.isBlank() }) break
 
-                val rawJoined = window.joinToString(" ") { it.rawText!!.trim() }
-                val normalizedJoined = TranscriptTextFormatter.format(rawJoined)
+                val joinedText = window.joinToString(" ") { it.text.trim() }
+                val normalizedJoined = TranscriptTextFormatter.format(joinedText)
                 val normalizedSeparately = window.joinToString(" ") {
-                    TranscriptTextFormatter.format(it.rawText!!.trim())
+                    TranscriptTextFormatter.format(it.text.trim())
                 }
                 if (comparisonText(normalizedJoined) != comparisonText(normalizedSeparately)) {
                     mergeEnd = candidateEnd
@@ -45,12 +47,13 @@ internal object AsrChunkNormalizer {
 
             if (mergeEnd > index) {
                 val window = chunks.subList(index, mergeEnd + 1)
-                val rawJoined = window.joinToString(" ") { it.rawText!!.trim() }
+                val joinedText = window.joinToString(" ") { it.text.trim() }
+                val originalRaw = window.joinToString(" ") { (it.rawText ?: it.text).trim() }
                 output += TranscriptSegment(
                     startMs = window.first().startMs,
                     endMs = window.last().endMs,
-                    text = TranscriptTextFormatter.format(rawJoined),
-                    rawText = rawJoined
+                    text = TranscriptTextFormatter.format(joinedText),
+                    rawText = originalRaw
                 )
                 index = mergeEnd + 1
             } else {
