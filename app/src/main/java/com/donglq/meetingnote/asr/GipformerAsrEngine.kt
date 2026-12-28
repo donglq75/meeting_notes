@@ -46,7 +46,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
         segmentTimestamps = true,
         wordTimestamps = false,
         streaming = false,
-        speakerLabels = false
+        speakerLabels = true
     )
 
     override suspend fun transcribe(
