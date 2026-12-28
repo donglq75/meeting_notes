@@ -3,6 +3,7 @@ package com.donglq.meetingnote.sync
 import android.content.Context
 import android.net.Uri
 import com.donglq.meetingnote.MeetingWorkspace
+import com.donglq.meetingnote.WorkspaceMutationLedger
 import com.donglq.meetingnote.DeletedSessionStore
 import com.donglq.meetingnote.LocalTombstoneAction
 import com.donglq.meetingnote.classifyLocalTombstoneMatch
@@ -46,6 +47,20 @@ import java.util.Base64
 
 internal fun sortedSegmentAnnotations(annotations: Map<String, SegmentAnnotation>): Map<String, SegmentAnnotation> =
     annotations.toSortedMap()
+
+/** Returns reusable immutable chunk IDs only when audio identity and every remote reference verify. */
+internal fun reusableAudioChunkIds(
+    remoteAudioFingerprint: String,
+    localAudioFingerprint: String,
+    candidateIds: List<String>,
+    expectedChunkCount: Int,
+    availableObjectIds: Set<String>
+): List<String>? {
+    if (remoteAudioFingerprint.isBlank() || remoteAudioFingerprint != localAudioFingerprint) return null
+    if (candidateIds.size != expectedChunkCount || candidateIds.any { it.isBlank() }) return null
+    if (candidateIds.any { it !in availableObjectIds }) return null
+    return candidateIds
+}
 
 internal fun workspaceToJson(w: MeetingWorkspace) = JSONObject()
     .put("title", w.title).put("notes", w.notes).put("keywords", w.keywords)
@@ -162,6 +177,15 @@ internal class VaultSessionSync(
             var localMeta = readSyncMetadata(audioUri.toString())
             var effectiveWorkspace = workspace
             var effectiveTranscript = transcript
+            // The append-only journal is independent of the mutable workspace snapshot.
+            // Replay it before the unchanged check too: this recovers a crash between
+            // journal append and workspace snapshot persistence.
+            var effectiveMutationEvents = WorkspaceMutationLedger.read(app, audioUri.toString())
+            val localTranscriptText = effectiveTranscript.map { it.text.trim() }
+                .filter { it.isNotEmpty() }.joinToString(" ")
+            effectiveWorkspace = WorkspaceMutationLedger.apply(
+                effectiveWorkspace, effectiveMutationEvents, localTranscriptText
+            )
             var fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
             val initialBreakdown = fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript)
             onDiagnostic(
@@ -183,12 +207,15 @@ internal class VaultSessionSync(
                 // edited copy must never be detached and uploaded as a new session.
                 return@withContext "deleted"
             }
-            if (localMeta?.fingerprint == fingerprint) {
+            val localEventFingerprint = WorkspaceMutationLedger.fingerprint(effectiveMutationEvents)
+            val localPayloadUnchanged = localMeta?.fingerprint == fingerprint &&
+                localMeta.eventFingerprint == localEventFingerprint
+            if (localMeta?.fingerprint == fingerprint &&
+                localMeta.eventFingerprint != localEventFingerprint
+            ) {
                 onDiagnostic(
-                    "SYNC_TRACE unchanged session=${localMeta.sessionId.takeLast(8)} revision=${localMeta.revision}; " +
-                        "local workspace/audio/transcript fingerprint khớp metadata đã lưu."
+                    "Workspace snapshot không đổi nhưng nhật ký hành động có cập nhật chưa được OneDrive xác nhận; tiếp tục upload."
                 )
-                return@withContext "unchanged"
             }
             if (localMeta != null) {
                 onDiagnostic("Phiên …${localMeta.sessionId.takeLast(8)} cần cập nhật revision ${localMeta.revision}: fingerprint nội dung note/transcript đã thay đổi.")
@@ -215,6 +242,21 @@ internal class VaultSessionSync(
                         "localRevision=${localMeta.revision}"
                 )
             }
+            if (localPayloadUnchanged && localMeta != null) {
+                val matchingHeads = remoteManifests.filter { it.sessionId == localMeta.sessionId }
+                val highestRevision = matchingHeads.maxOfOrNull { it.revision }
+                val highestHeads = matchingHeads.filter { it.revision == highestRevision }
+                if (highestRevision == localMeta.revision && highestHeads.size == 1) {
+                    onDiagnostic(
+                        "SYNC_TRACE unchanged session=${localMeta.sessionId.takeLast(8)} revision=${localMeta.revision}; " +
+                            "snapshot, nhật ký hành động và revision OneDrive đều khớp."
+                    )
+                    return@withContext "unchanged"
+                }
+                onDiagnostic(
+                    "Local snapshot không đổi nhưng OneDrive có revision/nhánh mới cần đối chiếu; không bỏ qua lượt đồng bộ."
+                )
+            }
             val createdAt = localMeta?.createdAt?.takeIf { it > 0L }
                 ?: com.donglq.meetingnote.meetingCreatedAt(audioName, audioUri.toString()).takeIf { it > 0L }
                 ?: System.currentTimeMillis()
@@ -235,7 +277,10 @@ internal class VaultSessionSync(
                 val existing = matchingRemote.maxByOrNull { it.updatedAt }
                 if (existing != null) {
                     writeSyncMetadata(audioUri.toString(),
-                        SyncMetadata(existing.sessionId, existing.revision, fingerprint, createdAt))
+                        SyncMetadata(
+                            existing.sessionId, existing.revision, fingerprint, createdAt,
+                            eventFingerprint = localEventFingerprint
+                        ))
                     onDiagnostic("Chặn bản ghi trùng hoàn toàn tên và nội dung; liên kết với phiên Vault đã có.")
                     return@withContext "linked-existing"
                 }
@@ -256,20 +301,14 @@ internal class VaultSessionSync(
                         .thenBy { it.remote.objectId }
                 ).first()
 
-                // Do not overwrite an unuploaded local edit with a newer cloud revision.
-                // AutoSync imports first; if the local payload still matches its saved
-                // metadata, a newer cloud revision should already have been restored.
-                val currentLocalFingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
-                if (localMeta.fingerprint == currentLocalFingerprint &&
-                    highestRevision > localMeta.revision && highestHeads.size == 1
-                ) {
-                    throw IllegalStateException(
-                        "OneDrive có revision mới hơn; thiết bị cần nhận bản mới trước khi tải lên."
-                    )
-                }
+                // A newer cloud revision is not itself an error when the local payload is
+                // unchanged: merge its authenticated workspace/events below, then adopt the
+                // already-committed remote payload without creating another revision.
+                // If local content diverged, the compatibility checks below still stop unsafe merges.
 
-                if (localMeta.fingerprint != fingerprint || highestHeads.size > 1 ||
-                    highestRevision > localMeta.revision
+                if (localMeta.fingerprint != fingerprint ||
+                    localMeta.eventFingerprint != localEventFingerprint ||
+                    highestHeads.size > 1 || highestRevision > localMeta.revision
                 ) {
                     // A workspace-only divergence is mergeable: preserve local and every
                     // authenticated remote annotation. Audio and transcript must match
@@ -294,6 +333,20 @@ internal class VaultSessionSync(
                         workspaceFromJson(item.manifest.optJSONObject("workspace") ?: JSONObject())
                     }
                     val remoteTranscripts = verifiedHeads.map { (item, _) -> transcriptFromManifest(item) }
+                    val remoteMutationEvents = JSONArray()
+                    verifiedHeads.forEach { (item, _) ->
+                        val history = item.manifest.optJSONArray("workspaceEvents") ?: JSONArray()
+                        for (eventIndex in 0 until history.length()) {
+                            history.optJSONObject(eventIndex)?.let { remoteMutationEvents.put(JSONObject(it.toString())) }
+                        }
+                    }
+                    effectiveMutationEvents = WorkspaceMutationLedger.union(
+                        effectiveMutationEvents, remoteMutationEvents
+                    )
+                    onDiagnostic(
+                        "WORKSPACE_EVENT_SYNC local+cloud events=${effectiveMutationEvents.length()} " +
+                            "(local=${WorkspaceMutationLedger.read(app, audioUri.toString()).length()}, cloud=${remoteMutationEvents.length()})."
+                    )
                     val mergedTranscript = mergeCompatibleTranscripts(listOf(effectiveTranscript) + remoteTranscripts)
                     if (mergedTranscript != null) {
                         effectiveTranscript = mergedTranscript
@@ -327,14 +380,29 @@ internal class VaultSessionSync(
                             "Chẩn đoán transcript phiên …${localMeta.sessionId.takeLast(8)}: local=${effectiveTranscript.size} đoạn; ${mismatchSummary.joinToString("; ")}."
                         )
                         onDiagnostic(
-                            "Không thể hợp nhất phiên …${localMeta.sessionId.takeLast(8)}: transcript có các đoạn sửa khác nhau; giữ nguyên dữ liệu hai phía."
-                        )
-                        throw IllegalStateException(
-                            "Transcript trên thiết bị không khớp nhánh OneDrive nào; đã dừng hợp nhất để bảo toàn dữ liệu."
+                            "Transcript trên hai thiết bị có nhánh sửa khác nhau; không chọn hoặc ghi đè nhánh nào. " +
+                                "Tiếp tục upload Workspace độc lập; các event được giữ trong nhật ký để đối chiếu sau."
                         )
                     }
+                    val workspaceCandidates = if (mergedTranscript != null ||
+                        remoteTranscripts.any { it == effectiveTranscript }) {
+                        listOf(effectiveWorkspace) + remoteWorkspaces
+                    } else {
+                        // Character-offset marks belong to a specific transcript. Do not
+                        // apply another branch's ranges to the local transcript. Keep the
+                        // note text, but detach review-note anchors until a safe re-anchor
+                        // can be proven. The immutable event history remains in the manifest.
+                        listOf(effectiveWorkspace) + remoteWorkspaces.map { remoteWorkspace ->
+                            remoteWorkspace.copy(
+                                transcriptHighlights = emptyList(),
+                                personalReviewNotes = remoteWorkspace.personalReviewNotes.map {
+                                    it.copy(anchorStart = -1, anchorEnd = -1, anchorContext = "")
+                                }
+                            )
+                        }
+                    }
                     effectiveWorkspace = mergeWorkspaceVariants(
-                        listOf(effectiveWorkspace) + remoteWorkspaces,
+                        workspaceCandidates,
                         effectiveTranscript.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
                     )
                     fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
@@ -346,8 +414,95 @@ internal class VaultSessionSync(
                 sessionId = localMeta.sessionId
                 nextRevision = highestRevision + 1L
             }
+            val effectiveTranscriptText = effectiveTranscript.map { it.text.trim() }
+                .filter { it.isNotEmpty() }.joinToString(" ")
+            effectiveWorkspace = WorkspaceMutationLedger.apply(
+                effectiveWorkspace, effectiveMutationEvents, effectiveTranscriptText
+            )
+            fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
+
+            // A remote revision may already contain exactly the merged payload. In that
+            // case, apply it locally and acknowledge its revision instead of publishing
+            // a redundant revision for the same bytes.
+            val latestRemoteForSession = remoteManifests
+                .filter { it.sessionId == sessionId }
+                .maxWithOrNull(compareBy<RemoteManifest> { it.revision }.thenBy { it.updatedAt })
+            if (latestRemoteForSession != null &&
+                latestRemoteForSession.manifest.optString("contentFingerprint") == fingerprint
+            ) {
+                val latestChunkArray = latestRemoteForSession.manifest.optJSONArray("chunkIds")
+                val latestChunkIds = latestChunkArray?.let { array ->
+                    (0 until array.length()).map { index -> array.optString(index) }
+                }.orEmpty()
+                val expectedLatestChunks = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
+                val availableLatestChunks = getRemoteObjectSnapshot(provider).map { it.objectId }.toSet()
+                val latestAudioReferencesValid = latestChunkIds.size == expectedLatestChunks &&
+                    latestChunkIds.all { it.isNotBlank() && it in availableLatestChunks }
+                val remoteEvents = latestRemoteForSession.manifest.optJSONArray("workspaceEvents") ?: JSONArray()
+                val mergedEventFingerprint = WorkspaceMutationLedger.fingerprint(effectiveMutationEvents)
+                if (latestAudioReferencesValid &&
+                    WorkspaceMutationLedger.fingerprint(remoteEvents) == mergedEventFingerprint
+                ) {
+                    if (effectiveWorkspace != workspace) {
+                        saveMeetingWorkspace(app, audioUri.toString(), effectiveWorkspace, createdAt, recordMutations = false)
+                    }
+                    if (effectiveTranscript != transcript) {
+                        saveTranscriptDraft(audioUri.toString(), audioName, effectiveTranscript, createdAt)
+                    }
+                    writeSyncMetadata(
+                        audioUri.toString(),
+                        SyncMetadata(sessionId, latestRemoteForSession.revision, fingerprint, createdAt,
+                            eventFingerprint = mergedEventFingerprint)
+                    )
+                    WorkspaceMutationLedger.replace(app, audioUri.toString(), effectiveMutationEvents)
+                    onDiagnostic(
+                        "SYNC_TRACE remote_payload_already_committed session=${sessionId.takeLast(8)} " +
+                            "revision=${latestRemoteForSession.revision}; áp dụng cục bộ, không tạo revision mới."
+                    )
+                    return@withContext "remote-already-current"
+                }
+            }
+
+            // Reuse immutable audio chunks when their authenticated audio fingerprint
+            // matches. Older manifests without this field are verified by decrypting
+            // their chunks once; new revisions persist the component fingerprint.
+            val localAudioFingerprint = fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript).audioFingerprint
+            var reusedAudioChunks = false
+            if (latestRemoteForSession != null) {
+                var remoteAudioFingerprint = latestRemoteForSession.manifest.optString("audioFingerprint")
+                if (remoteAudioFingerprint.isBlank()) {
+                    remoteAudioFingerprint = runCatching {
+                        inspectManifestPayload(latestRemoteForSession, key, provider, forceRecompute = true).audioFingerprint
+                    }.getOrDefault("")
+                }
+                val remoteChunkArray = latestRemoteForSession.manifest.optJSONArray("chunkIds")
+                val expectedChunkCount = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
+                val candidateIds = remoteChunkArray?.let { array ->
+                    (0 until array.length()).map { index -> array.optString(index) }
+                }.orEmpty()
+                val reusable = if (remoteAudioFingerprint == localAudioFingerprint) {
+                    val availableIds = getRemoteObjectSnapshot(provider).map { it.objectId }.toSet()
+                    reusableAudioChunkIds(
+                        remoteAudioFingerprint, localAudioFingerprint, candidateIds,
+                        expectedChunkCount, availableIds
+                    )
+                } else null
+                if (reusable != null) {
+                    chunkIds.addAll(reusable)
+                    reusedAudioChunks = true
+                    onDiagnostic(
+                        "SYNC_TRACE audio_chunks_reused session=${sessionId.takeLast(8)} " +
+                            "chunks=${chunkIds.size}; audio fingerprint khớp, không upload lại audio."
+                    )
+                } else if (candidateIds.isNotEmpty()) {
+                    onDiagnostic(
+                        "Chunk audio không đủ điều kiện tái sử dụng (fingerprint/danh mục/độ dài); " +
+                            "sẽ tạo audio đầy đủ để tránh manifest tham chiếu thiếu dữ liệu."
+                    )
+                }
+            }
             val count = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
-            for (index in 0 until count) {
+            if (!reusedAudioChunks) for (index in 0 until count) {
                 val from = index * CHUNK_BYTES
                 val to = minOf(audio.size, from + CHUNK_BYTES)
                 val plain = ByteArrayOutputStream(to - from + 16).also { buffer ->
@@ -380,8 +535,12 @@ internal class VaultSessionSync(
                 // Stable content identity lets deletion markers cover legacy duplicate
                 // Vault session IDs created for the same local meeting on older builds.
                 .put("contentFingerprint", fingerprint)
+                .put("audioFingerprint", localAudioFingerprint)
                 .put("chunkIds", JSONArray(chunkIds))
                 .put("workspace", workspaceToJson(effectiveWorkspace))
+                // Immutable per-item operations travel with every new revision. Older
+                // manifests remain readable because this field is optional.
+                .put("workspaceEvents", effectiveMutationEvents)
                 .put("transcript", JSONArray().apply {
                     effectiveTranscript.forEach { segment ->
                         put(JSONObject()
@@ -406,9 +565,14 @@ internal class VaultSessionSync(
                 encryptedManifest.fill(0)
                 manifestBytes.fill(0)
             }
-            val committedMetadata = SyncMetadata(sessionId, nextRevision, fingerprint, createdAt)
+            val committedMetadata = SyncMetadata(
+                sessionId, nextRevision, fingerprint, createdAt,
+                eventFingerprint = WorkspaceMutationLedger.fingerprint(effectiveMutationEvents)
+            )
             if (effectiveWorkspace != workspace) {
-                saveMeetingWorkspace(app, audioUri.toString(), effectiveWorkspace, createdAt)
+                saveMeetingWorkspace(
+                    app, audioUri.toString(), effectiveWorkspace, createdAt, recordMutations = false
+                )
                 onDiagnostic("Đã lưu workspace hợp nhất vào thiết bị sau khi revision mới được xác nhận.")
             }
             if (effectiveTranscript != transcript) {
@@ -416,6 +580,8 @@ internal class VaultSessionSync(
                 onDiagnostic("Đã lưu transcript đầy đủ hơn vào thiết bị sau khi revision mới được xác nhận.")
             }
             writeSyncMetadata(audioUri.toString(), committedMetadata)
+            // Acknowledge the merged journal only after OneDrive has confirmed commit.
+            WorkspaceMutationLedger.replace(app, audioUri.toString(), effectiveMutationEvents)
             onDiagnostic(
                 "SYNC_TRACE manifest_committed session=${sessionId.takeLast(8)} revision=$nextRevision " +
                     "manifest=${manifestId.takeLast(8)} workspace=${fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript).workspaceFingerprint.take(12)} " +
@@ -514,10 +680,17 @@ internal class VaultSessionSync(
             "Phiên họp có định dạng không được hỗ trợ."
         }
         val ids = manifest.optJSONArray("chunkIds") ?: error("Manifest thiếu danh sách audio.")
+        onDiagnostic(
+            "SYNC_TRACE restore_payload_start session=${sessionId.takeLast(8)} revision=$revision " +
+                "chunks=${ids.length()} preferredUriScheme=${preferredAudioUri?.let { Uri.parse(it).scheme } ?: "new"}"
+        )
         val chunkParts = mutableMapOf<Int, ByteArray>()
         val seen = BooleanArray(ids.length())
         for (i in 0 until ids.length()) {
             val id = ids.getString(i)
+            onDiagnostic(
+                "SYNC_TRACE restore_chunk_start session=${sessionId.takeLast(8)} revision=$revision chunk=${i + 1}/${ids.length()}"
+            )
             val encrypted = provider.downloadObject(id)
             val plain = try {
                 VaultCrypto.decryptObject(key, encrypted, CHUNK_AAD)
@@ -545,27 +718,46 @@ internal class VaultSessionSync(
             chunkParts.toSortedMap().values.forEach { part -> out.write(part); part.fill(0) }
         }.toByteArray()
         require(audio.size == manifest.optInt("audioLength")) { "Kích thước audio khôi phục không khớp." }
+        onDiagnostic(
+            "SYNC_TRACE restore_audio_verified session=${sessionId.takeLast(8)} revision=$revision bytes=${audio.size}"
+        )
 
         val directory = File(app.filesDir, "recordings").apply { mkdirs() }
         val name = safeName(manifest.optString("audioName"))
         val preferredUri = preferredAudioUri?.let(Uri::parse)
-        val preferredFile = preferredUri?.takeIf { it.scheme == "file" }
-            ?.path?.let { File(it) }?.takeIf { it.isFile }
-        val existingFile = preferredFile ?: directory.listFiles()
-            ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
-            ?.firstOrNull { file ->
-                readSyncMetadata(Uri.fromFile(file).toString())?.sessionId == sessionId
-            }
+        // A linked file:// URI is the stable local identity of this meeting. If its
+        // file is temporarily missing, recreate it at that exact path; never silently
+        // switch the linked session to a different Restored_* URI.
+        val preferredFileUri = preferredUri?.takeIf { it.scheme == "file" }
+        val preferredFile = preferredFileUri?.path?.let(::File)
+        val existingFile = if (preferredFileUri != null) {
+            preferredFile
+        } else {
+            directory.listFiles()
+                ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
+                ?.firstOrNull { file ->
+                    readSyncMetadata(Uri.fromFile(file).toString())?.sessionId == sessionId
+                }
+        }
         val stableRestoredFile = File(directory, "Restored_${sessionId.takeLast(8)}_$name")
         val outputFile = existingFile ?: stableRestoredFile
-        // Preserve a selected SAF/MediaStore URI as the logical record key. Creating
-        // another app-owned audio file here would duplicate the same meeting locally.
+        // Preserve a selected SAF/MediaStore URI only when it still resolves to the
+        // exact authenticated audio. A mismatch must fail closed rather than create a
+        // second local record under a replacement URI.
         val keepOriginalContentUri = preferredUri?.scheme == "content" && runCatching {
             val localAudio = app.contentResolver.openInputStream(preferredUri)?.use { it.readBytes() }
                 ?: return@runCatching false
             try { MessageDigest.isEqual(localAudio, audio) } finally { localAudio.fill(0) }
         }.getOrDefault(false)
-        val audioUri = if (keepOriginalContentUri) preferredUri!! else Uri.fromFile(outputFile)
+        if (preferredUri?.scheme == "content" && !keepOriginalContentUri) {
+            audio.fill(0)
+            throw SecurityException("URI audio đang liên kết không còn trỏ tới đúng bản ghi; giữ nguyên dữ liệu cục bộ, không tạo bản ghi thay thế.")
+        }
+        val audioUri = when {
+            keepOriginalContentUri -> preferredUri!!
+            preferredFileUri != null -> preferredFileUri
+            else -> Uri.fromFile(outputFile)
+        }
         val workspace = workspaceFromJson(manifest.optJSONObject("workspace") ?: JSONObject())
         val segments = buildList {
             val array = manifest.optJSONArray("transcript") ?: JSONArray()
@@ -602,9 +794,23 @@ internal class VaultSessionSync(
             ?: com.donglq.meetingnote.meetingCreatedAt(name, audioUri.toString()).takeIf { it > 0L }
             ?: selected.updatedAt
         if (!keepOriginalContentUri) outputFile.writeBytes(audio)
-        saveMeetingWorkspace(app, audioUri.toString(), workspace, createdAt)
+        saveMeetingWorkspace(app, audioUri.toString(), workspace, createdAt, recordMutations = false)
+        val restoredEvents = manifest.optJSONArray("workspaceEvents") ?: JSONArray()
+        if (restoredEvents.length() > 0) {
+            WorkspaceMutationLedger.replace(app, audioUri.toString(), restoredEvents)
+        }
         saveTranscriptDraft(audioUri.toString(), name, segments, createdAt)
-        writeSyncMetadata(audioUri.toString(), SyncMetadata(sessionId, revision, restoredFingerprint, createdAt, System.currentTimeMillis()))
+        writeSyncMetadata(
+            audioUri.toString(),
+            SyncMetadata(
+                sessionId, revision, restoredFingerprint, createdAt, System.currentTimeMillis(),
+                WorkspaceMutationLedger.fingerprint(restoredEvents)
+            )
+        )
+        onDiagnostic(
+            "SYNC_TRACE restore_persisted session=${sessionId.takeLast(8)} revision=$revision " +
+                "uriScheme=${audioUri.scheme} workspaceItems=${workspace.timedNotes.size + workspace.personalReviewNotes.size + workspace.segmentAnnotations.size + workspace.transcriptHighlights.size}"
+        )
         audio.fill(0)
         return RestoredSession(audioUri, name, audio.size.toLong(), outputFile, workspace, segments)
     }
@@ -759,16 +965,53 @@ internal class VaultSessionSync(
                                 "Giữ thay đổi cục bộ chưa upload của phiên …${sessionId.takeLast(8)}; không khôi phục đè revision OneDrive. Sẽ thử hợp nhất khi upload."
                             )
                         } else {
-                            runCatching { restoreSelected(selected, canonical.audioUri, key, provider) }
-                                .onSuccess { restored ->
-                                    refreshed++
-                                    canonicalTranscript = restored.transcript
+                            onDiagnostic(
+                                "SYNC_TRACE refresh_start session=${sessionId.takeLast(8)} " +
+                                    "localRevision=${localMeta.revision} remoteRevision=${selected.revision} " +
+                                    "audioUriScheme=${runCatching { Uri.parse(canonical.audioUri).scheme }.getOrNull() ?: "unknown"}"
+                            )
+                            var refreshOutcome = "unknown"
+                            try {
+                                val restored = restoreSelected(selected, canonical.audioUri, key, provider)
+                                check(restored.audioUri.toString() == canonical.audioUri) {
+                                    "Khôi phục đã đổi URI của phiên đang liên kết; từ chối tạo bản ghi/file thay thế."
                                 }
-                                .onFailure { error ->
-                                    safeToConsolidate = false
-                                    failed++
-                                    onDiagnostic("Không cập nhật được phiên đã liên kết: ${error.localizedMessage ?: "lỗi không xác định"}.")
-                                }
+                                refreshed++
+                                canonicalTranscript = restored.transcript
+                                refreshOutcome = "success"
+                                onDiagnostic(
+                                    "SYNC_TRACE refresh_success session=${sessionId.takeLast(8)} " +
+                                        "appliedRevision=${selected.revision} workspaceItems=" +
+                                        "${restored.workspace.timedNotes.size + restored.workspace.personalReviewNotes.size + restored.workspace.segmentAnnotations.size + restored.workspace.transcriptHighlights.size} " +
+                                        "transcriptSegments=${restored.transcript.size}"
+                                )
+                            } catch (error: kotlinx.coroutines.CancellationException) {
+                                refreshOutcome = "cancelled"
+                                throw error
+                            } catch (error: Throwable) {
+                                safeToConsolidate = false
+                                failed++
+                                refreshOutcome = "failed"
+                                val causes = generateSequence(error as Throwable?) { it.cause }
+                                    .take(6)
+                                    .joinToString(" <- ") { cause ->
+                                        "${cause.javaClass.simpleName}:${cause.localizedMessage?.take(220) ?: "no-message"}"
+                                    }
+                                onDiagnostic(
+                                    "SYNC_TRACE refresh_failure session=${sessionId.takeLast(8)} " +
+                                        "localRevision=${localMeta.revision} remoteRevision=${selected.revision} " +
+                                        "causeChain=$causes"
+                                )
+                                onDiagnostic(
+                                    "Không cập nhật được phiên đã liên kết …${sessionId.takeLast(8)}; " +
+                                        "giữ nguyên dữ liệu cục bộ. Chi tiết: ${error.localizedMessage ?: error.javaClass.simpleName}."
+                                )
+                            } finally {
+                                onDiagnostic(
+                                    "SYNC_TRACE refresh_end session=${sessionId.takeLast(8)} " +
+                                        "localRevision=${localMeta.revision} remoteRevision=${selected.revision} outcome=$refreshOutcome"
+                                )
+                            }
                         }
                     }
                     // Run local duplicate detection on every pass, not only after a newer
@@ -828,7 +1071,12 @@ internal class VaultSessionSync(
             if (refreshed > 0 || consolidated > 0) {
                 onDiagnostic("Đã cập nhật $refreshed phiên từ bản OneDrive mới hơn; hợp nhất an toàn $consolidated bản ghi trùng audio.")
             }
-            onDiagnostic("Đã quét xong danh mục: $remoteSessions phiên; nhận mới $imported; cập nhật $refreshed; hợp nhất $consolidated; bản ghi liên kết trùng trước xử lý $localDuplicateLinks; lỗi $failed.")
+            onDiagnostic(
+                "SYNC_TRACE import_summary remoteSessions=$remoteSessions imported=$imported " +
+                    "alreadyPresent=$alreadyPresent refreshed=$refreshed conflicts=$conflicts failed=$failed " +
+                    "localLinked=$localLinked localLinkedRecords=$localLinkedRecords localMissingRemote=$localMissingRemote"
+            )
+            onDiagnostic("Đã quét xong danh mục: $remoteSessions phiên; nhận mới $imported; cập nhật $refreshed; hợp nhất $consolidated; bản ghi liên kết trùng trước xử lý $localDuplicateLinks; lỗi nhập/cập nhật từ cloud $failed.")
             VaultImportSummary(imported, alreadyPresent, conflicts, failed, remoteSessions, localLinked, remoteOnly,
                 localSessions.size, localUnlinked, localMissingRemote, localLinkedRecords, localDuplicateLinks)
         } finally {
@@ -1555,7 +1803,7 @@ internal class VaultSessionSync(
                     }
                 }
 
-                val directories = listOf("recordings", "workspaces", "transcripts", "session_sync", "deleted_sessions", "remote_manifest_cache")
+                val directories = listOf("recordings", "workspaces", "transcripts", "workspace_events", "session_sync", "deleted_sessions", "remote_manifest_cache")
                 var localFilesDeleted = 0
                 directories.forEach { name ->
                     val directory = File(app.filesDir, name)
@@ -1867,7 +2115,8 @@ internal class VaultSessionSync(
             json.getLong("revision"),
             json.optString("fingerprint").takeIf { it.isNotBlank() },
             json.optLong("createdAt", 0L),
-            json.optLong("importedAt", 0L).takeIf { it > 0L }
+            json.optLong("importedAt", 0L).takeIf { it > 0L },
+            json.optString("eventFingerprint").takeIf { it.isNotBlank() }
         )
     }.getOrNull()
 
@@ -1880,7 +2129,8 @@ internal class VaultSessionSync(
                     .put("revision", metadata.revision)
                     .put("fingerprint", metadata.fingerprint ?: JSONObject.NULL)
                     .put("createdAt", metadata.createdAt)
-                    .put("importedAt", metadata.importedAt ?: JSONObject.NULL).toString(),
+                    .put("importedAt", metadata.importedAt ?: JSONObject.NULL)
+                    .put("eventFingerprint", metadata.eventFingerprint ?: JSONObject.NULL).toString(),
                 Charsets.UTF_8
             )
             if (!temporary.renameTo(file)) {
@@ -1897,7 +2147,8 @@ internal class VaultSessionSync(
         val revision: Long,
         val fingerprint: String? = null,
         val createdAt: Long = 0L,
-        val importedAt: Long? = null
+        val importedAt: Long? = null,
+        val eventFingerprint: String? = null
     )
     private data class RemoteManifest(
         val remote: com.donglq.meetingnote.sync.provider.RemoteObject,
