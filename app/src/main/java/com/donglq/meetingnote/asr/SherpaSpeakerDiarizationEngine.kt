@@ -188,6 +188,7 @@ internal class SherpaSpeakerDiarizationEngine(
                         startMs = start,
                         endMs = end,
                         speakerId = "speaker-${segment.speaker}",
+                        // Sherpa uses -2 when confidence is unavailable; do not fabricate a usable score.
                         confidence = if (segment.confidence == -2f) 0f else segment.confidence.coerceIn(0f, 1f)
                     )
                 }
