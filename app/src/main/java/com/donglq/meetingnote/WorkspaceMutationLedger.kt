@@ -274,6 +274,21 @@ internal object WorkspaceMutationLedger {
         )
     }
 
+    /** Replace the journal with the authenticated remote history after a clean refresh.
+     * The caller only uses this when the local Workspace snapshot matches its last
+     * committed fingerprint, so retaining older local events would replay stale edits.
+     */
+    fun replaceFromRemote(context: Context, audioUri: String, events: JSONArray) {
+        val remote = union(events)
+        var clock = 0L
+        for (i in 0 until remote.length()) {
+            val event = remote.optJSONObject(i) ?: continue
+            clock = maxOf(clock, event.optLong("clock"))
+        }
+        writeAtomicText(file(context, audioUri), JSONObject().put("format", 1).put("clock", clock)
+            .put("deviceId", deviceId(context)).put("events", remote).toString())
+    }
+
     /** Persist a merged journal only after the matching remote manifest is committed. */
     fun replace(context: Context, audioUri: String, events: JSONArray) {
         // Preserve mutations appended locally while the just-committed snapshot was
