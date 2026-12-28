@@ -46,6 +46,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -802,6 +803,11 @@ private fun MeetingNoteHome(
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+    // Keep long offline recognition alive across Compose navigation/recomposition;
+    // the Activity lifecycle is the correct cancellation boundary.
+    val taskScope: CoroutineScope = remember(context, scope) {
+        (context as? ComponentActivity)?.lifecycleScope ?: scope
+    }
     val asrEngine = remember(context) { GipformerAsrEngine(context.applicationContext) }
 
     var selectedAudio by rememberSaveable(stateSaver = audioSelectionSaver) { mutableStateOf<AudioSelection?>(null) }
@@ -1314,9 +1320,11 @@ private fun MeetingNoteHome(
         }
     }
 
-    LaunchedEffect(syncAutoEnabled, isRecording, isRecordingPaused, isActivityForeground) {
-        if (!syncAutoEnabled || !isActivityForeground || isRecording || isRecordingPaused) return@LaunchedEffect
-        while (syncAutoEnabled && isActivityForeground && !isRecording && !isRecordingPaused) {
+    LaunchedEffect(syncAutoEnabled, isRecording, isRecordingPaused, isActivityForeground, isRecognizing) {
+        // ASR/diarization can hold a large native model and PCM working set. Do not
+        // start or continue an automatic Vault pass while local recognition runs.
+        if (!syncAutoEnabled || !isActivityForeground || isRecording || isRecordingPaused || isRecognizing) return@LaunchedEffect
+        while (syncAutoEnabled && isActivityForeground && !isRecording && !isRecordingPaused && !isRecognizing) {
             // Wait for the complete catalog pass (including token acquisition and
             // Vault work) before starting the quiet interval. This prevents overlap.
             val completed = CompletableDeferred<Unit>()
@@ -1688,10 +1696,10 @@ private fun MeetingNoteHome(
             // the actual normalized text. Hiding it here made successful ASR look blank.
             if (activeWorkspacePage == "workspace" || activeWorkspacePage == "asr") Card(
                 modifier = Modifier.fillMaxWidth().then(
-                    if (isWideTablet || isTabletPortrait) Modifier.fillMaxHeight()
-                    else Modifier.height(
-                        phoneTranscriptHeight
-                    )
+                    if (isWideTablet || isTabletPortrait ||
+                        (transcriptExpanded && activeWorkspacePage == "workspace")
+                    ) Modifier.fillMaxHeight()
+                    else Modifier.height(phoneTranscriptHeight)
                 ),
                 shape = RoundedCornerShape(10.dp)
             ) {
@@ -1768,6 +1776,81 @@ private fun MeetingNoteHome(
                             }
                         }
                     }
+                    val speakerGroups = transcriptSegments
+                        .filter { it.speakerId != null }
+                        .groupBy { it.speakerId!! }
+                        .toSortedMap()
+                    if (speakerGroups.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text("NGƯỜI NÓI ĐƯỢC NHẬN DIỆN", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                speakerGroups.entries.forEachIndexed { index, entry ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = {
+                                            val first = entry.value.minOfOrNull { it.startMs } ?: 0L
+                                            val excerpt = entry.value.firstOrNull()?.text.orEmpty().take(90)
+                                            transcriptStatus = "Người nói ${index + 1} · ${entry.value.size} đoạn · từ ${formatTimestamp(first)}: ${excerpt}"
+                                        },
+                                        label = { Text("Người nói ${index + 1} · ${entry.value.size} đoạn") }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (transcriptSegments.isNotEmpty()) {
+                        val speakerOrder = speakerGroups.keys.toList()
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 3.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                "PHÂN BỔ CỤM GIỌNG THEO ĐOẠN",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "Cụm giọng là kết quả tự động, chưa khẳng định tương ứng với số người thật.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            transcriptSegments.forEach { segment ->
+                                val speakerIndex = segment.speakerId?.let { speakerOrder.indexOf(it) } ?: -1
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Text(
+                                        formatTimestamp(segment.startMs),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        if (speakerIndex >= 0) "Cụm ${speakerIndex + 1}" else "Chưa rõ",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (speakerIndex >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+                                    )
+                                    Text(
+                                        segment.text.take(110),
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 2
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (transcriptText.isBlank()) {                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("Ghi âm hoặc chọn file, sau đó nhấn ASR", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
@@ -1789,8 +1872,7 @@ private fun MeetingNoteHome(
                                 }
                             }
                             Box(Modifier.fillMaxWidth().wrapContentHeight()) {
-                                SelectionContainer {
-                                    Text(
+                                Text(
                                         text = buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
                                         modifier = Modifier.fillMaxWidth().wrapContentHeight()
                                         .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
@@ -1799,21 +1881,24 @@ private fun MeetingNoteHome(
                                             awaitEachGesture {
                                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                                                 val isStylus = down.type == PointerType.Stylus
-                                                // Personal-note selection is available with either S Pen or finger;
-                                                // the finger toggle continues to gate highlight/pencil gestures only.
+                                                // Finger scrolling stays native. A finger starts markup only after
+                                                // a deliberate long-press, then dragging selects text. S Pen can
+                                                // begin selection immediately without changing touch scrolling.
                                                 val isEnabledFinger = down.type == PointerType.Touch &&
                                                     (fingerMarkupEnabled || activeMarkupTool == "note")
                                                 if (!isStylus && !isEnabledFinger) return@awaitEachGesture
                                                 val layout = transcriptTextLayout ?: return@awaitEachGesture
+                                                val pointerId = down.id
+                                                val markDown = if (isStylus) down else
+                                                    awaitLongPressOrCancellation(pointerId) ?: return@awaitEachGesture
                                                 val mapping = TranscriptNoteMarkerTransformation(personalReviewNotes, markerTransparent = true)
                                                     .filter(AnnotatedString(transcriptText)).offsetMapping
                                                 val startOffset = mapping.transformedToOriginal(
-                                                    layout.getOffsetForPosition(down.position).coerceIn(0, layout.layoutInput.text.length)
+                                                    layout.getOffsetForPosition(markDown.position).coerceIn(0, layout.layoutInput.text.length)
                                                 ).coerceIn(0, transcriptText.length)
                                                 var endOffset = startOffset
-                                                val pointerId = down.id
                                                 while (true) {
-                                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                    val event = awaitPointerEvent(PointerEventPass.Main)
                                                     val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                                                     endOffset = mapping.transformedToOriginal(
                                                         layout.getOffsetForPosition(change.position).coerceIn(0, layout.layoutInput.text.length)
@@ -1890,7 +1975,6 @@ private fun MeetingNoteHome(
                                             )
                                         }
                                     )
-                                }
                                 markerTargets.forEach { target ->
                                     Box(
                                         modifier = Modifier
@@ -2059,7 +2143,7 @@ private fun MeetingNoteHome(
                 val previousPersonalNotes = personalReviewNotes.toList()
                 // Invalidate any slower initial draft restore before it can replace this ASR result.
                 transcriptLoadGeneration++
-                scope.launch {
+                taskScope.launch {
                     isRecognizing = true; asrProgress = 0f; transcriptError = null
                     // Keep the last successful transcript and its annotations visible while
                     // the new offline ASR pass runs. A failed/cancelled pass must not erase them.
@@ -2209,9 +2293,15 @@ private fun MeetingNoteHome(
             Box(Modifier.weight(0.18f).fillMaxWidth()) { hashtagsPanel() }
         }
     } else if (activeWorkspacePage != "learning" && activeWorkspacePage != "logs") {
-        transcriptPanel()
-        importantPanel()
-        hashtagsPanel()
+        if (transcriptExpanded && activeWorkspacePage == "workspace") {
+            // Fullscreen ND GỐC takes all remaining workspace height; hide the
+            // NDQT and hashtag panels until the user taps the restore control.
+            Box(Modifier.weight(1f).fillMaxWidth()) { transcriptPanel() }
+        } else {
+            transcriptPanel()
+            importantPanel()
+            hashtagsPanel()
+        }
     }
 
     if (activeWorkspacePage == "logs") {

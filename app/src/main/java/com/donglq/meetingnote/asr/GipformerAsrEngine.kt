@@ -6,10 +6,12 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import com.donglq.meetingnote.ActivityLog
+import com.donglq.meetingnote.sync.VaultOperationCoordinator
 import com.donglq.meetingnote.core.asr.AsrCapabilities
 import com.donglq.meetingnote.core.asr.AsrEngine
 import com.donglq.meetingnote.core.asr.AsrResult
 import com.donglq.meetingnote.core.asr.TranscriptSegment
+import com.donglq.meetingnote.core.asr.SpeakerTranscriptAligner
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
@@ -36,6 +38,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
     private val appContext = context.applicationContext
     private val recognizerMutex = Mutex()
     @Volatile private var recognizer: OfflineRecognizer? = null
+    private val speakerDiarizer = SherpaSpeakerDiarizationEngine(appContext)
 
     override val engineId: String = "gipformer-1.5"
     override val engineVersion: String = "68M-int8 / sherpa-onnx-2.0.4"
@@ -43,7 +46,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
         segmentTimestamps = true,
         wordTimestamps = false,
         streaming = false,
-        speakerLabels = false
+        speakerLabels = true
     )
 
     override suspend fun transcribe(
@@ -51,6 +54,17 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
         mimeType: String?,
         onProgress: (Float) -> Unit
     ): AsrResult = withContext(Dispatchers.IO) {
+        // Serialize heavy local inference with Vault work. This avoids OneDrive
+        // token/catalog allocations competing with the native ASR/diarization models.
+        VaultOperationCoordinator.withMeasuredLock(
+            operation = "offline-asr",
+            onDiagnostic = { message ->
+                ActivityLog.record(
+                    appContext, "ASR_ENGINE", "vault_coordination",
+                    details = mapOf("message" to message)
+                )
+            }
+        ) {
         recognizerMutex.withLock {
             val startedAt = System.nanoTime()
             val operationId = ActivityLog.newOperationId()
@@ -132,12 +146,97 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                     details = mapOf("segmentCount" to rawChunks.size)
                 )
 
-                val segments = AsrChunkNormalizer.normalize(rawChunks)
+                val recognizedSegments = AsrChunkNormalizer.normalize(rawChunks)
                     .map { segment ->
                         val learned = AsrLearningStore.apply(appContext, segment.text)
                         segment.copy(text = TranscriptTextFormatter.format(learned))
                     }
                     .filter { it.text.isNotBlank() }
+
+                // Speaker diarization is a separate, local pass. If its model is unavailable
+                // or the recording exceeds the safe memory budget, preserve the ASR transcript.
+                val diarizationStartedAt = System.nanoTime()
+                ActivityLog.record(
+                    appContext, "ASR_DIARIZATION", "pipeline_started", operationId = operationId,
+                    details = mapOf(
+                        "recognizedSegments" to recognizedSegments.size,
+                        "audioDurationMs" to (sampleCount * 1000L / TARGET_SAMPLE_RATE)
+                    )
+                )
+                val segments = try {
+                    onProgress(0.97f)
+                    val turns = speakerDiarizer.diarize(temporaryPcm) { fraction ->
+                        onProgress(0.97f + 0.02f * fraction.coerceIn(0f, 1f))
+                    }
+                    val alignment = SpeakerTranscriptAligner.alignWithDiagnostics(recognizedSegments, turns)
+                    val aligned = alignment.segments
+                    turns.groupBy { it.speakerId }.toSortedMap().forEach { (speakerId, speakerTurns) ->
+                        ActivityLog.record(
+                            appContext, "ASR_DIARIZATION", "cluster_summary", operationId = operationId,
+                            details = mapOf(
+                                "bestSpeakerId" to speakerId,
+                                "speakerTurnCount" to speakerTurns.size,
+                                "clusterDurationMs" to speakerTurns.sumOf { (it.endMs - it.startMs).coerceAtLeast(0L) },
+                                "averageConfidencePercent" to (speakerTurns.map { it.confidence }.average() * 100.0).toInt()
+                            )
+                        )
+                    }
+                    alignment.diagnostics.forEachIndexed { index, diagnostic ->
+                        ActivityLog.record(
+                            appContext, "ASR_DIARIZATION", "segment_alignment",
+                            outcome = if (diagnostic.reason == "assigned") "OK" else "WARN",
+                            operationId = operationId,
+                            details = mapOf(
+                                "segmentIndex" to index,
+                                "startMs" to diagnostic.startMs,
+                                "endMs" to diagnostic.endMs,
+                                "bestSpeakerId" to diagnostic.bestSpeakerId,
+                                "bestOverlapMs" to diagnostic.bestOverlapMs,
+                                "secondOverlapMs" to diagnostic.secondOverlapMs,
+                                "coveragePercent" to diagnostic.coveragePercent,
+                                "alignmentReason" to diagnostic.reason
+                            )
+                        )
+                    }
+                    ActivityLog.record(
+                        appContext, "ASR_DIARIZATION", "completed", operationId = operationId,
+                        details = mapOf(
+                            "turnCount" to turns.size,
+                            "speakerCount" to turns.map { it.speakerId }.distinct().size,
+                            "speakerIds" to turns.map { it.speakerId }.distinct().sorted().joinToString(","),
+                            "labelledSegments" to aligned.count { it.speakerId != null },
+                            "unlabelledSegments" to aligned.count { it.speakerId == null },
+                            "model" to speakerDiarizer.engineVersion
+                        )
+                    )
+                    aligned
+                } catch (error: OutOfMemoryError) {
+                    // A native/JVM allocation failure during the optional speaker pass must
+                    // not discard the already decoded transcript. Do not retry diarization.
+                    runCatching {
+                        ActivityLog.record(
+                            appContext, "ASR_DIARIZATION", "skipped_oom", "ERROR", operationId,
+                            details = mapOf(
+                                "reason" to (error.localizedMessage ?: error.javaClass.simpleName),
+                                "elapsedMs" to (System.nanoTime() - diarizationStartedAt) / 1_000_000L,
+                                "fallbackSegments" to recognizedSegments.size
+                            ),
+                            error = error
+                        )
+                    }
+                    recognizedSegments
+                } catch (error: Exception) {
+                    ActivityLog.record(
+                        appContext, "ASR_DIARIZATION", "skipped", "WARN", operationId,
+                        details = mapOf(
+                            "reason" to (error.localizedMessage ?: error.javaClass.simpleName),
+                            "elapsedMs" to (System.nanoTime() - diarizationStartedAt) / 1_000_000L,
+                            "fallbackSegments" to recognizedSegments.size
+                        ),
+                        error = error
+                    )
+                    recognizedSegments
+                }
 
                 // Empty decode output is a failed ASR pass, not a successful transcript.
                 require(segments.isNotEmpty()) {
@@ -175,6 +274,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                 temporaryAudio.delete()
                 temporaryPcm.delete()
             }
+        }
         }
     }
 
