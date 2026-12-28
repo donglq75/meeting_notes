@@ -165,6 +165,22 @@ internal class SherpaSpeakerDiarizationEngine(
                         "totalElapsedMs" to (System.nanoTime() - startedAt) / 1_000_000L
                     )
                 )
+                nativeSegments.forEachIndexed { index, segment ->
+                    val startMs = (segment.start * 1000f).toLong().coerceAtLeast(0L)
+                    val endMs = (segment.end * 1000f).toLong().coerceAtLeast(startMs + 1L)
+                    ActivityLog.record(
+                        appContext, "ASR_DIARIZATION", "native_turn",
+                        outcome = if (segment.speaker >= 0) "OK" else "WARN",
+                        operationId = operationId,
+                        details = mapOf(
+                            "turnIndex" to index,
+                            "startMs" to startMs,
+                            "endMs" to endMs,
+                            "speakerId" to if (segment.speaker >= 0) "speaker-${segment.speaker}" else "unassigned",
+                            "confidencePercent" to if (segment.confidence == -2f) -1 else (segment.confidence.coerceIn(0f, 1f) * 100f).toInt()
+                        )
+                    )
+                }
                 nativeSegments.mapNotNull { segment ->
                     val start = (segment.start * 1000f).toLong().coerceAtLeast(0L)
                     val end = (segment.end * 1000f).toLong().coerceAtLeast(start + 1L)
