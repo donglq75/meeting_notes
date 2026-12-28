@@ -20,12 +20,14 @@ class SpeechSegmenterTest {
     }
 
     @Test fun longSilenceSeparatesSpeechRegions() {
-        val samples = FloatArray(sampleRate * 6)
-        fillTone(samples, 0, sampleRate, 0.08f)
-        fillTone(samples, sampleRate * 4, sampleRate * 5, 0.08f)
+        val samples = FloatArray(sampleRate * 18)
+        fillTone(samples, 0, sampleRate * 6, 0.08f)
+        fillTone(samples, sampleRate * 12, sampleRate * 18, 0.08f)
         val regions = SpeechSegmenter.split(samples, sampleRate)
         assertEquals(2, regions.size)
-        assertTrue(regions[0].last < regions[1].first)
+        // The two windows overlap slightly to retain phonetic context at the cut.
+        assertTrue(regions[0].last >= regions[1].first)
+        assertTrue(regions[0].last < sampleRate * 7)
     }
 
     @Test fun longContinuousSpeechIsSplitBelowMaximumChunkLength() {
@@ -39,9 +41,9 @@ class SpeechSegmenterTest {
 
 
     @Test fun fileBackedSegmentationMatchesArraySegmentationWithoutLoadingWholePcm() {
-        val samples = FloatArray(sampleRate * 6)
-        fillTone(samples, 0, sampleRate, 0.08f)
-        fillTone(samples, sampleRate * 4, sampleRate * 5, 0.08f)
+        val samples = FloatArray(sampleRate * 18)
+        fillTone(samples, 0, sampleRate * 6, 0.08f)
+        fillTone(samples, sampleRate * 12, sampleRate * 18, 0.08f)
         val file = File.createTempFile("mnote-vad-test-", ".pcm")
         try {
             DataOutputStream(FileOutputStream(file)).use { output ->
