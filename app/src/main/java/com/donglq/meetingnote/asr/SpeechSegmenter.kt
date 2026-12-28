@@ -20,7 +20,6 @@ internal object SpeechSegmenter {
     private const val MERGE_GAP_MS = 900
     private const val EDGE_PADDING_MS = 250
     private const val MAX_CHUNK_MS = 14_000
-    private const val TARGET_CHUNK_MS = 10_000
     private const val MIN_SPLIT_MS = 5_000
     private const val SPLIT_SEARCH_MS = 2_000
 
@@ -108,7 +107,6 @@ internal object SpeechSegmenter {
         }
 
         val maxFrames = (MAX_CHUNK_MS / FRAME_MS).coerceAtLeast(1)
-        val targetFrames = (TARGET_CHUNK_MS / FRAME_MS).coerceAtLeast(1)
         val minFrames = (MIN_SPLIT_MS / FRAME_MS).coerceAtLeast(1)
         val searchFrames = (SPLIT_SEARCH_MS / FRAME_MS).coerceAtLeast(1)
         val padding = sampleRate * EDGE_PADDING_MS / 1000
@@ -118,9 +116,11 @@ internal object SpeechSegmenter {
         for ((regionStart, regionEnd) in merged) {
             var cursor = regionStart
             while (regionEnd - cursor > maxFrames) {
-                val target = cursor + targetFrames
-                val searchStart = maxOf(cursor + minFrames, target - searchFrames)
-                val searchEnd = minOf(regionEnd - minFrames, target + searchFrames)
+                // Search the whole safe interval (5–14 s) for the quietest acoustic
+                // boundary. The midpoint is only a tie-breaker for steady-level audio.
+                val target = cursor + (minFrames + maxFrames) / 2
+                val searchStart = cursor + minFrames
+                val searchEnd = minOf(regionEnd - minFrames, cursor + maxFrames)
                 var splitAt = target.coerceIn(cursor + 1, regionEnd - 1)
                 var lowest = Double.POSITIVE_INFINITY
                 if (searchStart < searchEnd) {
