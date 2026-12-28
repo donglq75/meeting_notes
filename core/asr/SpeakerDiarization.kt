@@ -2,12 +2,7 @@ package com.donglq.meetingnote.core.asr
 
 import java.io.File
 
-/**
- * One detected speaker turn on the source recording timeline.
- *
- * Times are milliseconds from the beginning of the original recording. Speaker IDs
- * are anonymous cluster IDs (for example, "speaker-0"), not attendee identities.
- */
+/** One detected speaker turn on the source recording timeline. */
 data class SpeakerTurn(
     val startMs: Long,
     val endMs: Long,
@@ -22,25 +17,31 @@ data class SpeakerTurn(
     }
 }
 
-/**
- * Offline speaker diarization boundary.
- *
- * The input is a temporary, app-private, mono PCM16LE file at 16 kHz. Implementations
- * must not upload audio or retain it after the call. Returned timestamps refer to the
- * original recording, not to a cropped processing window.
- */
 interface SpeakerDiarizationEngine {
     val engineId: String
     val engineVersion: String
-
     suspend fun diarize(pcm16kMono: File, onProgress: (Float) -> Unit = {}): List<SpeakerTurn>
 }
 
+/** Diagnostic for one ASR interval; contains timing/metadata only, never transcript text. */
+data class SpeakerAlignmentDiagnostic(
+    val startMs: Long,
+    val endMs: Long,
+    val speakerId: String?,
+    val bestOverlapMs: Long,
+    val secondOverlapMs: Long,
+    val coveragePercent: Int,
+    val reason: String
+)
+
+data class SpeakerAlignmentResult(
+    val segments: List<TranscriptSegment>,
+    val diagnostics: List<SpeakerAlignmentDiagnostic>
+)
+
 /**
- * Adds a speaker ID only when one speaker clearly dominates the transcript interval.
- * Broad ASR chunks that contain multiple speakers remain unlabelled rather than being
- * assigned a misleading speaker. This is especially important until ASR word/phrase
- * timestamps are available.
+ * Aligns broad ASR intervals conservatively. Diagnostics explain why a segment
+ * was or was not labelled, without logging the recognized words.
  */
 object SpeakerTranscriptAligner {
     fun align(
@@ -49,38 +50,63 @@ object SpeakerTranscriptAligner {
         minimumCoverage: Float = 0.60f,
         dominanceRatio: Float = 1.50f,
         minimumConfidence: Float = 0.35f
-    ): List<TranscriptSegment> {
+    ): List<TranscriptSegment> =
+        alignWithDiagnostics(segments, turns, minimumCoverage, dominanceRatio, minimumConfidence).segments
+
+    fun alignWithDiagnostics(
+        segments: List<TranscriptSegment>,
+        turns: List<SpeakerTurn>,
+        minimumCoverage: Float = 0.60f,
+        dominanceRatio: Float = 1.50f,
+        minimumConfidence: Float = 0.35f
+    ): SpeakerAlignmentResult {
         require(minimumCoverage in 0f..1f)
         require(dominanceRatio >= 1f)
         require(minimumConfidence in 0f..1f)
 
-        return segments.map { segment ->
+        val diagnostics = ArrayList<SpeakerAlignmentDiagnostic>(segments.size)
+        val aligned = segments.map { segment ->
             val duration = (segment.endMs - segment.startMs).coerceAtLeast(0L)
-            if (duration == 0L) return@map segment
+            if (duration == 0L) {
+                diagnostics += SpeakerAlignmentDiagnostic(segment.startMs, segment.endMs, segment.speakerId, 0L, 0L, 0, "zero_duration")
+                return@map segment
+            }
 
-            val overlapBySpeaker = turns.asSequence()
-                .filter { it.confidence >= minimumConfidence }
-                .mapNotNull { turn ->
-                    val overlap = minOf(segment.endMs, turn.endMs) -
-                        maxOf(segment.startMs, turn.startMs)
-                    if (overlap <= 0L) null else turn.speakerId to overlap
-                }
-                .groupBy({ it.first }, { it.second })
-                .mapValues { (_, overlaps) -> overlaps.sum() }
+            val overlapping = turns.mapNotNull { turn ->
+                val overlap = minOf(segment.endMs, turn.endMs) - maxOf(segment.startMs, turn.startMs)
+                if (overlap <= 0L) null else turn to overlap
+            }
+            val confident = overlapping.filter { it.first.confidence >= minimumConfidence }
+            val overlapBySpeaker = confident
+                .groupBy({ it.first.speakerId }, { it.second })
+                .mapValues { (_, values) -> values.sum() }
                 .entries
                 .sortedByDescending { it.value }
 
             val best = overlapBySpeaker.firstOrNull()
             val second = overlapBySpeaker.getOrNull(1)
             val coverage = (best?.value ?: 0L).toFloat() / duration.toFloat()
-            val clearlyDominant = second == null ||
-                best!!.value.toFloat() >= second.value.toFloat() * dominanceRatio
-
-            val detectedSpeakerId = best?.key.takeIf {
-                best != null && coverage >= minimumCoverage && clearlyDominant
+            val dominant = second == null || best!!.value.toFloat() >= second.value.toFloat() * dominanceRatio
+            val reason = when {
+                best == null && overlapping.isEmpty() -> "no_overlap"
+                best == null -> "low_confidence_only"
+                coverage < minimumCoverage -> "insufficient_coverage"
+                !dominant -> "ambiguous_speaker_overlap"
+                else -> "assigned"
             }
-            // Preserve a user-assigned speaker label when diarization has no safe match.
-            segment.copy(speakerId = detectedSpeakerId ?: segment.speakerId)
+            val detected = best?.key.takeIf { reason == "assigned" }
+            val finalSpeaker = detected ?: segment.speakerId
+            diagnostics += SpeakerAlignmentDiagnostic(
+                startMs = segment.startMs,
+                endMs = segment.endMs,
+                speakerId = finalSpeaker,
+                bestOverlapMs = best?.value ?: 0L,
+                secondOverlapMs = second?.value ?: 0L,
+                coveragePercent = (coverage * 100f).toInt().coerceIn(0, 100),
+                reason = if (detected == null && segment.speakerId != null) "preserved_existing_label_$reason" else reason
+            )
+            segment.copy(speakerId = finalSpeaker)
         }
+        return SpeakerAlignmentResult(aligned, diagnostics)
     }
 }
