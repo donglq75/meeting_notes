@@ -1880,18 +1880,18 @@ private fun MeetingNoteHome(
                                         .padding(start = 8.dp, top = 6.dp, end = 6.dp, bottom = 6.dp)
                                         .pointerInput(activeMarkupTool, selectedHighlightColor, fingerMarkupEnabled, personalReviewNotes, transcriptText, transcriptTextLayout) {
                                             awaitEachGesture {
-                                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
                                                 val isStylus = down.type == PointerType.Stylus
-                                                // Finger scrolling stays native. A finger starts markup only after
-                                                // a deliberate long-press, then dragging selects text. S Pen can
-                                                // begin selection immediately without changing touch scrolling.
+                                                // Keep ordinary touch scrolling native. Markup is entered only
+                                                // after a deliberate long-press for BOTH touch and S Pen, so
+                                                // a normal drag can always be claimed by verticalScroll.
                                                 val isEnabledFinger = down.type == PointerType.Touch &&
                                                     (fingerMarkupEnabled || activeMarkupTool == "note")
                                                 if (!isStylus && !isEnabledFinger) return@awaitEachGesture
                                                 val layout = transcriptTextLayout ?: return@awaitEachGesture
                                                 val pointerId = down.id
-                                                val markDown = if (isStylus) down else
-                                                    awaitLongPressOrCancellation(pointerId) ?: return@awaitEachGesture
+                                                val markDown = awaitLongPressOrCancellation(pointerId)
+                                                    ?: return@awaitEachGesture
                                                 val mapping = TranscriptNoteMarkerTransformation(personalReviewNotes, markerTransparent = true)
                                                     .filter(AnnotatedString(transcriptText)).offsetMapping
                                                 val startOffset = mapping.transformedToOriginal(
