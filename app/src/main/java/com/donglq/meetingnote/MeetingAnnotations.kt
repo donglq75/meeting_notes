@@ -176,6 +176,7 @@ internal fun migrateSessionUri(context: Context, oldUri: String, newUri: String,
     }
     migrate(keyedFile("workspaces", "meeting_"), targetFile("workspaces", "meeting_"), false)
     migrate(keyedFile("transcripts", "draft_"), targetFile("transcripts", "draft_"), true)
+    migrate(keyedFile("workspace_events", "events_"), targetFile("workspace_events", "events_"), false)
 }
 private fun listSavedMeetingSessionsRaw(context: Context): List<SavedMeetingSession> {
     val sessions = linkedMapOf<String, SavedMeetingSession>()
@@ -385,7 +386,8 @@ internal fun saveMeetingWorkspace(
     context: Context,
     audioUri: String,
     workspace: MeetingWorkspace,
-    createdAt: Long? = null
+    createdAt: Long? = null,
+    recordMutations: Boolean = true
 ) {
     val file = workspaceFile(context, audioUri)
     val existingCreatedAt = runCatching {
@@ -436,6 +438,12 @@ internal fun saveMeetingWorkspace(
     // Reopening an unchanged meeting must not touch its modified time.
     val existing = runCatching { readAtomicText(file) }.getOrNull()
     if (existing != serialized) {
+        val previousRoot = existing?.let { runCatching { JSONObject(it) }.getOrNull() }
+        // Record immutable item-level mutations before publishing the new snapshot.
+        // The journal survives failed/offline OneDrive uploads and is retried later.
+        if (recordMutations) {
+            WorkspaceMutationLedger.appendChanges(context, audioUri, previousRoot, workspace)
+        }
         writeAtomicText(file, serialized)
         ActivityLog.record(
             context, "WORKSPACE", "saved",
@@ -537,6 +545,7 @@ internal fun deleteSavedMeetingSession(context: Context, audioUri: String) {
     File(File(context.filesDir, "workspaces"), "meeting_${key}.json").delete()
     File(File(context.filesDir, "transcripts"), "draft_${key}.json").delete()
     File(File(context.filesDir, "session_sync"), "sync_${key}.json").delete()
+    File(File(context.filesDir, "workspace_events"), "events_${key}.json").delete()
 
     val uri = Uri.parse(audioUri)
     if (uri.scheme == "file") {
