@@ -71,6 +71,22 @@
 - [ ] Kiểm thử bảo mật và khôi phục trên thiết bị thật.
 - [ ] Phát hành beta trước khi bật auto-sync mặc định.
 
+## Phase 7 — Offline speaker diarization
+
+Mục tiêu: xác định **ai nói ở đoạn nào** trong cuộc họp, hoàn toàn trên thiết bị. Diarization chỉ phân nhóm giọng nói thành Speaker 1, Speaker 2...; không tự biết danh tính thật của người nói. Người dùng có thể đổi nhãn thành tên người tham dự sau khi kiểm tra.
+
+- [ ] Đánh giá API diarization của sherpa-onnx trên Android ARM64 và khả năng tương thích với runtime hiện dùng trong Mnote.
+- [ ] Đánh giá pipeline segmentation + speaker embeddings + clustering; thử model Pyannote segmentation 3.0 và 3D-Speaker ERes2Net, kiểm tra giấy phép, kích thước, RAM, tốc độ và độ chính xác với tiếng Việt.
+- [ ] Tạo model store riêng cho diarization: tải qua HTTPS, manifest pin phiên bản/kích thước/SHA-256, lưu app-private; không tải model vào APK.
+- [ ] Xây dựng hợp đồng SpeakerDiarizationEngine độc lập với AsrEngine, hỗ trợ tiến độ, hủy tác vụ và giải phóng native resources.
+- [ ] Chạy diarization trên audio PCM mono 16 kHz đã giải mã; giữ nguyên offset thời gian của audio gốc.
+- [ ] Ghép khoảng thời gian speaker với TranscriptSegment theo overlap; xử lý đoạn không chắc chắn/overlap bằng nhãn chưa xác định thay vì đoán.
+- [ ] Bật capability speakerLabels chỉ khi pipeline diarization thực sự hoạt động; ASR vẫn chạy độc lập nếu người dùng tắt hoặc model diarization chưa cài.
+- [ ] Hiển thị nhãn speaker trong transcript; cho phép đổi tên, sửa speaker của đoạn và phát lại đoạn audio để xác minh.
+- [ ] Lưu speaker IDs/labels và các chỉnh sửa trong dữ liệu phiên họp; đồng bộ như dữ liệu cuộc họp đã mã hóa đầu-cuối, không gửi audio/transcript rõ lên cloud.
+- [ ] Kiểm thử audio tiếng Việt nhiều người nói, giọng miền Bắc/Trung/Nam, giọng gần nhau, tiếng ồn, người nói ngắn, nói chồng lấn và cuộc họp dài; đo sai số phân đoạn, nhầm speaker, thời gian xử lý và RAM trên OnePlus.
+- [ ] Chỉ bật mặc định sau khi người dùng kiểm tra kết quả thực tế; luôn cho phép tắt diarization và sửa nhãn thủ công.
+
 ## Non-negotiable security rules
 
 - Cloud providers chỉ nhận ciphertext và opaque IDs.
