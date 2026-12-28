@@ -680,10 +680,17 @@ internal class VaultSessionSync(
             "Phiên họp có định dạng không được hỗ trợ."
         }
         val ids = manifest.optJSONArray("chunkIds") ?: error("Manifest thiếu danh sách audio.")
+        onDiagnostic(
+            "SYNC_TRACE restore_payload_start session=${sessionId.takeLast(8)} revision=$revision " +
+                "chunks=${ids.length()} preferredUriScheme=${preferredAudioUri?.let { Uri.parse(it).scheme } ?: "new"}"
+        )
         val chunkParts = mutableMapOf<Int, ByteArray>()
         val seen = BooleanArray(ids.length())
         for (i in 0 until ids.length()) {
             val id = ids.getString(i)
+            onDiagnostic(
+                "SYNC_TRACE restore_chunk_start session=${sessionId.takeLast(8)} revision=$revision chunk=${i + 1}/${ids.length()}"
+            )
             val encrypted = provider.downloadObject(id)
             val plain = try {
                 VaultCrypto.decryptObject(key, encrypted, CHUNK_AAD)
@@ -711,27 +718,46 @@ internal class VaultSessionSync(
             chunkParts.toSortedMap().values.forEach { part -> out.write(part); part.fill(0) }
         }.toByteArray()
         require(audio.size == manifest.optInt("audioLength")) { "Kích thước audio khôi phục không khớp." }
+        onDiagnostic(
+            "SYNC_TRACE restore_audio_verified session=${sessionId.takeLast(8)} revision=$revision bytes=${audio.size}"
+        )
 
         val directory = File(app.filesDir, "recordings").apply { mkdirs() }
         val name = safeName(manifest.optString("audioName"))
         val preferredUri = preferredAudioUri?.let(Uri::parse)
-        val preferredFile = preferredUri?.takeIf { it.scheme == "file" }
-            ?.path?.let { File(it) }?.takeIf { it.isFile }
-        val existingFile = preferredFile ?: directory.listFiles()
-            ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
-            ?.firstOrNull { file ->
-                readSyncMetadata(Uri.fromFile(file).toString())?.sessionId == sessionId
-            }
+        // A linked file:// URI is the stable local identity of this meeting. If its
+        // file is temporarily missing, recreate it at that exact path; never silently
+        // switch the linked session to a different Restored_* URI.
+        val preferredFileUri = preferredUri?.takeIf { it.scheme == "file" }
+        val preferredFile = preferredFileUri?.path?.let(::File)
+        val existingFile = if (preferredFileUri != null) {
+            preferredFile
+        } else {
+            directory.listFiles()
+                ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
+                ?.firstOrNull { file ->
+                    readSyncMetadata(Uri.fromFile(file).toString())?.sessionId == sessionId
+                }
+        }
         val stableRestoredFile = File(directory, "Restored_${sessionId.takeLast(8)}_$name")
         val outputFile = existingFile ?: stableRestoredFile
-        // Preserve a selected SAF/MediaStore URI as the logical record key. Creating
-        // another app-owned audio file here would duplicate the same meeting locally.
+        // Preserve a selected SAF/MediaStore URI only when it still resolves to the
+        // exact authenticated audio. A mismatch must fail closed rather than create a
+        // second local record under a replacement URI.
         val keepOriginalContentUri = preferredUri?.scheme == "content" && runCatching {
             val localAudio = app.contentResolver.openInputStream(preferredUri)?.use { it.readBytes() }
                 ?: return@runCatching false
             try { MessageDigest.isEqual(localAudio, audio) } finally { localAudio.fill(0) }
         }.getOrDefault(false)
-        val audioUri = if (keepOriginalContentUri) preferredUri!! else Uri.fromFile(outputFile)
+        if (preferredUri?.scheme == "content" && !keepOriginalContentUri) {
+            audio.fill(0)
+            throw SecurityException("URI audio đang liên kết không còn trỏ tới đúng bản ghi; giữ nguyên dữ liệu cục bộ, không tạo bản ghi thay thế.")
+        }
+        val audioUri = when {
+            keepOriginalContentUri -> preferredUri!!
+            preferredFileUri != null -> preferredFileUri
+            else -> Uri.fromFile(outputFile)
+        }
         val workspace = workspaceFromJson(manifest.optJSONObject("workspace") ?: JSONObject())
         val segments = buildList {
             val array = manifest.optJSONArray("transcript") ?: JSONArray()
@@ -780,6 +806,10 @@ internal class VaultSessionSync(
                 sessionId, revision, restoredFingerprint, createdAt, System.currentTimeMillis(),
                 WorkspaceMutationLedger.fingerprint(restoredEvents)
             )
+        )
+        onDiagnostic(
+            "SYNC_TRACE restore_persisted session=${sessionId.takeLast(8)} revision=$revision " +
+                "uriScheme=${audioUri.scheme} workspaceItems=${workspace.timedNotes.size + workspace.personalReviewNotes.size + workspace.segmentAnnotations.size + workspace.transcriptHighlights.size}"
         )
         audio.fill(0)
         return RestoredSession(audioUri, name, audio.size.toLong(), outputFile, workspace, segments)
@@ -940,35 +970,48 @@ internal class VaultSessionSync(
                                     "localRevision=${localMeta.revision} remoteRevision=${selected.revision} " +
                                     "audioUriScheme=${runCatching { Uri.parse(canonical.audioUri).scheme }.getOrNull() ?: "unknown"}"
                             )
-                            runCatching { restoreSelected(selected, canonical.audioUri, key, provider) }
-                                .onSuccess { restored ->
-                                    refreshed++
-                                    canonicalTranscript = restored.transcript
-                                    onDiagnostic(
-                                        "SYNC_TRACE refresh_success session=${sessionId.takeLast(8)} " +
-                                            "appliedRevision=${selected.revision} workspaceItems=" +
-                                            "${restored.workspace.timedNotes.size + restored.workspace.personalReviewNotes.size + restored.workspace.segmentAnnotations.size + restored.workspace.transcriptHighlights.size} " +
-                                            "transcriptSegments=${restored.transcript.size}"
-                                    )
+                            var refreshOutcome = "unknown"
+                            try {
+                                val restored = restoreSelected(selected, canonical.audioUri, key, provider)
+                                check(restored.audioUri.toString() == canonical.audioUri) {
+                                    "Khôi phục đã đổi URI của phiên đang liên kết; từ chối tạo bản ghi/file thay thế."
                                 }
-                                .onFailure { error ->
-                                    safeToConsolidate = false
-                                    failed++
-                                    val causes = generateSequence(error as Throwable?) { it.cause }
-                                        .take(4)
-                                        .joinToString(" <- ") { cause ->
-                                            "${cause.javaClass.simpleName}:${cause.localizedMessage?.take(180) ?: "no-message"}"
-                                        }
-                                    onDiagnostic(
-                                        "SYNC_TRACE refresh_failure session=${sessionId.takeLast(8)} " +
-                                            "localRevision=${localMeta.revision} remoteRevision=${selected.revision} " +
-                                            "causeChain=$causes"
-                                    )
-                                    onDiagnostic(
-                                        "Không cập nhật được phiên đã liên kết …${sessionId.takeLast(8)}; " +
-                                            "giữ nguyên dữ liệu cục bộ. Chi tiết: ${error.localizedMessage ?: error.javaClass.simpleName}."
-                                    )
-                                }
+                                refreshed++
+                                canonicalTranscript = restored.transcript
+                                refreshOutcome = "success"
+                                onDiagnostic(
+                                    "SYNC_TRACE refresh_success session=${sessionId.takeLast(8)} " +
+                                        "appliedRevision=${selected.revision} workspaceItems=" +
+                                        "${restored.workspace.timedNotes.size + restored.workspace.personalReviewNotes.size + restored.workspace.segmentAnnotations.size + restored.workspace.transcriptHighlights.size} " +
+                                        "transcriptSegments=${restored.transcript.size}"
+                                )
+                            } catch (error: kotlinx.coroutines.CancellationException) {
+                                refreshOutcome = "cancelled"
+                                throw error
+                            } catch (error: Throwable) {
+                                safeToConsolidate = false
+                                failed++
+                                refreshOutcome = "failed"
+                                val causes = generateSequence(error as Throwable?) { it.cause }
+                                    .take(6)
+                                    .joinToString(" <- ") { cause ->
+                                        "${cause.javaClass.simpleName}:${cause.localizedMessage?.take(220) ?: "no-message"}"
+                                    }
+                                onDiagnostic(
+                                    "SYNC_TRACE refresh_failure session=${sessionId.takeLast(8)} " +
+                                        "localRevision=${localMeta.revision} remoteRevision=${selected.revision} " +
+                                        "causeChain=$causes"
+                                )
+                                onDiagnostic(
+                                    "Không cập nhật được phiên đã liên kết …${sessionId.takeLast(8)}; " +
+                                        "giữ nguyên dữ liệu cục bộ. Chi tiết: ${error.localizedMessage ?: error.javaClass.simpleName}."
+                                )
+                            } finally {
+                                onDiagnostic(
+                                    "SYNC_TRACE refresh_end session=${sessionId.takeLast(8)} " +
+                                        "localRevision=${localMeta.revision} remoteRevision=${selected.revision} outcome=$refreshOutcome"
+                                )
+                            }
                         }
                     }
                     // Run local duplicate detection on every pass, not only after a newer
