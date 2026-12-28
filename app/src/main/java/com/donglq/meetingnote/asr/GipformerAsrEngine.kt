@@ -6,6 +6,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import com.donglq.meetingnote.ActivityLog
+import com.donglq.meetingnote.sync.VaultOperationCoordinator
 import com.donglq.meetingnote.core.asr.AsrCapabilities
 import com.donglq.meetingnote.core.asr.AsrEngine
 import com.donglq.meetingnote.core.asr.AsrResult
@@ -53,6 +54,17 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
         mimeType: String?,
         onProgress: (Float) -> Unit
     ): AsrResult = withContext(Dispatchers.IO) {
+        // Serialize heavy local inference with Vault work. This avoids OneDrive
+        // token/catalog allocations competing with the native ASR/diarization models.
+        VaultOperationCoordinator.withMeasuredLock(
+            operation = "offline-asr",
+            onDiagnostic = { message ->
+                ActivityLog.record(
+                    appContext, "ASR_ENGINE", "vault_coordination",
+                    details = mapOf("message" to message)
+                )
+            }
+        ) {
         recognizerMutex.withLock {
             val startedAt = System.nanoTime()
             val operationId = ActivityLog.newOperationId()
@@ -203,6 +215,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                 temporaryAudio.delete()
                 temporaryPcm.delete()
             }
+        }
         }
     }
 
