@@ -49,7 +49,7 @@ internal object ActivityLog {
         "highlightCount", "hasWorkspace", "model", "progressStage", "errorType",
         "recordingState", "resultCount", "importedCount", "failedCount", "conflictCount", "uploadedCount", "unchangedCount", "workspaceBytes", "workspaceItems",
         "timedNoteCount", "reviewNoteCount", "segmentAnnotationCount", "highlightCount", "changed",
-        "eventCount", "journalEvents"
+        "eventCount", "journalEvents", "speakerCount", "speakerIds", "turnCount", "labelledSegments", "unlabelledSegments"
     )
 
     fun newOperationId(): String = UUID.randomUUID().toString().take(8)
