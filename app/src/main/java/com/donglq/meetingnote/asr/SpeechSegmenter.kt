@@ -81,7 +81,7 @@ internal object SpeechSegmenter {
             if (quiet && quietStart < 0) quietStart = i
             if (!quiet && quietStart >= 0) {
                 if (i - quietStart >= minPauseFrames) {
-                    val midpoint = (quietStart + i) / 2
+                    val midpoint = quietStart + minPauseFrames / 2
                     if (midpoint >= minFrames && midpoint <= rms.size - minFrames) boundaries += midpoint
                 }
                 quietStart = -1
