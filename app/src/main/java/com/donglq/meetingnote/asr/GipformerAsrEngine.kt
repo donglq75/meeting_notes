@@ -155,6 +155,14 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
 
                 // Speaker diarization is a separate, local pass. If its model is unavailable
                 // or the recording exceeds the safe memory budget, preserve the ASR transcript.
+                val diarizationStartedAt = System.nanoTime()
+                ActivityLog.record(
+                    appContext, "ASR_DIARIZATION", "pipeline_started", operationId = operationId,
+                    details = mapOf(
+                        "recognizedSegments" to recognizedSegments.size,
+                        "audioDurationMs" to (sampleCount * 1000L / TARGET_SAMPLE_RATE)
+                    )
+                )
                 val segments = try {
                     onProgress(0.97f)
                     val turns = speakerDiarizer.diarize(temporaryPcm) { fraction ->
@@ -170,10 +178,29 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                         )
                     )
                     aligned
+                } catch (error: OutOfMemoryError) {
+                    // A native/JVM allocation failure during the optional speaker pass must
+                    // not discard the already decoded transcript. Do not retry diarization.
+                    runCatching {
+                        ActivityLog.record(
+                            appContext, "ASR_DIARIZATION", "skipped_oom", "ERROR", operationId,
+                            details = mapOf(
+                                "reason" to (error.localizedMessage ?: error.javaClass.simpleName),
+                                "elapsedMs" to (System.nanoTime() - diarizationStartedAt) / 1_000_000L,
+                                "fallbackSegments" to recognizedSegments.size
+                            ),
+                            error = error
+                        )
+                    }
+                    recognizedSegments
                 } catch (error: Exception) {
                     ActivityLog.record(
                         appContext, "ASR_DIARIZATION", "skipped", "WARN", operationId,
-                        details = mapOf("reason" to (error.localizedMessage ?: error.javaClass.simpleName)),
+                        details = mapOf(
+                            "reason" to (error.localizedMessage ?: error.javaClass.simpleName),
+                            "elapsedMs" to (System.nanoTime() - diarizationStartedAt) / 1_000_000L,
+                            "fallbackSegments" to recognizedSegments.size
+                        ),
                         error = error
                     )
                     recognizedSegments
