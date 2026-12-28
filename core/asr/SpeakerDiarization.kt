@@ -28,6 +28,7 @@ data class SpeakerAlignmentDiagnostic(
     val startMs: Long,
     val endMs: Long,
     val speakerId: String?,
+    val bestSpeakerId: String?,
     val bestOverlapMs: Long,
     val secondOverlapMs: Long,
     val coveragePercent: Int,
@@ -68,7 +69,7 @@ object SpeakerTranscriptAligner {
         val aligned = segments.map { segment ->
             val duration = (segment.endMs - segment.startMs).coerceAtLeast(0L)
             if (duration == 0L) {
-                diagnostics += SpeakerAlignmentDiagnostic(segment.startMs, segment.endMs, segment.speakerId, 0L, 0L, 0, "zero_duration")
+                diagnostics += SpeakerAlignmentDiagnostic(segment.startMs, segment.endMs, segment.speakerId, null, 0L, 0L, 0, "zero_duration")
                 return@map segment
             }
 
@@ -100,6 +101,7 @@ object SpeakerTranscriptAligner {
                 startMs = segment.startMs,
                 endMs = segment.endMs,
                 speakerId = finalSpeaker,
+                bestSpeakerId = best?.key,
                 bestOverlapMs = best?.value ?: 0L,
                 secondOverlapMs = second?.value ?: 0L,
                 coveragePercent = (coverage * 100f).toInt().coerceIn(0, 100),
