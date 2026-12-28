@@ -159,6 +159,8 @@ internal class SherpaSpeakerDiarizationEngine(
                     appContext, "ASR_DIARIZATION", "native_process_completed", operationId = operationId,
                     details = mapOf(
                         "segmentCount" to nativeSegments.size,
+                        "speakerCount" to nativeSegments.asSequence().map { it.speaker }.filter { it >= 0 }.distinct().count(),
+                        "speakerIds" to nativeSegments.asSequence().map { it.speaker }.filter { it >= 0 }.distinct().sorted().joinToString(","),
                         "nativeDurationMs" to (System.nanoTime() - nativeStartedAt) / 1_000_000L,
                         "totalElapsedMs" to (System.nanoTime() - startedAt) / 1_000_000L
                     )
