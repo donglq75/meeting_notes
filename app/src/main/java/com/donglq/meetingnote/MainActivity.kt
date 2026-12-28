@@ -802,6 +802,11 @@ private fun MeetingNoteHome(
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+    // Keep long offline recognition alive across Compose navigation/recomposition;
+    // the Activity lifecycle is the correct cancellation boundary.
+    val taskScope: CoroutineScope = remember(context, scope) {
+        (context as? ComponentActivity)?.lifecycleScope ?: scope
+    }
     val asrEngine = remember(context) { GipformerAsrEngine(context.applicationContext) }
 
     var selectedAudio by rememberSaveable(stateSaver = audioSelectionSaver) { mutableStateOf<AudioSelection?>(null) }
@@ -1314,9 +1319,11 @@ private fun MeetingNoteHome(
         }
     }
 
-    LaunchedEffect(syncAutoEnabled, isRecording, isRecordingPaused, isActivityForeground) {
-        if (!syncAutoEnabled || !isActivityForeground || isRecording || isRecordingPaused) return@LaunchedEffect
-        while (syncAutoEnabled && isActivityForeground && !isRecording && !isRecordingPaused) {
+    LaunchedEffect(syncAutoEnabled, isRecording, isRecordingPaused, isActivityForeground, isRecognizing) {
+        // ASR/diarization can hold a large native model and PCM working set. Do not
+        // start or continue an automatic Vault pass while local recognition runs.
+        if (!syncAutoEnabled || !isActivityForeground || isRecording || isRecordingPaused || isRecognizing) return@LaunchedEffect
+        while (syncAutoEnabled && isActivityForeground && !isRecording && !isRecordingPaused && !isRecognizing) {
             // Wait for the complete catalog pass (including token acquisition and
             // Vault work) before starting the quiet interval. This prevents overlap.
             val completed = CompletableDeferred<Unit>()
@@ -2089,7 +2096,7 @@ private fun MeetingNoteHome(
                 val previousPersonalNotes = personalReviewNotes.toList()
                 // Invalidate any slower initial draft restore before it can replace this ASR result.
                 transcriptLoadGeneration++
-                scope.launch {
+                taskScope.launch {
                     isRecognizing = true; asrProgress = 0f; transcriptError = null
                     // Keep the last successful transcript and its annotations visible while
                     // the new offline ASR pass runs. A failed/cancelled pass must not erase them.
