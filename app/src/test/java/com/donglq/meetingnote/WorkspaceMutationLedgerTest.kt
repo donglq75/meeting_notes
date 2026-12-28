@@ -109,4 +109,33 @@ class WorkspaceMutationLedgerTest {
         val merged = WorkspaceMutationLedger.apply(MeetingWorkspace(), JSONArray().put(first).put(second), "")
         assertEquals(setOf("t1", "t2"), merged.timedNotes.map { it.id }.toSet())
     }
+
+    @Test
+    fun replacingPartsOfLongHighlightDeletesOldRangeAndSyncsNewColor() {
+        val transcriptHash = hash("one two three four five six seven eight nine ten")
+        val history = JSONArray()
+            // First swipe removes the original long highlight.
+            .put(event("old-long", "highlight", "delete", 10, transcript = transcriptHash))
+            // The untouched portions are retained as separate highlight items.
+            .put(event("left", "highlight", "upsert", 11,
+                JSONObject().put("id", "left").put("start", 0).put("end", 4).put("colorHex", "#ffff00"), transcriptHash))
+            .put(event("middle", "highlight", "upsert", 12,
+                JSONObject().put("id", "middle").put("start", 9).put("end", 13).put("colorHex", "#ffff00"), transcriptHash))
+            .put(event("right", "highlight", "upsert", 13,
+                JSONObject().put("id", "right").put("start", 18).put("end", 24).put("colorHex", "#ffff00"), transcriptHash))
+            // Second swipe paints the selected two-word span with the new color.
+            .put(event("new-color", "highlight", "upsert", 14,
+                JSONObject().put("id", "new-color").put("start", 5).put("end", 8).put("colorHex", "#00aaff"), transcriptHash))
+
+        val original = MeetingWorkspace(
+            transcriptHighlights = listOf(TranscriptHighlight(0, 24, "#ffff00", "old-long"))
+        )
+        val merged = WorkspaceMutationLedger.apply(
+            original, history, "one two three four five six seven eight nine ten"
+        )
+
+        assertEquals(setOf("left", "middle", "right", "new-color"), merged.transcriptHighlights.map { it.id }.toSet())
+        assertEquals("#00aaff", merged.transcriptHighlights.single { it.id == "new-color" }.colorHex)
+        assertTrue(merged.transcriptHighlights.none { it.id == "old-long" })
+    }
 }

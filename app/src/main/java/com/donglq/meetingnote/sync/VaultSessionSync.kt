@@ -796,9 +796,11 @@ internal class VaultSessionSync(
         if (!keepOriginalContentUri) outputFile.writeBytes(audio)
         saveMeetingWorkspace(app, audioUri.toString(), workspace, createdAt, recordMutations = false)
         val restoredEvents = manifest.optJSONArray("workspaceEvents") ?: JSONArray()
-        if (restoredEvents.length() > 0) {
-            WorkspaceMutationLedger.replace(app, audioUri.toString(), restoredEvents)
-        }
+        // This restore path is reached for a remote-only session or a linked local
+        // session whose snapshot still matches its last committed fingerprint.
+        // Replace (including an empty history) so old local journal entries cannot
+        // resurrect stale note/highlight values after a clean cloud refresh.
+        WorkspaceMutationLedger.replaceFromRemote(app, audioUri.toString(), restoredEvents)
         saveTranscriptDraft(audioUri.toString(), name, segments, createdAt)
         writeSyncMetadata(
             audioUri.toString(),
