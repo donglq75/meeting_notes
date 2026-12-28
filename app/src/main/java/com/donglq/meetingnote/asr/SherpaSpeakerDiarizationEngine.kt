@@ -9,6 +9,7 @@ import com.k2fsa.sherpa.onnx.OfflineSpeakerSegmentationPyannoteModelConfig
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
 import com.donglq.meetingnote.core.asr.SpeakerDiarizationEngine
 import com.donglq.meetingnote.core.asr.SpeakerTurn
+import com.donglq.meetingnote.ActivityLog
 import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.File
@@ -43,6 +44,8 @@ internal class SherpaSpeakerDiarizationEngine(
         onProgress: (Float) -> Unit
     ): List<SpeakerTurn> = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val operationId = ActivityLog.newOperationId()
+            val startedAt = System.nanoTime()
             require(pcm16kMono.isFile && pcm16kMono.length() >= 2L) {
                 "Không có PCM hợp lệ để phân biệt người nói."
             }
@@ -53,11 +56,54 @@ internal class SherpaSpeakerDiarizationEngine(
                 "Bản ghi dài hơn giới hạn an toàn 45 phút cho phân biệt người nói ở phiên bản này. Transcript ASR vẫn được giữ nguyên."
             }
 
+            ActivityLog.record(
+                appContext, "ASR_DIARIZATION", "started", operationId = operationId,
+                details = mapOf(
+                    "sampleCount" to sampleCount,
+                    "durationMs" to (sampleCount * 1000L / SAMPLE_RATE),
+                    "pcmBytes" to pcm16kMono.length()
+                )
+            )
             val models = SpeakerDiarizationModelStore.ensureInstalled(appContext, onProgress)
-            val samples = FloatArray(sampleCount.toInt())
+            ActivityLog.record(
+                appContext, "ASR_DIARIZATION", "models_ready", operationId = operationId,
+                details = mapOf("modelDirectory" to models.name)
+            )
+            val runtime = Runtime.getRuntime()
+            val freeHeapBytes = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+            val sampleArrayBytes = sampleCount * Float.SIZE_BYTES
+            val safetyReserveBytes = MIN_FREE_HEAP_RESERVE_BYTES
+            ActivityLog.record(
+                appContext, "ASR_DIARIZATION", "memory_check", operationId = operationId,
+                details = mapOf(
+                    "freeHeapBytes" to freeHeapBytes,
+                    "sampleArrayBytes" to sampleArrayBytes,
+                    "requiredReserveBytes" to safetyReserveBytes,
+                    "maxHeapBytes" to runtime.maxMemory()
+                )
+            )
+            require(freeHeapBytes >= sampleArrayBytes + safetyReserveBytes) {
+                "Thiết bị không còn đủ bộ nhớ an toàn để phân biệt người nói cho bản ghi này. Transcript ASR vẫn được giữ nguyên."
+            }
+            val samples = try {
+                FloatArray(sampleCount.toInt())
+            } catch (error: OutOfMemoryError) {
+                ActivityLog.record(
+                    appContext, "ASR_DIARIZATION", "sample_allocation_oom", "WARN", operationId,
+                    details = mapOf("sampleArrayBytes" to sampleArrayBytes)
+                )
+                throw IllegalStateException(
+                    "Không đủ RAM để chuẩn bị âm thanh cho phân biệt người nói. Transcript ASR vẫn được giữ nguyên.",
+                    error
+                )
+            }
             DataInputStream(BufferedInputStream(FileInputStream(pcm16kMono))).use { input ->
                 for (index in samples.indices) samples[index] = input.readShort().toFloat() / 32768f
             }
+            ActivityLog.record(
+                appContext, "ASR_DIARIZATION", "samples_loaded", operationId = operationId,
+                details = mapOf("sampleCount" to samples.size, "durationMs" to (System.nanoTime() - startedAt) / 1_000_000L)
+            )
 
             val config = OfflineSpeakerDiarizationConfig(
                 segmentation = OfflineSpeakerSegmentationModelConfig(
@@ -87,8 +133,37 @@ internal class SherpaSpeakerDiarizationEngine(
                 require(diarizer.sampleRate() == SAMPLE_RATE) {
                     "Mô hình phân biệt người nói yêu cầu âm thanh 16 kHz."
                 }
-                onProgress(0.85f)
-                diarizer.process(samples).mapNotNull { segment ->
+                onProgress(0.70f)
+                ActivityLog.record(
+                    appContext, "ASR_DIARIZATION", "native_process_started", operationId = operationId,
+                    details = mapOf(
+                        "sampleCount" to samples.size,
+                        "elapsedMs" to (System.nanoTime() - startedAt) / 1_000_000L
+                    )
+                )
+                val nativeStartedAt = System.nanoTime()
+                val nativeSegments = try {
+                    diarizer.process(samples)
+                } catch (error: OutOfMemoryError) {
+                    ActivityLog.record(
+                        appContext, "ASR_DIARIZATION", "native_process_oom", "ERROR", operationId,
+                        details = mapOf("elapsedMs" to (System.nanoTime() - nativeStartedAt) / 1_000_000L),
+                        error = error
+                    )
+                    throw IllegalStateException(
+                        "Bộ phân biệt người nói đã hết bộ nhớ khi xử lý. Transcript ASR vẫn được giữ nguyên.",
+                        error
+                    )
+                }
+                ActivityLog.record(
+                    appContext, "ASR_DIARIZATION", "native_process_completed", operationId = operationId,
+                    details = mapOf(
+                        "segmentCount" to nativeSegments.size,
+                        "nativeDurationMs" to (System.nanoTime() - nativeStartedAt) / 1_000_000L,
+                        "totalElapsedMs" to (System.nanoTime() - startedAt) / 1_000_000L
+                    )
+                )
+                nativeSegments.mapNotNull { segment ->
                     val start = (segment.start * 1000f).toLong().coerceAtLeast(0L)
                     val end = (segment.end * 1000f).toLong().coerceAtLeast(start + 1L)
                     if (segment.speaker < 0 || end <= start) null else SpeakerTurn(
@@ -107,6 +182,8 @@ internal class SherpaSpeakerDiarizationEngine(
     private companion object {
         const val SAMPLE_RATE = 16_000
         const val MAX_SAMPLES = SAMPLE_RATE.toLong() * 60L * 45L
+        // Reserve headroom for ONNX native tensors, JVM objects, Compose, and the OS.
+        const val MIN_FREE_HEAP_RESERVE_BYTES = 192L * 1024L * 1024L
     }
 }
 
