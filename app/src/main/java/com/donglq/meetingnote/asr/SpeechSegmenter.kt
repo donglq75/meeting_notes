@@ -16,8 +16,6 @@ import kotlin.math.sqrt
  */
 internal object SpeechSegmenter {
     private const val FRAME_MS = 20
-    private const val MIN_ACTIVE_MS = 60
-    private const val MERGE_GAP_MS = 900
     private const val EDGE_PADDING_MS = 250
     private const val MAX_CHUNK_MS = 14_000
     private const val MIN_SPLIT_MS = 5_000
@@ -64,77 +62,36 @@ internal object SpeechSegmenter {
     private fun buildRanges(rms: DoubleArray, sampleCount: Int, sampleRate: Int): List<IntRange> {
         if (rms.isEmpty()) return emptyList()
         val frameCount = rms.size
-        val sorted = rms.sorted()
-        val noiseFloor = sorted[((sorted.size - 1) * 0.20).toInt()]
-        val speechLevel = sorted[((sorted.size - 1) * 0.75).toInt()]
-        // Avoid a single loud transient setting the threshold for the whole file.
-        val startThreshold = maxOf(0.0015, noiseFloor * 1.4, speechLevel * 0.08)
-        val stopThreshold = startThreshold * 0.62
-
-        val rawRuns = ArrayList<Pair<Int, Int>>()
-        var runStart = -1
-        var index = 0
-        while (index < frameCount) {
-            if (runStart < 0) {
-                if (rms[index] >= startThreshold) runStart = index
-            } else if (rms[index] < stopThreshold) {
-                val runEnd = index
-                if ((runEnd - runStart) * FRAME_MS >= MIN_ACTIVE_MS) rawRuns += runStart to runEnd
-                runStart = -1
-            }
-            index++
-        }
-        if (runStart >= 0 && (frameCount - runStart) * FRAME_MS >= MIN_ACTIVE_MS) {
-            rawRuns += runStart to frameCount
-        }
-
-        // If the gate cannot confidently distinguish speech from noise, retain all audio.
-        val merged = ArrayList<Pair<Int, Int>>()
-        if (rawRuns.isEmpty()) {
-            merged += 0 to frameCount
-        } else {
-            var current = rawRuns.first()
-            for (next in rawRuns.drop(1)) {
-                if ((next.first - current.second) * FRAME_MS <= MERGE_GAP_MS) {
-                    current = current.first to next.second
-                } else {
-                    merged += current
-                    current = next
-                }
-            }
-            merged += current
-        }
-
         val maxFrames = (MAX_CHUNK_MS / FRAME_MS).coerceAtLeast(1)
         val minFrames = (MIN_SPLIT_MS / FRAME_MS).coerceAtLeast(1)
         val padding = sampleRate * EDGE_PADDING_MS / 1000
         val frameSize = (sampleRate * FRAME_MS / 1000).coerceAtLeast(1)
         val result = ArrayList<IntRange>()
 
-        for ((regionStart, regionEnd) in merged) {
-            var cursor = regionStart
-            while (regionEnd - cursor > maxFrames) {
-                // Search the whole safe interval (5–14 s) for the quietest acoustic
-                // boundary. The midpoint is only a tie-breaker for steady-level audio.
-                val target = cursor + (minFrames + maxFrames) / 2
-                val searchStart = cursor + minFrames
-                val searchEnd = minOf(regionEnd - minFrames, cursor + maxFrames)
-                var splitAt = target.coerceIn(cursor + 1, regionEnd - 1)
-                var lowest = Double.POSITIVE_INFINITY
-                if (searchStart < searchEnd) {
-                    for (frame in searchStart until searchEnd) {
-                        if (rms[frame] < lowest ||
-                            (rms[frame] == lowest && kotlin.math.abs(frame - target) < kotlin.math.abs(splitAt - target))
-                        ) {
-                            lowest = rms[frame]
-                            splitAt = frame
-                        }
-                    }
+        // Preserve the complete source timeline, including low-volume speech and silence.
+        // Long recordings are cut only when necessary, at the quietest point in a safe
+        // 5–14 second interval. Thus duration is a memory ceiling, never a sentence boundary.
+        var cursor = 0
+        while (frameCount - cursor > maxFrames) {
+            val searchStart = cursor + minFrames
+            val searchEnd = minOf(frameCount - minFrames, cursor + maxFrames)
+            if (searchStart >= searchEnd) break
+            val midpoint = (searchStart + searchEnd) / 2
+            var splitAt = midpoint
+            var lowest = Double.POSITIVE_INFINITY
+            for (frame in searchStart until searchEnd) {
+                if (rms[frame] < lowest ||
+                    (rms[frame] == lowest && kotlin.math.abs(frame - midpoint) < kotlin.math.abs(splitAt - midpoint))
+                ) {
+                    lowest = rms[frame]
+                    splitAt = frame
                 }
-                result += toPaddedRange(cursor, splitAt, frameSize, padding, sampleCount)
-                cursor = splitAt
             }
-            result += toPaddedRange(cursor, regionEnd, frameSize, padding, sampleCount)
+            result += toPaddedRange(cursor, splitAt, frameSize, padding, sampleCount)
+            cursor = splitAt
+        }
+        if (cursor < frameCount) {
+            result += toPaddedRange(cursor, frameCount, frameSize, padding, sampleCount)
         }
         return result.filter { it.last > it.first }
     }
