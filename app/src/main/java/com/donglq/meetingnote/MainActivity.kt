@@ -191,6 +191,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ActivityLog.beginSession(applicationContext)
         ActivityLog.record(applicationContext, "APP", "created")
         oneDriveAuthManager = OneDriveAuthManager(applicationContext)
         oneDriveAuthManager.initialize { status -> runOnUiThread { oneDriveStatus.value = status } }
