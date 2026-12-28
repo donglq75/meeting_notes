@@ -33,7 +33,7 @@ interface SpeakerDiarizationEngine {
     val engineId: String
     val engineVersion: String
 
-    suspend fun diarize(pcm16kMono: File): List<SpeakerTurn>
+    suspend fun diarize(pcm16kMono: File, onProgress: (Float) -> Unit = {}): List<SpeakerTurn>
 }
 
 /**
