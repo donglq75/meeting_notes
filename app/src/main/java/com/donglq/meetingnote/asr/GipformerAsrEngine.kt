@@ -10,6 +10,7 @@ import com.donglq.meetingnote.core.asr.AsrCapabilities
 import com.donglq.meetingnote.core.asr.AsrEngine
 import com.donglq.meetingnote.core.asr.AsrResult
 import com.donglq.meetingnote.core.asr.TranscriptSegment
+import com.donglq.meetingnote.core.asr.SpeakerTranscriptAligner
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
@@ -36,6 +37,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
     private val appContext = context.applicationContext
     private val recognizerMutex = Mutex()
     @Volatile private var recognizer: OfflineRecognizer? = null
+    private val speakerDiarizer = SherpaSpeakerDiarizationEngine(appContext)
 
     override val engineId: String = "gipformer-1.5"
     override val engineVersion: String = "68M-int8 / sherpa-onnx-2.0.4"
@@ -132,12 +134,38 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                     details = mapOf("segmentCount" to rawChunks.size)
                 )
 
-                val segments = AsrChunkNormalizer.normalize(rawChunks)
+                val recognizedSegments = AsrChunkNormalizer.normalize(rawChunks)
                     .map { segment ->
                         val learned = AsrLearningStore.apply(appContext, segment.text)
                         segment.copy(text = TranscriptTextFormatter.format(learned))
                     }
                     .filter { it.text.isNotBlank() }
+
+                // Speaker diarization is a separate, local pass. If its model is unavailable
+                // or the recording exceeds the safe memory budget, preserve the ASR transcript.
+                val segments = try {
+                    onProgress(0.97f)
+                    val turns = speakerDiarizer.diarize(temporaryPcm) { fraction ->
+                        onProgress(0.97f + 0.02f * fraction.coerceIn(0f, 1f))
+                    }
+                    val aligned = SpeakerTranscriptAligner.align(recognizedSegments, turns)
+                    ActivityLog.record(
+                        appContext, "ASR_DIARIZATION", "completed", operationId = operationId,
+                        details = mapOf(
+                            "turnCount" to turns.size,
+                            "labelledSegments" to aligned.count { it.speakerId != null },
+                            "model" to speakerDiarizer.engineVersion
+                        )
+                    )
+                    aligned
+                } catch (error: Exception) {
+                    ActivityLog.record(
+                        appContext, "ASR_DIARIZATION", "skipped", "WARN", operationId,
+                        details = mapOf("reason" to (error.localizedMessage ?: error.javaClass.simpleName)),
+                        error = error
+                    )
+                    recognizedSegments
+                }
 
                 // Empty decode output is a failed ASR pass, not a successful transcript.
                 require(segments.isNotEmpty()) {
