@@ -191,7 +191,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: meetingnote-ci-${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
           name: MeetingNote CI build ${{ github.run_number }}
+          body: |
+            Source commit: ${{ github.sha }}
+            Workflow run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
           prerelease: true
           files: app/build/outputs/apk/debug/app-debug.apk
           fail_on_unmatched_files: true
@@ -201,7 +205,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: meetingnote-ci-${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
           name: MeetingNote CI build ${{ github.run_number }}
+          body: |
+            Source commit: ${{ github.sha }}
+            Workflow run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
           prerelease: true
           files: app/build/outputs/apk/release/app-release.apk
           fail_on_unmatched_files: true
