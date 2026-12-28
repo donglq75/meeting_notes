@@ -1768,6 +1768,36 @@ private fun MeetingNoteHome(
                             }
                         }
                     }
+                    val speakerGroups = transcriptSegments
+                        .filter { it.speakerId != null }
+                        .groupBy { it.speakerId!! }
+                        .toSortedMap()
+                    if (speakerGroups.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text("NGƯỜI NÓI ĐƯỢC NHẬN DIỆN", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                speakerGroups.entries.forEachIndexed { index, entry ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = {
+                                            val first = entry.value.minOfOrNull { it.startMs } ?: 0L
+                                            val excerpt = entry.value.firstOrNull()?.text.orEmpty().take(90)
+                                            transcriptStatus = "Người nói ${index + 1} · ${entry.value.size} đoạn · từ ${formatTimestamp(first)}: ${excerpt}"
+                                        },
+                                        label = { Text("Người nói ${index + 1} · ${entry.value.size} đoạn") }
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (transcriptText.isBlank()) {                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("Ghi âm hoặc chọn file, sau đó nhấn ASR", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
