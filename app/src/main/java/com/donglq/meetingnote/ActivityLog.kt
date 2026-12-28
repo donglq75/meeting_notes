@@ -43,6 +43,18 @@ internal object ActivityLog {
     private const val KEEP_LINES_ON_ROTATE = 700
     private const val DEFAULT_LINES = 900
     private val lock = Any()
+    // Keep only diagnostics generated during the current app process session.
+    private var sessionStarted = false
+
+    fun beginSession(context: Context) {
+        synchronized(lock) {
+            if (sessionStarted) return
+            val file = logFile(context)
+            file.parentFile?.mkdirs()
+            file.writeText("", Charsets.UTF_8)
+            sessionStarted = true
+        }
+    }
     private val allowedDetailKeys = setOf(
         "page", "source", "fileExt", "mimeType", "uriScheme", "bytes",
         "durationMs", "elapsedMs", "segmentCount", "textChars", "noteCount",
