@@ -173,7 +173,10 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                         appContext, "ASR_DIARIZATION", "completed", operationId = operationId,
                         details = mapOf(
                             "turnCount" to turns.size,
+                            "speakerCount" to turns.map { it.speakerId }.distinct().size,
+                            "speakerIds" to turns.map { it.speakerId }.distinct().sorted().joinToString(","),
                             "labelledSegments" to aligned.count { it.speakerId != null },
+                            "unlabelledSegments" to aligned.count { it.speakerId == null },
                             "model" to speakerDiarizer.engineVersion
                         )
                     )
