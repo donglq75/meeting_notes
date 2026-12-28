@@ -21,14 +21,13 @@ internal object SpeechSegmenter {
     private const val EDGE_PADDING_MS = 250
     private const val MAX_CHUNK_MS = 14_000
     private const val MIN_SPLIT_MS = 5_000
-    private const val SPLIT_SEARCH_MS = 2_000
 
     /** File-backed variant used by production so long PCM is never copied into a FloatArray. */
     fun split(pcmFile: File, sampleRate: Int): List<IntRange> {
-        if (!pcmFile.isFile || sampleRate <= 0L || pcmFile.length() < 2L) return emptyList()
+        if (!pcmFile.isFile || sampleRate <= 0 || pcmFile.length() < 2L) return emptyList()
         val sampleCount = (pcmFile.length() / 2L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         val frameSize = (sampleRate * FRAME_MS / 1000).coerceAtLeast(1)
-        val frameCount = (sampleCount + frameSize - 1) / frameSize
+        val frameCount = ((sampleCount.toLong() + frameSize - 1L) / frameSize).toInt()
         val rms = DoubleArray(frameCount)
         DataInputStream(BufferedInputStream(FileInputStream(pcmFile))).use { input ->
             for (frame in 0 until frameCount) {
@@ -108,7 +107,6 @@ internal object SpeechSegmenter {
 
         val maxFrames = (MAX_CHUNK_MS / FRAME_MS).coerceAtLeast(1)
         val minFrames = (MIN_SPLIT_MS / FRAME_MS).coerceAtLeast(1)
-        val searchFrames = (SPLIT_SEARCH_MS / FRAME_MS).coerceAtLeast(1)
         val padding = sampleRate * EDGE_PADDING_MS / 1000
         val frameSize = (sampleRate * FRAME_MS / 1000).coerceAtLeast(1)
         val result = ArrayList<IntRange>()
