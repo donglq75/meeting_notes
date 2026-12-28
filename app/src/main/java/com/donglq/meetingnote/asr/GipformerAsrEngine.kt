@@ -168,7 +168,36 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                     val turns = speakerDiarizer.diarize(temporaryPcm) { fraction ->
                         onProgress(0.97f + 0.02f * fraction.coerceIn(0f, 1f))
                     }
-                    val aligned = SpeakerTranscriptAligner.align(recognizedSegments, turns)
+                    val alignment = SpeakerTranscriptAligner.alignWithDiagnostics(recognizedSegments, turns)
+                    val aligned = alignment.segments
+                    turns.groupBy { it.speakerId }.toSortedMap().forEach { (speakerId, speakerTurns) ->
+                        ActivityLog.record(
+                            appContext, "ASR_DIARIZATION", "cluster_summary", operationId = operationId,
+                            details = mapOf(
+                                "bestSpeakerId" to speakerId,
+                                "speakerTurnCount" to speakerTurns.size,
+                                "clusterDurationMs" to speakerTurns.sumOf { (it.endMs - it.startMs).coerceAtLeast(0L) },
+                                "averageConfidencePercent" to (speakerTurns.map { it.confidence }.average() * 100.0).toInt()
+                            )
+                        )
+                    }
+                    alignment.diagnostics.forEachIndexed { index, diagnostic ->
+                        ActivityLog.record(
+                            appContext, "ASR_DIARIZATION", "segment_alignment",
+                            outcome = if (diagnostic.reason == "assigned") "OK" else "WARN",
+                            operationId = operationId,
+                            details = mapOf(
+                                "segmentIndex" to index,
+                                "startMs" to diagnostic.startMs,
+                                "endMs" to diagnostic.endMs,
+                                "bestSpeakerId" to diagnostic.speakerId,
+                                "bestOverlapMs" to diagnostic.bestOverlapMs,
+                                "secondOverlapMs" to diagnostic.secondOverlapMs,
+                                "coveragePercent" to diagnostic.coveragePercent,
+                                "alignmentReason" to diagnostic.reason
+                            )
+                        )
+                    }
                     ActivityLog.record(
                         appContext, "ASR_DIARIZATION", "completed", operationId = operationId,
                         details = mapOf(
