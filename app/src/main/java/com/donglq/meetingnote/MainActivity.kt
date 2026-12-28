@@ -1696,10 +1696,10 @@ private fun MeetingNoteHome(
             // the actual normalized text. Hiding it here made successful ASR look blank.
             if (activeWorkspacePage == "workspace" || activeWorkspacePage == "asr") Card(
                 modifier = Modifier.fillMaxWidth().then(
-                    if (isWideTablet || isTabletPortrait) Modifier.fillMaxHeight()
-                    else Modifier.height(
-                        phoneTranscriptHeight
-                    )
+                    if (isWideTablet || isTabletPortrait ||
+                        (transcriptExpanded && activeWorkspacePage == "workspace")
+                    ) Modifier.fillMaxHeight()
+                    else Modifier.height(phoneTranscriptHeight)
                 ),
                 shape = RoundedCornerShape(10.dp)
             ) {
@@ -2293,9 +2293,15 @@ private fun MeetingNoteHome(
             Box(Modifier.weight(0.18f).fillMaxWidth()) { hashtagsPanel() }
         }
     } else if (activeWorkspacePage != "learning" && activeWorkspacePage != "logs") {
-        transcriptPanel()
-        importantPanel()
-        hashtagsPanel()
+        if (transcriptExpanded && activeWorkspacePage == "workspace") {
+            // Fullscreen ND GỐC takes all remaining workspace height; hide the
+            // NDQT and hashtag panels until the user taps the restore control.
+            Box(Modifier.weight(1f).fillMaxWidth()) { transcriptPanel() }
+        } else {
+            transcriptPanel()
+            importantPanel()
+            hashtagsPanel()
+        }
     }
 
     if (activeWorkspacePage == "logs") {
