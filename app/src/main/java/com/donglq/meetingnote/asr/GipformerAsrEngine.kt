@@ -109,36 +109,51 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                 onProgress(0.45f)
 
                 val activeRecognizer = recognizer ?: createRecognizer(modelDirectory).also { recognizer = it }
-                // Read fixed-size PCM windows from disk. Memory use stays bounded
-                // regardless of source recording length or compressed file size.
-                val chunkSamples = TARGET_SAMPLE_RATE * CHUNK_SECONDS
+                // Segment by acoustic activity/pause locations, not fixed 10-second
+                // transcript boundaries. Only frame-level RMS values are held in memory;
+                // PCM is read from disk one bounded region at a time.
+                val acousticRegions = SpeechSegmenter.split(temporaryPcm, TARGET_SAMPLE_RATE)
+                require(acousticRegions.isNotEmpty()) { "Không xác định được vùng âm thanh để nhận dạng." }
+                ActivityLog.record(
+                    appContext, "ASR_ENGINE", "acoustic_segmentation_completed", operationId = operationId,
+                    details = mapOf(
+                        "regionCount" to acousticRegions.size,
+                        "durationMs" to (sampleCount * 1000L / TARGET_SAMPLE_RATE),
+                        "maxRegionMs" to acousticRegions.maxOf { (it.last - it.first + 1L) * 1000L / TARGET_SAMPLE_RATE }
+                    )
+                )
                 val rawChunks = ArrayList<TranscriptSegment>()
-                var samplesRead = 0L
-                DataInputStream(BufferedInputStream(FileInputStream(temporaryPcm))).use { pcm ->
-                    while (samplesRead < sampleCount) {
-                        val count = minOf(chunkSamples.toLong(), sampleCount - samplesRead).toInt()
+                java.io.RandomAccessFile(temporaryPcm, "r").use { pcm ->
+                    acousticRegions.forEachIndexed { regionIndex, region ->
+                        val startSample = region.first.toLong()
+                        val count = (region.last.toLong() - startSample + 1L).toInt()
+                        pcm.seek(startSample * 2L)
                         val chunk = FloatArray(count) { pcm.readShort().toFloat() / 32768.0f }
                         val stream = activeRecognizer.createStream()
                         try {
                             stream.acceptWaveform(chunk, TARGET_SAMPLE_RATE)
                             activeRecognizer.decode(stream)
                             val rawText = activeRecognizer.getResult(stream).text.trim()
-                            // Keep each recognizer chunk unchanged first. Normalization runs
-                            // after decoding with short neighboring context, so phrases split at
-                            // a 10-second boundary (for example "nhịp tim ở John" + "hai") survive.
                             if (rawText.isNotEmpty()) {
-                                rawChunks += TranscriptSegment(
-                                    startMs = samplesRead * 1000L / TARGET_SAMPLE_RATE,
-                                    endMs = (samplesRead + count) * 1000L / TARGET_SAMPLE_RATE,
-                                    text = rawText,
-                                    rawText = rawText
-                                )
+                                val startMs = startSample * 1000L / TARGET_SAMPLE_RATE
+                                val endMs = (startSample + count) * 1000L / TARGET_SAMPLE_RATE
+                                val previous = rawChunks.lastOrNull()
+                                val textWithoutOverlap = if (previous != null && previous.endMs > startMs) {
+                                    removeRecognizedOverlap(previous.text, rawText)
+                                } else rawText
+                                if (textWithoutOverlap.isNotBlank()) {
+                                    rawChunks += TranscriptSegment(
+                                        startMs = startMs,
+                                        endMs = endMs,
+                                        text = textWithoutOverlap,
+                                        rawText = rawText
+                                    )
+                                }
                             }
                         } finally {
                             stream.release()
                         }
-                        samplesRead += count
-                        onProgress(0.45f + 0.52f * samplesRead.toFloat() / sampleCount.toFloat())
+                        onProgress(0.45f + 0.52f * (regionIndex + 1).toFloat() / acousticRegions.size.toFloat())
                     }
                 }
                 ActivityLog.record(
@@ -279,6 +294,19 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
     }
 
     /** Peak absolute PCM16 sample, used to distinguish silent decoder output from model failure. */
+    /** Removes exact repeated word prefixes caused by the small acoustic overlap between windows. */
+    private fun removeRecognizedOverlap(previousText: String, currentText: String): String {
+        val previousWords = previousText.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        val currentWords = currentText.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        val maxOverlap = minOf(6, previousWords.size, currentWords.size)
+        for (count in maxOverlap downTo 1) {
+            val left = previousWords.takeLast(count).joinToString(" ") { it.trim { c -> !c.isLetterOrDigit() }.lowercase() }
+            val right = currentWords.take(count).joinToString(" ") { it.trim { c -> !c.isLetterOrDigit() }.lowercase() }
+            if (left.isNotBlank() && left == right) return currentWords.drop(count).joinToString(" ")
+        }
+        return currentText
+    }
+
     private fun pcmPeak(file: File): Float {
         var peak = 0
         DataInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
@@ -359,7 +387,6 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
 
     private companion object {
         const val TARGET_SAMPLE_RATE = 16_000
-        const val CHUNK_SECONDS = 10
     }
 }
 
