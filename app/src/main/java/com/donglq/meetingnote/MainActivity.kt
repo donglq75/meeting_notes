@@ -368,7 +368,8 @@ class MainActivity : ComponentActivity() {
                             var unchanged = 0
                             var deleted = 0
                             var conflicts = imported.conflicts
-                            var failed = imported.failed
+                            var importFailed = imported.failed
+                            var uploadFailed = 0
                             for ((index, session) in sessions.withIndex()) {
                                 if (!shouldContinueSync()) {
                                     runOnUiThread { onProgress("Đã dừng trước khi xử lý phiên tiếp theo vì Auto Sync đã tắt.") }
@@ -402,27 +403,33 @@ class MainActivity : ComponentActivity() {
                                             onProgress("Xung đột khi xử lý phiên cục bộ ${index + 1}/${sessions.size}: $message")
                                         }
                                     } else {
-                                        failed++
+                                        uploadFailed++
                                         runOnUiThread {
-                                            onProgress("Lỗi khi xử lý phiên cục bộ ${index + 1}/${sessions.size}: $message")
+                                            onProgress(
+                                                "Lỗi upload phiên cục bộ ${index + 1}/${sessions.size} " +
+                                                    "(${error.javaClass.simpleName}): $message"
+                                            )
                                         }
                                     }
                                 }
                             }
                             runOnUiThread { onProgress("Đã xử lý các phiên cục bộ. Đang tổng hợp kết quả đồng bộ…") }
                             val localCount = listSavedMeetingSessions(applicationContext).size
+                            val totalFailed = importFailed + uploadFailed
                             ActivityLog.record(
-                                applicationContext, "SYNC", "completed", if (failed > 0 || conflicts > 0) "WARN" else "OK", syncOperationId,
+                                applicationContext, "SYNC", "completed", if (totalFailed > 0 || conflicts > 0) "WARN" else "OK", syncOperationId,
                                 details = mapOf(
                                     "resultCount" to imported.remoteSessions,
                                     "importedCount" to imported.imported,
                                     "uploadedCount" to uploaded,
                                     "unchangedCount" to unchanged,
                                     "conflictCount" to conflicts,
-                                    "failedCount" to failed
+                                    "importFailedCount" to importFailed,
+                                    "uploadFailedCount" to uploadFailed,
+                                    "failedCount" to totalFailed
                                 )
                             )
-                            "Đồng bộ Vault: đã quét ${imported.remoteSessions} phiên trên OneDrive; nhận ${imported.imported} phiên mới; đã có ${imported.alreadyPresent}; tải lên/cập nhật $uploaded; đã khớp $unchanged; bỏ qua do đã xóa $deleted; xung đột $conflicts; lỗi $failed. Tổng phiên cục bộ: $localCount."
+                            "Đồng bộ Vault: đã quét ${imported.remoteSessions} phiên trên OneDrive; nhận ${imported.imported} phiên mới; đã có ${imported.alreadyPresent}; tải lên/cập nhật $uploaded; đã khớp $unchanged; bỏ qua do đã xóa $deleted; xung đột $conflicts; lỗi nhập/cập nhật từ cloud $importFailed; lỗi upload cục bộ $uploadFailed. Tổng phiên cục bộ: $localCount."
                         }
                         runOnUiThread {
                             try {
