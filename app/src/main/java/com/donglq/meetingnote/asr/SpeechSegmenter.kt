@@ -125,7 +125,9 @@ internal object SpeechSegmenter {
                 var lowest = Double.POSITIVE_INFINITY
                 if (searchStart < searchEnd) {
                     for (frame in searchStart until searchEnd) {
-                        if (rms[frame] < lowest) {
+                        if (rms[frame] < lowest ||
+                            (rms[frame] == lowest && kotlin.math.abs(frame - target) < kotlin.math.abs(splitAt - target))
+                        ) {
                             lowest = rms[frame]
                             splitAt = frame
                         }
