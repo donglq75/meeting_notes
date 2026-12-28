@@ -935,15 +935,39 @@ internal class VaultSessionSync(
                                 "Giữ thay đổi cục bộ chưa upload của phiên …${sessionId.takeLast(8)}; không khôi phục đè revision OneDrive. Sẽ thử hợp nhất khi upload."
                             )
                         } else {
+                            onDiagnostic(
+                                "SYNC_TRACE refresh_start session=${sessionId.takeLast(8)} " +
+                                    "localRevision=${localMeta.revision} remoteRevision=${selected.revision} " +
+                                    "audioUriScheme=${runCatching { Uri.parse(canonical.audioUri).scheme }.getOrNull() ?: "unknown"}"
+                            )
                             runCatching { restoreSelected(selected, canonical.audioUri, key, provider) }
                                 .onSuccess { restored ->
                                     refreshed++
                                     canonicalTranscript = restored.transcript
+                                    onDiagnostic(
+                                        "SYNC_TRACE refresh_success session=${sessionId.takeLast(8)} " +
+                                            "appliedRevision=${selected.revision} workspaceItems=" +
+                                            "${restored.workspace.timedNotes.size + restored.workspace.personalReviewNotes.size + restored.workspace.segmentAnnotations.size + restored.workspace.transcriptHighlights.size} " +
+                                            "transcriptSegments=${restored.transcript.size}"
+                                    )
                                 }
                                 .onFailure { error ->
                                     safeToConsolidate = false
                                     failed++
-                                    onDiagnostic("Không cập nhật được phiên đã liên kết: ${error.localizedMessage ?: "lỗi không xác định"}.")
+                                    val causes = generateSequence(error as Throwable?) { it.cause }
+                                        .take(4)
+                                        .joinToString(" <- ") { cause ->
+                                            "${cause.javaClass.simpleName}:${cause.localizedMessage?.take(180) ?: "no-message"}"
+                                        }
+                                    onDiagnostic(
+                                        "SYNC_TRACE refresh_failure session=${sessionId.takeLast(8)} " +
+                                            "localRevision=${localMeta.revision} remoteRevision=${selected.revision} " +
+                                            "causeChain=$causes"
+                                    )
+                                    onDiagnostic(
+                                        "Không cập nhật được phiên đã liên kết …${sessionId.takeLast(8)}; " +
+                                            "giữ nguyên dữ liệu cục bộ. Chi tiết: ${error.localizedMessage ?: error.javaClass.simpleName}."
+                                    )
                                 }
                         }
                     }
@@ -1004,7 +1028,12 @@ internal class VaultSessionSync(
             if (refreshed > 0 || consolidated > 0) {
                 onDiagnostic("Đã cập nhật $refreshed phiên từ bản OneDrive mới hơn; hợp nhất an toàn $consolidated bản ghi trùng audio.")
             }
-            onDiagnostic("Đã quét xong danh mục: $remoteSessions phiên; nhận mới $imported; cập nhật $refreshed; hợp nhất $consolidated; bản ghi liên kết trùng trước xử lý $localDuplicateLinks; lỗi $failed.")
+            onDiagnostic(
+                "SYNC_TRACE import_summary remoteSessions=$remoteSessions imported=$imported " +
+                    "alreadyPresent=$alreadyPresent refreshed=$refreshed conflicts=$conflicts failed=$failed " +
+                    "localLinked=$localLinked localLinkedRecords=$localLinkedRecords localMissingRemote=$localMissingRemote"
+            )
+            onDiagnostic("Đã quét xong danh mục: $remoteSessions phiên; nhận mới $imported; cập nhật $refreshed; hợp nhất $consolidated; bản ghi liên kết trùng trước xử lý $localDuplicateLinks; lỗi nhập/cập nhật từ cloud $failed.")
             VaultImportSummary(imported, alreadyPresent, conflicts, failed, remoteSessions, localLinked, remoteOnly,
                 localSessions.size, localUnlinked, localMissingRemote, localLinkedRecords, localDuplicateLinks)
         } finally {
