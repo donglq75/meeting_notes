@@ -1893,16 +1893,24 @@ private fun MeetingNoteHome(
                                                     layout.getOffsetForPosition(down.position).coerceIn(0, layout.layoutInput.text.length)
                                                 ).coerceIn(0, transcriptText.length)
                                                 var endOffset = startOffset
+                                                var parentConsumedGesture = false
                                                 val pointerId = down.id
                                                 while (true) {
-                                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                    // Observe after the parent scroll container has had its Main pass.
+                                                    // A vertical drag consumed by verticalScroll must never become a markup selection.
+                                                    val event = awaitPointerEvent(PointerEventPass.Final)
                                                     val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                                    if (isEnabledFinger && change.isConsumed) {
+                                                        parentConsumedGesture = true
+                                                        break
+                                                    }
                                                     endOffset = mapping.transformedToOriginal(
                                                         layout.getOffsetForPosition(change.position).coerceIn(0, layout.layoutInput.text.length)
                                                     ).coerceIn(0, transcriptText.length)
                                                     change.consume()
                                                     if (!change.pressed) break
                                                 }
+                                                if (parentConsumedGesture) return@awaitEachGesture
                                                 val rawStart = minOf(startOffset, endOffset)
                                                 val rawEnd = maxOf(startOffset, endOffset)
                                                 val snapped = snapTranscriptSelectionToWords(transcriptText, rawStart, rawEnd)
