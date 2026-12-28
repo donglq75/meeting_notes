@@ -1920,7 +1920,6 @@ private fun MeetingNoteHome(
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Mnote", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             IconButton(onClick = {
                 scope.launch {
                     val currentAudio = selectedAudio
@@ -1937,6 +1936,7 @@ private fun MeetingNoteHome(
             }) {
                 Icon(Icons.Default.GraphicEq, contentDescription = "Danh sách cuộc họp")
             }
+            Text("Mnote", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             if (selectedAudio != null) {
                 Text(
                     meetingTitle.ifBlank { "Chưa đặt tên" },
