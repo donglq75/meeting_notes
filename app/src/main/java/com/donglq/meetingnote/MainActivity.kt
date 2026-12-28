@@ -46,6 +46,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -1871,8 +1872,7 @@ private fun MeetingNoteHome(
                                 }
                             }
                             Box(Modifier.fillMaxWidth().wrapContentHeight()) {
-                                SelectionContainer {
-                                    Text(
+                                Text(
                                         text = buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
                                         modifier = Modifier.fillMaxWidth().wrapContentHeight()
                                         .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
@@ -1881,36 +1881,31 @@ private fun MeetingNoteHome(
                                             awaitEachGesture {
                                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                                                 val isStylus = down.type == PointerType.Stylus
-                                                // Personal-note selection is available with either S Pen or finger;
-                                                // the finger toggle continues to gate highlight/pencil gestures only.
+                                                // Finger scrolling stays native. A finger starts markup only after
+                                                // a deliberate long-press, then dragging selects text. S Pen can
+                                                // begin selection immediately without changing touch scrolling.
                                                 val isEnabledFinger = down.type == PointerType.Touch &&
                                                     (fingerMarkupEnabled || activeMarkupTool == "note")
                                                 if (!isStylus && !isEnabledFinger) return@awaitEachGesture
                                                 val layout = transcriptTextLayout ?: return@awaitEachGesture
+                                                val pointerId = down.id
+                                                val markDown = if (isStylus) down else
+                                                    awaitLongPressOrCancellation(pointerId) ?: return@awaitEachGesture
                                                 val mapping = TranscriptNoteMarkerTransformation(personalReviewNotes, markerTransparent = true)
                                                     .filter(AnnotatedString(transcriptText)).offsetMapping
                                                 val startOffset = mapping.transformedToOriginal(
-                                                    layout.getOffsetForPosition(down.position).coerceIn(0, layout.layoutInput.text.length)
+                                                    layout.getOffsetForPosition(markDown.position).coerceIn(0, layout.layoutInput.text.length)
                                                 ).coerceIn(0, transcriptText.length)
                                                 var endOffset = startOffset
-                                                var parentConsumedGesture = false
-                                                val pointerId = down.id
                                                 while (true) {
-                                                    // Observe after the parent scroll container has had its Main pass.
-                                                    // A vertical drag consumed by verticalScroll must never become a markup selection.
-                                                    val event = awaitPointerEvent(PointerEventPass.Final)
+                                                    val event = awaitPointerEvent(PointerEventPass.Main)
                                                     val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                                                    if (isEnabledFinger && change.isConsumed) {
-                                                        parentConsumedGesture = true
-                                                        break
-                                                    }
                                                     endOffset = mapping.transformedToOriginal(
                                                         layout.getOffsetForPosition(change.position).coerceIn(0, layout.layoutInput.text.length)
                                                     ).coerceIn(0, transcriptText.length)
                                                     change.consume()
                                                     if (!change.pressed) break
                                                 }
-                                                if (parentConsumedGesture) return@awaitEachGesture
                                                 val rawStart = minOf(startOffset, endOffset)
                                                 val rawEnd = maxOf(startOffset, endOffset)
                                                 val snapped = snapTranscriptSelectionToWords(transcriptText, rawStart, rawEnd)
@@ -1980,7 +1975,6 @@ private fun MeetingNoteHome(
                                             )
                                         }
                                     )
-                                }
                                 markerTargets.forEach { target ->
                                     Box(
                                         modifier = Modifier
