@@ -17,6 +17,7 @@ import kotlin.math.sqrt
 internal object SpeechSegmenter {
     private const val FRAME_MS = 20
     private const val EDGE_PADDING_MS = 250
+    private const val MIN_PAUSE_MS = 300
     private const val MAX_CHUNK_MS = 14_000
     private const val MIN_SPLIT_MS = 5_000
 
@@ -61,38 +62,55 @@ internal object SpeechSegmenter {
 
     private fun buildRanges(rms: DoubleArray, sampleCount: Int, sampleRate: Int): List<IntRange> {
         if (rms.isEmpty()) return emptyList()
-        val frameCount = rms.size
+        val sorted = rms.sorted()
+        val noiseFloor = sorted[((sorted.size - 1) * 0.20).toInt()]
+        val typicalLevel = sorted[((sorted.size - 1) * 0.75).toInt()]
+        val silenceThreshold = maxOf(0.0015, noiseFloor * 1.4, typicalLevel * 0.08)
+        val minPauseFrames = (MIN_PAUSE_MS / FRAME_MS).coerceAtLeast(1)
         val maxFrames = (MAX_CHUNK_MS / FRAME_MS).coerceAtLeast(1)
         val minFrames = (MIN_SPLIT_MS / FRAME_MS).coerceAtLeast(1)
         val padding = sampleRate * EDGE_PADDING_MS / 1000
         val frameSize = (sampleRate * FRAME_MS / 1000).coerceAtLeast(1)
-        val result = ArrayList<IntRange>()
+        val boundaries = ArrayList<Int>()
 
-        // Preserve the complete source timeline, including low-volume speech and silence.
-        // Long recordings are cut only when necessary, at the quietest point in a safe
-        // 5–14 second interval. Thus duration is a memory ceiling, never a sentence boundary.
+        // A sustained low-energy pause is a preferred cut even when the recording
+        // is shorter than the memory ceiling. Keep the pause itself in the timeline.
+        var quietStart = -1
+        for (i in 0..rms.size) {
+            val quiet = i < rms.size && rms[i] < silenceThreshold
+            if (quiet && quietStart < 0) quietStart = i
+            if (!quiet && quietStart >= 0) {
+                if (i - quietStart >= minPauseFrames) {
+                    val midpoint = (quietStart + i) / 2
+                    if (midpoint >= minFrames && midpoint <= rms.size - minFrames) boundaries += midpoint
+                }
+                quietStart = -1
+            }
+        }
+
+        val result = ArrayList<IntRange>()
         var cursor = 0
-        while (frameCount - cursor > maxFrames) {
-            val searchStart = cursor + minFrames
-            val searchEnd = minOf(frameCount - minFrames, cursor + maxFrames)
-            if (searchStart >= searchEnd) break
-            val midpoint = (searchStart + searchEnd) / 2
-            var splitAt = midpoint
-            var lowest = Double.POSITIVE_INFINITY
-            for (frame in searchStart until searchEnd) {
-                if (rms[frame] < lowest ||
-                    (rms[frame] == lowest && kotlin.math.abs(frame - midpoint) < kotlin.math.abs(splitAt - midpoint))
-                ) {
-                    lowest = rms[frame]
-                    splitAt = frame
+        while (cursor < rms.size) {
+            val preferred = boundaries.firstOrNull { it - cursor in minFrames..maxFrames }
+            val cut = when {
+                preferred != null -> preferred
+                rms.size - cursor <= maxFrames -> rms.size
+                else -> {
+                    val from = cursor + minFrames
+                    val until = minOf(rms.size - minFrames, cursor + maxFrames)
+                    if (from >= until) minOf(cursor + maxFrames, rms.size)
+                    else {
+                        var best = from
+                        for (i in from + 1 until until) if (rms[i] < rms[best]) best = i
+                        best
+                    }
                 }
             }
-            result += toPaddedRange(cursor, splitAt, frameSize, padding, sampleCount)
-            cursor = splitAt
+            if (cut <= cursor) break
+            result += toPaddedRange(cursor, cut, frameSize, padding, sampleCount)
+            cursor = cut
         }
-        if (cursor < frameCount) {
-            result += toPaddedRange(cursor, frameCount, frameSize, padding, sampleCount)
-        }
+        if (cursor < rms.size) result += toPaddedRange(cursor, rms.size, frameSize, padding, sampleCount)
         return result.filter { it.last > it.first }
     }
 
