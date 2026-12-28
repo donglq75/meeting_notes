@@ -190,7 +190,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                                 "segmentIndex" to index,
                                 "startMs" to diagnostic.startMs,
                                 "endMs" to diagnostic.endMs,
-                                "bestSpeakerId" to diagnostic.speakerId,
+                                "bestSpeakerId" to diagnostic.bestSpeakerId,
                                 "bestOverlapMs" to diagnostic.bestOverlapMs,
                                 "secondOverlapMs" to diagnostic.secondOverlapMs,
                                 "coveragePercent" to diagnostic.coveragePercent,
