@@ -50,7 +50,7 @@ internal class SherpaSpeakerDiarizationEngine(
             // The Sherpa Kotlin API accepts a FloatArray. Bound peak memory on phones;
             // ASR remains available for longer meetings when diarization is skipped.
             require(sampleCount <= MAX_SAMPLES) {
-                "Bản ghi dài hơn giới hạn an toàn 20 phút cho phân biệt người nói ở phiên bản này. Transcript ASR vẫn được giữ nguyên."
+                "Bản ghi dài hơn giới hạn an toàn 45 phút cho phân biệt người nói ở phiên bản này. Transcript ASR vẫn được giữ nguyên."
             }
 
             val models = SpeakerDiarizationModelStore.ensureInstalled(appContext, onProgress)
@@ -106,7 +106,7 @@ internal class SherpaSpeakerDiarizationEngine(
 
     private companion object {
         const val SAMPLE_RATE = 16_000
-        const val MAX_SAMPLES = SAMPLE_RATE.toLong() * 60L * 20L
+        const val MAX_SAMPLES = SAMPLE_RATE.toLong() * 60L * 45L
     }
 }
 
