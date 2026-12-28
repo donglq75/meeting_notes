@@ -1920,46 +1920,23 @@ private fun MeetingNoteHome(
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box {
-                IconButton(onClick = { showAppMenu = true }) {
-                    Text("☰", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
-                }
-                DropdownMenu(expanded = showAppMenu, onDismissRequest = { showAppMenu = false }) {
-                    DropdownMenuItem(text = { Text("Làm việc") }, onClick = { showAppMenu = false; activeWorkspacePage = "workspace" })
-                    DropdownMenuItem(text = { Text("Ghi âm & ASR") }, onClick = { showAppMenu = false; activeWorkspacePage = "asr" })
-                    DropdownMenuItem(text = { Text("Học ASR") }, onClick = { showAppMenu = false; activeWorkspacePage = "learning" })
-                    DropdownMenuItem(text = { Text("Nhật ký hoạt động") }, onClick = { showAppMenu = false; activeWorkspacePage = "logs" })
-                    Divider()
-                    DropdownMenuItem(text = { Text("Kho khóa / Recovery Key") }, onClick = { showAppMenu = false; showVaultDialog = true })
-                    DropdownMenuItem(text = { Text("OneDrive và đồng bộ") }, onClick = { showAppMenu = false; showOneDriveDialog = true })
-                    DropdownMenuItem(text = { Text("Offline / quyền riêng tư") }, onClick = { showAppMenu = false; showPrivacyDialog = true })
-                    DropdownMenuItem(
-                        text = { Text("Danh sách cuộc họp đã lưu") },
-                        onClick = {
-                            showAppMenu = false
-                            scope.launch {
-                                val currentAudio = selectedAudio
-                                if (currentAudio != null && workspaceLoadedFor == currentAudio.uri.toString()) {
-                                    withContext(Dispatchers.IO) {
-                                        saveMeetingWorkspace(context, currentAudio.uri.toString(),
-                                            MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, deletedAnnotationIds))
-                                        if (transcriptSegments.isNotEmpty()) saveTranscriptDraft(context, currentAudio, transcriptSegments)
-                                    }
-                                }
-                                savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
-                                showSavedMeetingsDialog = true
-                            }
-                        }
-                    )
-                    DropdownMenuItem(text = { Text("Chọn thư mục lưu Music") }, onClick = { showAppMenu = false; musicFolderPicker.launch(publicStorageTree) })
-                    DropdownMenuItem(
-                        enabled = false,
-                        text = { Text(publicStorageStatus ?: "Chưa có thông tin lưu trữ", style = MaterialTheme.typography.labelSmall) },
-                        onClick = {}
-                    )
-                }
-            }
             Text("Mnote", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+            IconButton(onClick = {
+                scope.launch {
+                    val currentAudio = selectedAudio
+                    if (currentAudio != null && workspaceLoadedFor == currentAudio.uri.toString()) {
+                        withContext(Dispatchers.IO) {
+                            saveMeetingWorkspace(context, currentAudio.uri.toString(),
+                                MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, deletedAnnotationIds))
+                            if (transcriptSegments.isNotEmpty()) saveTranscriptDraft(context, currentAudio, transcriptSegments)
+                        }
+                    }
+                    savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
+                    showSavedMeetingsDialog = true
+                }
+            }) {
+                Icon(Icons.Default.GraphicEq, contentDescription = "Danh sách cuộc họp")
+            }
             if (selectedAudio != null) {
                 Text(
                     meetingTitle.ifBlank { "Chưa đặt tên" },
@@ -1987,6 +1964,27 @@ private fun MeetingNoteHome(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Box {
+                IconButton(onClick = { showAppMenu = true }) {
+                    Text("☰", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+                }
+                DropdownMenu(expanded = showAppMenu, onDismissRequest = { showAppMenu = false }) {
+                    DropdownMenuItem(text = { Text("Làm việc") }, onClick = { showAppMenu = false; activeWorkspacePage = "workspace" })
+                    DropdownMenuItem(text = { Text("Ghi âm & ASR") }, onClick = { showAppMenu = false; activeWorkspacePage = "asr" })
+                    DropdownMenuItem(text = { Text("Học ASR") }, onClick = { showAppMenu = false; activeWorkspacePage = "learning" })
+                    DropdownMenuItem(text = { Text("Nhật ký hoạt động") }, onClick = { showAppMenu = false; activeWorkspacePage = "logs" })
+                    Divider()
+                    DropdownMenuItem(text = { Text("Kho khóa / Recovery Key") }, onClick = { showAppMenu = false; showVaultDialog = true })
+                    DropdownMenuItem(text = { Text("OneDrive và đồng bộ") }, onClick = { showAppMenu = false; showOneDriveDialog = true })
+                    DropdownMenuItem(text = { Text("Offline / quyền riêng tư") }, onClick = { showAppMenu = false; showPrivacyDialog = true })
+                    DropdownMenuItem(text = { Text("Chọn thư mục lưu Music") }, onClick = { showAppMenu = false; musicFolderPicker.launch(publicStorageTree) })
+                    DropdownMenuItem(
+                        enabled = false,
+                        text = { Text(publicStorageStatus ?: "Chưa có thông tin lưu trữ", style = MaterialTheme.typography.labelSmall) },
+                        onClick = {}
+                    )
+                }
+            }
             if (isRecording || isRecordingPaused) {
                 IconButton(onClick = {
                     if (isRecording) {
