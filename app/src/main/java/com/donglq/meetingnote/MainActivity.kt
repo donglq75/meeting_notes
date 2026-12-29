@@ -1872,7 +1872,7 @@ private fun MeetingNoteHome(
                                     manualSplitText = value
                                     val count = value.lines().count { it.isNotBlank() }
                                     manualSplitAssignments = List(count) { index ->
-                                        manualSplitAssignments.getOrNull(index) ?: manualSplitTarget.speakerId
+                                        if (index < manualSplitAssignments.size) manualSplitAssignments[index] else manualSplitTarget.speakerId
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth(),
@@ -1936,7 +1936,7 @@ private fun MeetingNoteHome(
                                 val replacements = splitTranscriptSegmentIntoUtterances(
                                     manualSplitTarget,
                                     utteranceLines,
-                                    utteranceLines.indices.map { manualSplitAssignments.getOrNull(it) ?: manualSplitTarget.speakerId }
+                                    utteranceLines.indices.map { if (it < manualSplitAssignments.size) manualSplitAssignments[it] else manualSplitTarget.speakerId }
                                 )
                                 val updated = transcriptSegments.toMutableList().also { items ->
                                     items.removeAt(manualSplitIndex)
