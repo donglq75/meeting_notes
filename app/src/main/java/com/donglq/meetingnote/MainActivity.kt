@@ -134,6 +134,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.withStyle
 import com.donglq.meetingnote.asr.GipformerAsrEngine
 import com.donglq.meetingnote.asr.AsrLearningStore
+import com.donglq.meetingnote.asr.SpeakerProfileStore
 import com.donglq.meetingnote.security.LocalVaultStore
 import com.donglq.meetingnote.sync.auth.OneDriveAuthManager
 import com.donglq.meetingnote.sync.provider.OneDriveGraphStorageProvider
@@ -1705,6 +1706,7 @@ private fun MeetingNoteHome(
             val updated = transcriptSegments.toMutableList()
             for (index in run.startIndex until run.endExclusive) updated[index] = updated[index].copy(speakerId = newSpeakerId)
             transcriptSegments = updated
+            SpeakerProfileStore.recordConfirmedAssignments(context, updated.subList(run.startIndex, run.endExclusive))
             markSessionEdited()
             val audio = selectedAudio
             if (audio != null) scope.launch {
@@ -1795,6 +1797,10 @@ private fun MeetingNoteHome(
                                 (splitRun.startIndex until splitRun.endExclusive).associateWith { speakerSplitAssignments[it] }
                             )
                             transcriptSegments = updated
+                            SpeakerProfileStore.recordConfirmedAssignments(
+                                context,
+                                updated.subList(splitRun.startIndex, splitRun.endExclusive)
+                            )
                             markSessionEdited()
                             val audio = selectedAudio
                             if (audio != null) scope.launch {
@@ -3613,7 +3619,8 @@ private fun saveTranscriptDraft(context: android.content.Context, audio: AudioSe
                     .put("endMs", segment.endMs)
                     .put("text", segment.text)
                     .put("speakerId", segment.speakerId)
-                    .put("rawText", segment.rawText))
+                    .put("rawText", segment.rawText)
+                    .put("speakerEmbedding", segment.speakerEmbedding?.let { vector -> JSONArray().apply { vector.forEach { put(it.toDouble()) } } }))
             }
         })
     val serialized = root.toString()
@@ -3658,7 +3665,10 @@ private fun loadTranscriptDraft(context: android.content.Context, audio: AudioSe
                     endMs = item.optLong("endMs"),
                     text = item.optString("text"),
                     speakerId = item.optString("speakerId").takeIf { it.isNotBlank() },
-                    rawText = item.optString("rawText").takeIf { it.isNotBlank() }
+                    rawText = item.optString("rawText").takeIf { it.isNotBlank() },
+                    speakerEmbedding = item.optJSONArray("speakerEmbedding")?.let { vector ->
+                        buildList { for (vectorIndex in 0 until vector.length()) add(vector.optDouble(vectorIndex).toFloat()) }
+                    }
                 ))
             }
         }
