@@ -1734,6 +1734,7 @@ private fun MeetingNoteHome(
                             modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            val splitSpeakerIds = (transcriptSpeakerIds + speakerSplitAssignments.values.filterNotNull()).distinct()
                             Text(
                                 "Mỗi đoạn ASR có mốc thời gian riêng. Chọn người nói cho từng đoạn để tách cụm đang bị gom chung. Nội dung và thời gian âm thanh được giữ nguyên.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -1751,7 +1752,7 @@ private fun MeetingNoteHome(
                                             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                                         ) {
                                             Text(
-                                                speakerDisplayLabel(speakerSplitAssignments[index], transcriptSpeakerIds) + "  ▾",
+                                                speakerDisplayLabel(speakerSplitAssignments[index], splitSpeakerIds) + "  ▾",
                                                 style = MaterialTheme.typography.labelMedium
                                             )
                                         }
@@ -1759,7 +1760,7 @@ private fun MeetingNoteHome(
                                             expanded = speakerSplitMenuIndex == index,
                                             onDismissRequest = { speakerSplitMenuIndex = null }
                                         ) {
-                                            transcriptSpeakerIds.forEach { optionId ->
+                                            splitSpeakerIds.forEach { optionId ->
                                                 DropdownMenuItem(
                                                     text = { Text(speakerDisplayLabel(optionId, transcriptSpeakerIds)) },
                                                     onClick = {
