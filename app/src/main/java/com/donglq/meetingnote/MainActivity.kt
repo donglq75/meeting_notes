@@ -143,6 +143,7 @@ import com.donglq.meetingnote.sync.VaultOperationCoordinator
 import com.donglq.meetingnote.core.asr.TranscriptSegment
 import com.donglq.meetingnote.core.asr.groupConsecutiveSpeakerSegments
 import com.donglq.meetingnote.core.asr.reassignSpeakerSegments
+import com.donglq.meetingnote.core.asr.splitTranscriptSegmentIntoUtterances
 import java.io.File
 import java.io.FileInputStream
 import java.text.SimpleDateFormat
