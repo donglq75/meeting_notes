@@ -46,12 +46,16 @@ internal object ActivityLog {
     // Keep only diagnostics generated during the current app process session.
     private var sessionStarted = false
 
-    fun beginSession(context: Context) {
+    fun beginSession(context: Context, isNewSession: Boolean) {
         synchronized(lock) {
-            if (sessionStarted) return
+            // A fresh app launch starts a new diagnostic session. Activity recreation
+            // (rotation/process restoration) keeps the current session intact.
+            if (sessionStarted && !isNewSession) return
             val file = logFile(context)
             file.parentFile?.mkdirs()
-            file.writeText("", Charsets.UTF_8)
+            if (isNewSession || !file.exists()) {
+                file.writeText("", Charsets.UTF_8)
+            }
             sessionStarted = true
         }
     }
@@ -162,7 +166,8 @@ internal fun ActivityLogPanel(context: Context) {
                     if (entries.isEmpty()) {
                         Text("Chưa có hoạt động được ghi nhận.", style = MaterialTheme.typography.bodySmall)
                     } else {
-                        entries.asReversed().forEach { line ->
+                        // Render in file order so the screen and copied text match.
+                        entries.forEach { line ->
                             Text(
                                 line,
                                 style = MaterialTheme.typography.bodySmall,
