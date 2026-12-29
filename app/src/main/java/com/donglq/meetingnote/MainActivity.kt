@@ -1925,7 +1925,7 @@ private fun MeetingNoteHome(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    "Nhãn người nói được suy ra tự động; các cụm giọng chưa chắc tương ứng chính xác với số người thật.",
+                                    "Nhãn tự động có thể sai. Khi bạn sửa nhãn, các đoạn đủ dài và rõ sẽ được dùng để học hồ sơ giọng nói trên máy; chỉ lưu vector giọng, không lưu thêm âm thanh.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
