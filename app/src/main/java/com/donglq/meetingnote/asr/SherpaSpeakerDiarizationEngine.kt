@@ -225,7 +225,7 @@ internal class SherpaSpeakerDiarizationEngine(
                 java.io.RandomAccessFile(pcm16kMono, "r").use { pcm ->
                     segments.map { segment ->
                         val durationMs = segment.endMs - segment.startMs
-                        if (durationMs !in 1_500L..20_000L) return@map segment
+                        if (durationMs !in 2_500L..14_000L) return@map segment
                         val startSample = (segment.startMs * SAMPLE_RATE / 1_000L).coerceAtLeast(0L)
                         val endSample = (segment.endMs * SAMPLE_RATE / 1_000L)
                             .coerceAtMost(pcm.length() / 2L)
