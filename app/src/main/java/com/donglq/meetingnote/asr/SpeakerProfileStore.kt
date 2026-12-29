@@ -90,12 +90,17 @@ internal object SpeakerProfileStore {
         embedding: List<Float>,
         profiles: List<Profile>,
         threshold: Float = MATCH_THRESHOLD
-    ): Profile? = profiles
-        .filter { it.samples.size >= MIN_SAMPLES_FOR_MATCH }
-        .map { profile -> profile to profile.samples.maxOf { cosineSimilarity(it, embedding) } }
-        .filter { it.second >= threshold }
-        .maxByOrNull { it.second }
-        ?.first
+    ): Profile? {
+        val ranked = profiles
+            .filter { it.samples.size >= MIN_SAMPLES_FOR_MATCH }
+            .map { profile -> profile to profile.samples.maxOf { cosineSimilarity(it, embedding) } }
+            .sortedByDescending { it.second }
+        val best = ranked.firstOrNull() ?: return null
+        val secondScore = ranked.getOrNull(1)?.second
+        return best.first.takeIf {
+            best.second >= threshold && (secondScore == null || best.second - secondScore >= 0.08f)
+        }
+    }
 
     internal fun cosineSimilarity(first: List<Float>, second: List<Float>): Float {
         if (first.isEmpty() || first.size != second.size) return -1f
