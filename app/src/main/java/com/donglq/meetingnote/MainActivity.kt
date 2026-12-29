@@ -141,6 +141,7 @@ import com.donglq.meetingnote.sync.VaultSessionSync
 import com.donglq.meetingnote.sync.VaultOperationCoordinator
 import com.donglq.meetingnote.core.asr.TranscriptSegment
 import com.donglq.meetingnote.core.asr.groupConsecutiveSpeakerSegments
+import com.donglq.meetingnote.core.asr.reassignSpeakerSegments
 import java.io.File
 import java.io.FileInputStream
 import java.text.SimpleDateFormat
@@ -1789,10 +1790,10 @@ private fun MeetingNoteHome(
                     },
                     confirmButton = {
                         TextButton(onClick = {
-                            val updated = transcriptSegments.toMutableList()
-                            for (index in splitRun.startIndex until splitRun.endExclusive) {
-                                updated[index] = updated[index].copy(speakerId = speakerSplitAssignments[index])
-                            }
+                            val updated = reassignSpeakerSegments(
+                                transcriptSegments,
+                                (splitRun.startIndex until splitRun.endExclusive).associateWith { speakerSplitAssignments[it] }
+                            )
                             transcriptSegments = updated
                             markSessionEdited()
                             val audio = selectedAudio
