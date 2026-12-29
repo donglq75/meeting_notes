@@ -246,7 +246,7 @@ internal class SherpaSpeakerDiarizationEngine(
                                     val duration = ((turn.end - turn.start) * 1000f).toLong()
                                     Triple(turn, duration, turn.end - turn.start)
                                 }
-                                .filter { (_, duration, _) -> duration in 2_500L..14_000L }
+                                .filter { (_, duration, _) -> duration in 2_000L..14_000L }
                                 .sortedByDescending { it.third }
                                 .take(12)
                                 .toMutableList()
@@ -289,6 +289,7 @@ internal class SherpaSpeakerDiarizationEngine(
                         }
                         val embeddingElapsedMs = (System.nanoTime() - embeddingStartedAt) / 1_000_000L
 
+                        val outputCountBeforeWindow = output.size
                         val windowStartMs = windowStartSample * 1000L / SAMPLE_RATE
                         val windowEndMs = windowEndSample * 1000L / SAMPLE_RATE
                         val lowerOwnershipMs = if (windowStartSample == 0L) 0L
@@ -323,7 +324,13 @@ internal class SherpaSpeakerDiarizationEngine(
                                 "nativeTurnCount" to nativeSegments.size,
                                 "localSpeakerCount" to localSpeakerIds.size,
                                 "globalSpeakerCount" to globalIds.values.distinct().size,
-                                "keptTurnCount" to output.size,
+                                "keptTurnCount" to (output.size - outputCountBeforeWindow),
+                                "unembeddedLocalSpeakerCount" to localSpeakerIds.count { localSpeakerId ->
+                                    nativeSegments.none { turn ->
+                                        turn.speaker == localSpeakerId &&
+                                            ((turn.end - turn.start) * 1000f).toLong() in 2_000L..14_000L
+                                    }
+                                },
                                 "nativeDurationMs" to (System.nanoTime() - nativeStartedAt) / 1_000_000L,
                                 "embeddingDurationMs" to embeddingElapsedMs,
                                 "embeddingSampleCount" to embeddingSampleCount
@@ -436,7 +443,7 @@ internal class SherpaSpeakerDiarizationEngine(
                         .filter { index ->
                             val segment = segments[index]
                             segment.speakerId != null &&
-                                (segment.endMs - segment.startMs) in 2_500L..14_000L
+                                (segment.endMs - segment.startMs) in 2_000L..14_000L
                         }
                         .groupBy { segments[it].speakerId }
                         .values
@@ -446,7 +453,7 @@ internal class SherpaSpeakerDiarizationEngine(
                     segments.mapIndexed { segmentIndex, segment ->
                         if (segmentIndex !in selectedIndices) return@mapIndexed segment
                         val durationMs = segment.endMs - segment.startMs
-                        if (durationMs !in 2_500L..14_000L) return@mapIndexed segment
+                        if (durationMs !in 2_000L..14_000L) return@mapIndexed segment
                         val startSample = (segment.startMs * SAMPLE_RATE / 1_000L).coerceAtLeast(0L)
                         val endSample = (segment.endMs * SAMPLE_RATE / 1_000L)
                             .coerceAtMost(pcm.length() / 2L)

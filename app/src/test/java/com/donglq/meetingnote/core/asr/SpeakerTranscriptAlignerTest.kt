@@ -45,10 +45,27 @@ class SpeakerTranscriptAlignerTest {
         val segment = TranscriptSegment(0, 10_000, "Một câu dài")
         val result = SpeakerTranscriptAligner.alignWithDiagnostics(
             listOf(segment),
-            listOf(SpeakerTurn(0, 2_000, "speaker-0"))
+            listOf(
+                SpeakerTurn(0, 3_000, "speaker-0"),
+                SpeakerTurn(3_000, 4_500, "speaker-1"),
+                SpeakerTurn(4_500, 6_000, "speaker-2"),
+                SpeakerTurn(6_000, 7_500, "speaker-3")
+            )
         )
         assertEquals(null, result.segments.single().speakerId)
         assertEquals("insufficient_coverage", result.diagnostics.single().reason)
+        assertEquals(30, result.diagnostics.single().coveragePercent)
+    }
+
+    @Test
+    fun assignsDominantSpeakerWhenOtherPartOfChunkIsSilence() {
+        val segment = TranscriptSegment(0, 10_000, "Một câu ngắn")
+        val result = SpeakerTranscriptAligner.alignWithDiagnostics(
+            listOf(segment),
+            listOf(SpeakerTurn(4_000, 6_000, "speaker-0"))
+        )
+        assertEquals("speaker-0", result.segments.single().speakerId)
+        assertEquals("assigned", result.diagnostics.single().reason)
         assertEquals(20, result.diagnostics.single().coveragePercent)
     }
 

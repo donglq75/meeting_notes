@@ -20,7 +20,6 @@ internal class LongMeetingSpeakerReconciler(
     )
 
     private val profiles = mutableListOf<SpeakerProfile>()
-    private val claimedThisWindow = mutableSetOf<String>()
     private var nextSpeakerNumber = 0
 
     fun exportState(): JSONObject {
@@ -46,7 +45,6 @@ internal class LongMeetingSpeakerReconciler(
 
     fun restoreState(state: JSONObject) {
         profiles.clear()
-        claimedThisWindow.clear()
         nextSpeakerNumber = state.optInt("nextSpeakerNumber", 0).coerceAtLeast(0)
         val savedProfiles = state.optJSONArray("profiles") ?: JSONArray()
         for (index in 0 until savedProfiles.length()) {
@@ -76,16 +74,14 @@ internal class LongMeetingSpeakerReconciler(
         if (highestNumber != null) nextSpeakerNumber = maxOf(nextSpeakerNumber, highestNumber + 1)
     }
 
-    fun beginWindow() {
-        claimedThisWindow.clear()
-    }
+    /** Retained for callers; local diarizer clusters may legitimately share one global identity. */
+    fun beginWindow() = Unit
 
     fun assign(localSpeakerId: Int, embeddings: List<List<Float>>): String {
         require(localSpeakerId >= 0)
         val usable = embeddings.mapNotNull(::normalize).filter { it.size >= 64 }.distinct()
         val ranked = if (usable.isEmpty()) emptyList() else profiles
             .asSequence()
-            .filterNot { it.id in claimedThisWindow }
             .map { profile ->
                 // Match against the closest known voice sample, not a single
                 // centroid that can drift as speaking style changes.
@@ -121,7 +117,6 @@ internal class LongMeetingSpeakerReconciler(
                 if (usable.isNotEmpty()) profiles += SpeakerProfile(id, usable.take(MAX_PROTOTYPES), usable.size)
             }
         }
-        claimedThisWindow += selected
         return selected
     }
 

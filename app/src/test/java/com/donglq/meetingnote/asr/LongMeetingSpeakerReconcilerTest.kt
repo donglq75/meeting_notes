@@ -29,11 +29,20 @@ class LongMeetingSpeakerReconcilerTest {
     }
 
     @Test
-    fun twoLocalSpeakersInOneWindowCannotCollapseToOneIdentity() {
+    fun twoLocalSpeakerClustersForSameVoiceInOneWindowReuseIdentity() {
         val reconciler = LongMeetingSpeakerReconciler()
         reconciler.beginWindow()
         val first = reconciler.assign(0, listOf(vector(1f, 0f), vector(0.99f, 0.01f)))
         val second = reconciler.assign(1, listOf(vector(0.999f, 0.001f), vector(1f, 0f)))
+        assertEquals(first, second)
+    }
+
+    @Test
+    fun differentVoicesInOneWindowRemainSeparate() {
+        val reconciler = LongMeetingSpeakerReconciler()
+        reconciler.beginWindow()
+        val first = reconciler.assign(0, listOf(vector(1f, 0f), vector(0.99f, 0.01f)))
+        val second = reconciler.assign(1, listOf(vector(0f, 1f), vector(0.01f, 0.99f)))
         assertNotEquals(first, second)
     }
 

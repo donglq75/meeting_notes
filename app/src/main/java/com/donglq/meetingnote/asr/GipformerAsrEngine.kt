@@ -95,15 +95,18 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                 )
 
                 onProgress(0.22f)
+                val audioDecodeStartedAt = System.nanoTime()
                 val sampleCount = AndroidAudioDecoder.decodeToMono16k(temporaryAudio, temporaryPcm) { fraction ->
                     onProgress(0.22f + 0.22f * fraction.coerceIn(0f, 1f))
                 }
+                val audioDecodeElapsedMs = (System.nanoTime() - audioDecodeStartedAt) / 1_000_000L
                 require(sampleCount > 0L) { "Tệp âm thanh không có dữ liệu tiếng nói có thể giải mã." }
                 ActivityLog.record(
                     appContext, "ASR_ENGINE", "audio_decoded", operationId = operationId,
                     details = mapOf(
                         "durationMs" to (sampleCount * 1000L / TARGET_SAMPLE_RATE),
-                        "bytes" to temporaryPcm.length()
+                        "bytes" to temporaryPcm.length(),
+                        "decodeElapsedMs" to audioDecodeElapsedMs
                     )
                 )
                 onProgress(0.45f)
@@ -122,6 +125,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                         "maxRegionMs" to acousticRegions.maxOf { (it.last - it.first + 1L) * 1000L / TARGET_SAMPLE_RATE }
                     )
                 )
+                val chunkDecodeStartedAt = System.nanoTime()
                 val rawChunks = ArrayList<TranscriptSegment>()
                 java.io.RandomAccessFile(temporaryPcm, "r").use { pcm ->
                     acousticRegions.forEachIndexed { regionIndex, region ->
@@ -158,7 +162,12 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                 }
                 ActivityLog.record(
                     appContext, "ASR_ENGINE", "chunks_decoded", operationId = operationId,
-                    details = mapOf("segmentCount" to rawChunks.size)
+                    details = mapOf(
+                        "segmentCount" to rawChunks.size,
+                        "decodeElapsedMs" to (System.nanoTime() - chunkDecodeStartedAt) / 1_000_000L,
+                        "averageChunkMs" to if (rawChunks.isEmpty()) 0L
+                            else (System.nanoTime() - chunkDecodeStartedAt) / 1_000_000L / rawChunks.size
+                    )
                 )
 
                 val recognizedSegments = AsrChunkNormalizer.normalize(rawChunks)
@@ -185,6 +194,19 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                     }
                     val alignment = SpeakerTranscriptAligner.alignWithDiagnostics(recognizedSegments, turns)
                     val aligned = alignment.segments
+                    val alignmentReasonCounts = alignment.diagnostics.groupingBy { it.reason }.eachCount()
+                    ActivityLog.record(
+                        appContext, "ASR_DIARIZATION", "transcript_alignment_completed",
+                        operationId = operationId,
+                        details = mapOf(
+                            "segmentCount" to alignment.segments.size,
+                            "assignedCount" to alignment.segments.count { it.speakerId != null },
+                            "unassignedCount" to alignment.segments.count { it.speakerId == null },
+                            "reasonCounts" to alignmentReasonCounts.entries
+                                .sortedBy { it.key }
+                                .joinToString(",") { "${it.key}=${it.value}" }
+                        )
+                    )
                     val embedded = if (!SpeakerProfileStore.hasMatchableProfiles(appContext)) {
                         ActivityLog.record(
                             appContext, "ASR_DIARIZATION", "embedding_pass_skipped_no_profiles",

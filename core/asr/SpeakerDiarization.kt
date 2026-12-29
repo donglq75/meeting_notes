@@ -86,13 +86,20 @@ object SpeakerTranscriptAligner {
 
             val best = overlapBySpeaker.firstOrNull()
             val second = overlapBySpeaker.getOrNull(1)
+            // ASR chunks may include long pauses. Measure speaker dominance against
+            // the diarizer-covered speech, not the entire acoustic chunk duration.
+            // Keep absolute chunk coverage separately for diagnostics and QA.
+            val totalSpeakerOverlapMs = overlapBySpeaker.sumOf { it.value }
+            val speechShare = if (totalSpeakerOverlapMs > 0L) {
+                (best?.value ?: 0L).toFloat() / totalSpeakerOverlapMs.toFloat()
+            } else 0f
             val coverage = (best?.value ?: 0L).toFloat() / duration.toFloat()
             val dominant = second == null || best!!.value.toFloat() >= second.value.toFloat() * dominanceRatio
             val reason = when {
                 best == null && overlapping.isEmpty() -> "no_overlap"
                 best == null -> "low_confidence_only"
-                coverage < minimumCoverage -> "insufficient_coverage"
                 !dominant -> "ambiguous_speaker_overlap"
+                speechShare < minimumCoverage -> "insufficient_coverage"
                 else -> "assigned"
             }
             val detected = best?.key.takeIf { reason == "assigned" }
