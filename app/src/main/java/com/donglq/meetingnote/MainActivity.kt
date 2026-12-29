@@ -855,6 +855,7 @@ private fun MeetingNoteHome(
     // Transcript text is derived from the recognized/saved segments, so the
     // original-text panel cannot drift away from the segment list.
     val transcriptText = remember(transcriptSegments) { formatTranscriptSegments(transcriptSegments) }
+    val transcriptSpeakerIds = remember(transcriptSegments) { transcriptSegments.mapNotNull { it.speakerId }.distinct().sorted() }
     LaunchedEffect(activeWorkspacePage, transcriptSegments.size, transcriptText.length) {
         ActivityLog.record(
             context, "UI", "transcript_panel_state",
@@ -884,6 +885,7 @@ private fun MeetingNoteHome(
     var selectedMainText by remember { mutableStateOf("") }
     var mainContentExpanded by remember { mutableStateOf(false) }
     var transcriptExpanded by remember { mutableStateOf(false) }
+    var speakerViewEnabled by rememberSaveable { mutableStateOf(true) }
     var editingReviewNoteId by remember { mutableStateOf<String?>(null) }
     var meetingKeywords by remember { mutableStateOf("") }
     var timedNotes by remember { mutableStateOf<List<TimedMeetingNote>>(emptyList()) }
@@ -1707,7 +1709,15 @@ private fun MeetingNoteHome(
                 Column(Modifier.fillMaxSize().padding(5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(modifier = Modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("ND GỐC", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { clipboardManager.setText(AnnotatedString(transcriptText)) }, enabled = transcriptText.isNotBlank(), modifier = Modifier.size(36.dp)) {
+                        if (transcriptSpeakerIds.isNotEmpty()) {
+                            TextButton(onClick = { speakerViewEnabled = !speakerViewEnabled }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 5.dp, vertical = 0.dp)) {
+                                Text(if (speakerViewEnabled) "Văn bản gốc" else "Theo người nói", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        IconButton(onClick = {
+                            val copyText = if (speakerViewEnabled && transcriptSpeakerIds.isNotEmpty()) formatSpeakerLabeledTranscript(transcriptSegments, transcriptSpeakerIds) else transcriptText
+                            clipboardManager.setText(AnnotatedString(copyText))
+                        }, enabled = transcriptText.isNotBlank(), modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép nội dung gốc", modifier = Modifier.size(20.dp))
                         }
                         IconButton(onClick = { transcriptExpanded = !transcriptExpanded }) {
@@ -1781,6 +1791,31 @@ private fun MeetingNoteHome(
                             Text("Ghi âm hoặc chọn file, sau đó nhấn ASR", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
                     } else {
+                        if (speakerViewEnabled && transcriptSpeakerIds.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp)).padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "Nhãn người nói được suy ra tự động; các cụm giọng chưa chắc tương ứng chính xác với số người thật.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                transcriptSegments.forEach { segment ->
+                                    val speakerIndex = segment.speakerId?.let { transcriptSpeakerIds.indexOf(it) } ?: -1
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            if (speakerIndex >= 0) "Người nói ${speakerIndex + 1}:" else "Chưa xác định:",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (speakerIndex >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(segment.text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                                    }
+                                }
+                            }
+                        } else {
                         Box(Modifier.fillMaxWidth().weight(1f).heightIn(min = 160.dp)) {
                             // Preserve BasicTextField selection while giving every note marker
                             // its own real Compose click target.
@@ -1914,6 +1949,7 @@ private fun MeetingNoteHome(
                                 }
                             }
                             }
+                        }
                         }
     
                     }
@@ -3282,6 +3318,15 @@ private fun buildTranscriptAnnotatedString(text: String, highlights: List<Transc
 
 private fun formatTranscriptSegments(segments: List<TranscriptSegment>): String =
     segments.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+
+private fun formatSpeakerLabeledTranscript(
+    segments: List<TranscriptSegment>,
+    speakerIds: List<String>
+): String = segments.joinToString("\n\n") { segment ->
+    val speakerIndex = segment.speakerId?.let { speakerIds.indexOf(it) } ?: -1
+    val label = if (speakerIndex >= 0) "Người nói ${speakerIndex + 1}:" else "Chưa xác định:"
+    "$label\n${segment.text.trim()}"
+}
 
 /**
  * Adds note markers only to the rendered transcript. The underlying TextFieldValue,
