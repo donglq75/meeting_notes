@@ -143,3 +143,21 @@ fun groupConsecutiveSpeakerSegments(
     runs += SpeakerTranscriptRun(runStart, segments.size, speakerId)
     return runs
 }
+
+
+/**
+ * Reassigns individual ASR chunks inside a contiguous speaker run. Text and
+ * source-audio timestamps are deliberately preserved; this is a label-only edit.
+ */
+fun reassignSpeakerSegments(
+    segments: List<TranscriptSegment>,
+    assignments: Map<Int, String?>
+): List<TranscriptSegment> {
+    if (assignments.isEmpty()) return segments
+    require(assignments.keys.all { it in segments.indices }) {
+        "Speaker assignment index is outside the transcript."
+    }
+    return segments.mapIndexed { index, segment ->
+        if (assignments.containsKey(index)) segment.copy(speakerId = assignments[index]) else segment
+    }
+}
