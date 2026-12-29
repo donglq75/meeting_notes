@@ -1,6 +1,8 @@
 package com.donglq.meetingnote.asr
 
 import kotlin.math.sqrt
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Reconciles the diarizer's window-local speaker IDs across a long recording.
@@ -20,6 +22,51 @@ internal class LongMeetingSpeakerReconciler(
     private val centroids = mutableListOf<Centroid>()
     private val claimedThisWindow = mutableSetOf<String>()
     private var nextSpeakerNumber = 0
+
+    fun exportState(): JSONObject {
+        val savedCentroids = JSONArray()
+        centroids.forEach { centroid ->
+            val vector = JSONArray()
+            centroid.vector.forEach(vector::put)
+            savedCentroids.put(
+                JSONObject()
+                    .put("id", centroid.id)
+                    .put("vector", vector)
+                    .put("samples", centroid.samples)
+            )
+        }
+        return JSONObject()
+            .put("nextSpeakerNumber", nextSpeakerNumber)
+            .put("centroids", savedCentroids)
+    }
+
+    fun restoreState(state: JSONObject) {
+        centroids.clear()
+        claimedThisWindow.clear()
+        nextSpeakerNumber = state.optInt("nextSpeakerNumber", 0).coerceAtLeast(0)
+        val savedCentroids = state.optJSONArray("centroids") ?: JSONArray()
+        for (index in 0 until savedCentroids.length()) {
+            val item = savedCentroids.optJSONObject(index) ?: continue
+            val values = item.optJSONArray("vector") ?: continue
+            val vector = ArrayList<Float>(values.length())
+            var valid = true
+            for (valueIndex in 0 until values.length()) {
+                val value = values.optDouble(valueIndex, Double.NaN)
+                if (!value.isFinite()) {
+                    valid = false
+                    break
+                }
+                vector += value.toFloat()
+            }
+            val id = item.optString("id")
+            if (valid && id.isNotBlank() && vector.size >= 64) {
+                centroids += Centroid(id, vector, item.optInt("samples", 0).coerceAtLeast(0))
+            }
+        }
+        val highestNumber = centroids.mapNotNull { it.id.removePrefix("speaker-").toIntOrNull() }
+            .maxOrNull()
+        if (highestNumber != null) nextSpeakerNumber = maxOf(nextSpeakerNumber, highestNumber + 1)
+    }
 
     fun beginWindow() {
         claimedThisWindow.clear()
