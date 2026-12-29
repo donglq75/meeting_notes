@@ -117,7 +117,26 @@ internal class SherpaSpeakerDiarizationEngine(
                         val windowSampleCount = (windowEndSample - windowStartSample).toInt()
                         val windowArrayBytes = windowSampleCount.toLong() * Float.SIZE_BYTES
                         val runtime = Runtime.getRuntime()
-                        val freeHeapBytes = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+                        fun availableHeapBytes(): Long =
+                            runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+                        var freeHeapBytes = availableHeapBytes()
+                        if (freeHeapBytes < windowArrayBytes + MIN_FREE_HEAP_RESERVE_BYTES) {
+                            // Earlier versions reserved 160 MB even though each 5-minute
+                            // window needs only ~19 MB. This could abort long recordings
+                            // after a few windows as temporary arrays accumulated.
+                            System.gc()
+                            freeHeapBytes = availableHeapBytes()
+                            ActivityLog.record(
+                                appContext, "ASR_DIARIZATION", "window_memory_gc",
+                                operationId = operationId,
+                                details = mapOf(
+                                    "windowIndex" to windowIndex,
+                                    "freeHeapBytes" to freeHeapBytes,
+                                    "windowArrayBytes" to windowArrayBytes,
+                                    "reserveBytes" to MIN_FREE_HEAP_RESERVE_BYTES
+                                )
+                            )
+                        }
                         ActivityLog.record(
                             appContext, "ASR_DIARIZATION", "window_memory_check",
                             operationId = operationId,
@@ -129,8 +148,12 @@ internal class SherpaSpeakerDiarizationEngine(
                                 "reserveBytes" to MIN_FREE_HEAP_RESERVE_BYTES
                             )
                         )
-                        require(freeHeapBytes >= windowArrayBytes + MIN_FREE_HEAP_RESERVE_BYTES) {
-                            "Thiết bị không còn đủ RAM an toàn để phân biệt người nói ở cửa sổ âm thanh này. Transcript ASR vẫn được giữ nguyên."
+                        if (freeHeapBytes < windowArrayBytes + MIN_FREE_HEAP_RESERVE_BYTES) {
+                            throw IllegalStateException(
+                                "Không đủ RAM heap để xử lý cửa sổ phân biệt người nói (free=" + freeHeapBytes +
+                                    ", needed=" + (windowArrayBytes + MIN_FREE_HEAP_RESERVE_BYTES) +
+                                    "). Transcript ASR vẫn được giữ nguyên."
+                            )
                         }
 
                         val samples = try {
@@ -323,7 +346,7 @@ internal class SherpaSpeakerDiarizationEngine(
         const val WINDOW_OVERLAP_SAMPLES = SAMPLE_RATE.toLong() * 30L
         const val WINDOW_STEP_SAMPLES = WINDOW_SAMPLES - WINDOW_OVERLAP_SAMPLES
         // Keep each JNI FloatArray small; reserve headroom for ONNX tensors and the Android UI.
-        const val MIN_FREE_HEAP_RESERVE_BYTES = 160L * 1024L * 1024L
+        const val MIN_FREE_HEAP_RESERVE_BYTES = 48L * 1024L * 1024L
     }
 }
 
