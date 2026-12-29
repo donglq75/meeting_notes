@@ -663,6 +663,30 @@ private class StreamingMonoResampler(
             else -> error("Định dạng PCM chưa được hỗ trợ: " + encoding)
         }
         val frameBytes = bytesPerSample * channels
+        // For integer-ratio PCM16 downsampling (notably 48 kHz -> 16 kHz),
+        // the linear resampler below emits source frames 0, ratio, 2*ratio...
+        // Avoid Float/Double interpolation for every input frame while emitting
+        // exactly the same quantized samples as push() would emit.
+        val integerPcm16Ratio = if (
+            encoding == AudioFormat.ENCODING_PCM_16BIT &&
+            inputRate > outputRate &&
+            inputRate % outputRate == 0
+        ) inputRate / outputRate else 0
+        if (integerPcm16Ratio > 0) {
+            while (buffer.remaining() >= frameBytes) {
+                var mono = 0f
+                repeat(channels) {
+                    mono += buffer.short.toFloat() / 32768.0f
+                }
+                mono /= channels
+                if (sourceIndex % integerPcm16Ratio.toLong() == 0L) {
+                    writeSample(mono)
+                }
+                previousSample = mono
+                sourceIndex++
+            }
+            return
+        }
         while (buffer.remaining() >= frameBytes) {
             var mono = 0f
             repeat(channels) {
