@@ -45,6 +45,24 @@ class LongMeetingSpeakerReconcilerTest {
     }
 
     @Test
+    fun checkpointRestoresCentroidsAndSpeakerNumber() {
+        val original = LongMeetingSpeakerReconciler()
+        original.beginWindow()
+        val first = original.assign(0, listOf(vector(1f, 0f), vector(0.99f, 0.01f)))
+        val snapshot = original.exportState()
+
+        val restored = LongMeetingSpeakerReconciler()
+        restored.restoreState(snapshot)
+        restored.beginWindow()
+        val matched = restored.assign(0, listOf(vector(0.99f, 0.02f), vector(1f, 0.01f)))
+        val distinct = restored.assign(1, listOf(vector(0f, 1f), vector(0.01f, 0.99f)))
+
+        assertEquals(first, matched)
+        assertNotEquals(first, distinct)
+        assertEquals("speaker-1", distinct)
+    }
+
+    @Test
     fun missingEmbeddingsNeverForceAMatch() {
         val reconciler = LongMeetingSpeakerReconciler()
         reconciler.beginWindow()
