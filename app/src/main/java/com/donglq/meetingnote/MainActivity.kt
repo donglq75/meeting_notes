@@ -1792,6 +1792,20 @@ private fun MeetingNoteHome(
                                             )
                                         }
                                     }
+                                    TextButton(
+                                        onClick = {
+                                            val segment = transcriptSegments[index]
+                                            manualSplitSegmentIndex = index
+                                            manualSplitText = segment.text
+                                            manualSplitAssignments = listOf(segment.speakerId)
+                                            speakerSplitRunStart = null
+                                            speakerSplitAssignments = emptyMap()
+                                            speakerSplitMenuIndex = null
+                                        },
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("Tách nội dung thành lượt nói", style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                                 if (index < splitRun.endExclusive - 1) Divider()
                             }
