@@ -1706,11 +1706,13 @@ private fun MeetingNoteHome(
             val updated = transcriptSegments.toMutableList()
             for (index in run.startIndex until run.endExclusive) updated[index] = updated[index].copy(speakerId = newSpeakerId)
             transcriptSegments = updated
-            SpeakerProfileStore.recordConfirmedAssignments(context, updated.subList(run.startIndex, run.endExclusive))
             markSessionEdited()
             val audio = selectedAudio
-            if (audio != null) scope.launch {
-                withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, updated) }
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    SpeakerProfileStore.recordConfirmedAssignments(context, updated.subList(run.startIndex, run.endExclusive))
+                    if (audio != null) saveTranscriptDraft(context, audio, updated)
+                }
             }
         }
         speakerMenuForIndex = null
@@ -1798,14 +1800,16 @@ private fun MeetingNoteHome(
                                 (splitRun.startIndex until splitRun.endExclusive).associateWith { speakerSplitAssignments[it] }
                             )
                             transcriptSegments = updated
-                            SpeakerProfileStore.recordConfirmedAssignments(
-                                context,
-                                updated.subList(splitRun.startIndex, splitRun.endExclusive)
-                            )
                             markSessionEdited()
                             val audio = selectedAudio
-                            if (audio != null) scope.launch {
-                                withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, updated) }
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    SpeakerProfileStore.recordConfirmedAssignments(
+                                        context,
+                                        updated.subList(splitRun.startIndex, splitRun.endExclusive)
+                                    )
+                                    if (audio != null) saveTranscriptDraft(context, audio, updated)
+                                }
                             }
                             speakerSplitRunStart = null
                             speakerSplitAssignments = emptyMap()
