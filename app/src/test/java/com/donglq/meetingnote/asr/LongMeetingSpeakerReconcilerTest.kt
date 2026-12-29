@@ -57,6 +57,18 @@ class LongMeetingSpeakerReconcilerTest {
     }
 
     @Test
+    fun moderateMicrophoneOrSpeakingStyleShiftStillMatchesSameSpeaker() {
+        val reconciler = LongMeetingSpeakerReconciler()
+        reconciler.beginWindow()
+        val first = reconciler.assign(0, listOf(vector(1f, 0f)))
+        reconciler.beginWindow()
+        // Cosine similarity is about 0.65: below the old 0.70 hard cutoff,
+        // but within the more realistic operating range of this embedding model.
+        val shifted = reconciler.assign(0, listOf(vector(0.65f, 0.76f)))
+        assertEquals(first, shifted)
+    }
+
+    @Test
     fun missingEmbeddingsNeverForceAMatch() {
         val reconciler = LongMeetingSpeakerReconciler()
         reconciler.beginWindow()
