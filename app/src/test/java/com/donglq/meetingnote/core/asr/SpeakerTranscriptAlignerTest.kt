@@ -77,7 +77,6 @@ class SpeakerTranscriptAlignerTest {
         assertEquals("no_overlap", result.diagnostics.single().reason)
     }
 
-}
     @Test
     fun groupsAdjacentChunksFromSameSpeakerIntoOneRun() {
         val segments = listOf(
