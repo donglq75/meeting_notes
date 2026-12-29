@@ -96,7 +96,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
 
                 onProgress(0.22f)
                 val audioDecodeStartedAt = System.nanoTime()
-                val sampleCount = AndroidAudioDecoder.decodeToMono16k(temporaryAudio, temporaryPcm) { fraction ->
+                val sampleCount = AndroidAudioDecoder.decodeToMono16k(appContext, temporaryAudio, temporaryPcm, operationId) { fraction ->
                     onProgress(0.22f + 0.22f * fraction.coerceIn(0f, 1f))
                 }
                 val audioDecodeElapsedMs = (System.nanoTime() - audioDecodeStartedAt) / 1_000_000L
@@ -479,7 +479,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
  * frames through a small linear resampler. No external audio service/library.
  */
 private object AndroidAudioDecoder {
-    fun decodeToMono16k(file: File, pcmOutput: File, onProgress: (Float) -> Unit = {}): Long {
+    fun decodeToMono16k(context: Context, file: File, pcmOutput: File, operationId: String, onProgress: (Float) -> Unit = {}): Long {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var decoderStarted = false
@@ -521,15 +521,27 @@ private object AndroidAudioDecoder {
             val info = MediaCodec.BufferInfo()
             var inputEnded = false
             var outputEnded = false
+            var inputWaitNs = 0L
+            var extractorReadNs = 0L
+            var outputWaitNs = 0L
+            var resamplerNs = 0L
+            var inputBufferCount = 0L
+            var outputBufferCount = 0L
+            var decodedBytes = 0L
 
             while (!outputEnded) {
                 if (!inputEnded) {
+                    val inputWaitStarted = System.nanoTime()
                     val inputIndex = decoder.dequeueInputBuffer(TIMEOUT_US)
+                    inputWaitNs += System.nanoTime() - inputWaitStarted
                     if (inputIndex >= 0) {
                         val inputBuffer = decoder.getInputBuffer(inputIndex)
                             ?: error("Không lấy được input buffer của bộ giải mã.")
                         inputBuffer.clear()
+                        val extractorReadStarted = System.nanoTime()
                         val sampleSize = extractor.readSampleData(inputBuffer, 0)
+                        extractorReadNs += System.nanoTime() - extractorReadStarted
+                        inputBufferCount++
                         if (sampleSize < 0) {
                             decoder.queueInputBuffer(
                                 inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM
@@ -552,7 +564,10 @@ private object AndroidAudioDecoder {
                     }
                 }
 
-                when (val outputIndex = decoder.dequeueOutputBuffer(info, TIMEOUT_US)) {
+                val outputWaitStarted = System.nanoTime()
+                val outputIndex = decoder.dequeueOutputBuffer(info, TIMEOUT_US)
+                outputWaitNs += System.nanoTime() - outputWaitStarted
+                when (outputIndex) {
                     MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val outputFormat = decoder.outputFormat
                         sampleRate = outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
@@ -566,6 +581,9 @@ private object AndroidAudioDecoder {
                     else -> if (outputIndex >= 0) {
                         val outputBuffer = decoder.getOutputBuffer(outputIndex)
                         if (outputBuffer != null && info.size > 0) {
+                            outputBufferCount++
+                            decodedBytes += info.size.toLong()
+                            val resamplerStarted = System.nanoTime()
                             val data = outputBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
                             data.position(info.offset)
                             data.limit(info.offset + info.size)
@@ -574,6 +592,7 @@ private object AndroidAudioDecoder {
                                 channelCount,
                                 pcmEncoding
                             )
+                            resamplerNs += System.nanoTime() - resamplerStarted
                         }
                         outputEnded = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         decoder.releaseOutputBuffer(outputIndex, false)
@@ -584,6 +603,22 @@ private object AndroidAudioDecoder {
             resampler.flush()
             pcmOutputStream.flush()
             val sampleCount = pcmOutput.length() / 2L
+            ActivityLog.record(
+                context, "ASR_ENGINE", "audio_decode_breakdown", operationId = operationId,
+                details = mapOf(
+                    "inputWaitMs" to inputWaitNs / 1_000_000L,
+                    "extractorReadMs" to extractorReadNs / 1_000_000L,
+                    "outputWaitMs" to outputWaitNs / 1_000_000L,
+                    "resamplerMs" to resamplerNs / 1_000_000L,
+                    "inputBufferCount" to inputBufferCount,
+                    "outputBufferCount" to outputBufferCount,
+                    "decodedBytes" to decodedBytes,
+                    "pcmBytes" to pcmOutput.length(),
+                    "inputMime" to mime,
+                    "inputSampleRate" to inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE),
+                    "inputChannels" to inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                )
+            )
             require(sampleCount > 0L) { "Không giải mã được dữ liệu PCM từ tệp âm thanh." }
             return sampleCount
         } finally {
