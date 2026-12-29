@@ -157,11 +157,17 @@ import java.net.URL
 import java.net.HttpURLConnection
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
+
+private object AsrProcessScope {
+    // Process lifetime, not Activity/Compose lifetime: Activity recreation must not cancel ASR.
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+}
 
 private data class MarkupUndoSnapshot(
     val highlights: List<TranscriptHighlight>,
@@ -808,11 +814,8 @@ private fun MeetingNoteHome(
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
-    // Keep long offline recognition alive across Compose navigation/recomposition;
-    // the Activity lifecycle is the correct cancellation boundary.
-    val taskScope: CoroutineScope = remember(context, scope) {
-        (context as? ComponentActivity)?.lifecycleScope ?: scope
-    }
+    // Process scope survives Activity recreation; foreground service keeps the task visible.
+    val taskScope: CoroutineScope = AsrProcessScope.scope
     val asrEngine = remember(context) { GipformerAsrEngine(context.applicationContext) }
 
     var selectedAudio by rememberSaveable(stateSaver = audioSelectionSaver) { mutableStateOf<AudioSelection?>(null) }
@@ -820,7 +823,7 @@ private fun MeetingNoteHome(
     var isRecordingPaused by remember { mutableStateOf(false) }
     var showRecordReminder by remember { mutableStateOf(true) }
     var recordingError by remember { mutableStateOf<String?>(null) }
-    var isRecognizing by remember { mutableStateOf(false) }
+    var isRecognizing by remember { mutableStateOf(AsrProcessingService.isRunning) }
     // Absolute byte cursor into the durable 16 kHz mono PCM spool.
     // It is preserved across pause/resume and persisted for recovery.
     var liveAsrProcessedBytes by remember { mutableStateOf(0L) }
@@ -1022,6 +1025,20 @@ private fun MeetingNoteHome(
             mediaPlayer = null
         }
     }
+    LaunchedEffect("asr-service-state") {
+        val preferences = context.getSharedPreferences(AsrProcessingService.PREFERENCES, android.content.Context.MODE_PRIVATE)
+        while (true) {
+            val running = AsrProcessingService.isRunning
+            if (isRecognizing != running) isRecognizing = running
+            if (running) {
+                asrProgress = preferences.getFloat(AsrProcessingService.KEY_PROGRESS, asrProgress).coerceIn(0f, 1f)
+                transcriptStatus = preferences.getString(AsrProcessingService.KEY_MESSAGE, null)
+                    ?: "Đang xử lý nhận dạng offline trong nền…"
+            }
+            delay(750)
+        }
+    }
+
     LaunchedEffect(mediaPlayer, isPlaying) {
         while (isPlaying && mediaPlayer != null) {
             playbackPosition = runCatching { mediaPlayer?.currentPosition ?: 0 }.getOrDefault(0)
@@ -2434,6 +2451,7 @@ private fun MeetingNoteHome(
                 val previousPersonalNotes = personalReviewNotes.toList()
                 // Invalidate any slower initial draft restore before it can replace this ASR result.
                 transcriptLoadGeneration++
+                AsrProcessingService.start(context)
                 taskScope.launch {
                     isRecognizing = true; asrProgress = 0f; transcriptError = null
                     // Keep the last successful transcript and its annotations visible while
@@ -2446,6 +2464,7 @@ private fun MeetingNoteHome(
                         }
                         val result = input.use { stream ->
                             asrEngine.transcribe(stream, "audio/*") { value ->
+                                AsrProcessingService.update(context, value)
                                 scope.launch(Dispatchers.Main) {
                                     asrProgress = value.coerceIn(0f, 1f)
                                     if (selectedAudio?.uri?.toString() == targetAudioUri) {
@@ -2531,7 +2550,10 @@ private fun MeetingNoteHome(
                         )
                         transcriptError = error.localizedMessage ?: "Nhận dạng thất bại."
                         transcriptStatus = "ASR thất bại; giữ nguyên transcript và chú thích đã lưu."
-                    } finally { isRecognizing = false }
+                    } finally {
+                        AsrProcessingService.stop(context)
+                        isRecognizing = false
+                    }
                 }
             }, modifier = Modifier.widthIn(min = 64.dp), enabled = selectedAudio != null && !isRecording && !isRecordingPaused && !isRecognizing) {
                 Text("ASR", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge,
