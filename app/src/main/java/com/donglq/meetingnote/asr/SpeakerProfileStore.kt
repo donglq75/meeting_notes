@@ -52,6 +52,10 @@ internal object SpeakerProfileStore {
         added
     }
 
+    fun hasMatchableProfiles(context: Context): Boolean = synchronized(lock) {
+        readProfiles(fileFor(context)).any { it.samples.size >= MIN_SAMPLES_FOR_MATCH }
+    }
+
     fun applyMatches(
         context: Context,
         segments: List<TranscriptSegment>
@@ -60,16 +64,34 @@ internal object SpeakerProfileStore {
             readProfiles(fileFor(context)).filter { it.samples.size >= MIN_SAMPLES_FOR_MATCH }
         }
         if (profiles.isEmpty()) return segments
+
+        // Decide at speaker-cluster level, not independently for every sentence.
+        // Two representative utterances must agree before relabelling the whole
+        // diarizer cluster; this avoids flickering profile IDs between turns.
+        val matchedBySpeaker = segments
+            .filter { it.speakerId != null }
+            .groupBy { it.speakerId!! }
+            .mapNotNull { (speakerId, turns) ->
+                val votes = turns.mapNotNull { segment ->
+                    val duration = segment.endMs - segment.startMs
+                    if (duration !in MIN_SEGMENT_MS..MAX_SEGMENT_MS) return@mapNotNull null
+                    val embedding = normalizeEmbedding(segment.speakerEmbedding) ?: return@mapNotNull null
+                    bestMatch(embedding, profiles, MATCH_THRESHOLD)
+                }
+                if (votes.isEmpty()) null
+                else {
+                    val winner = votes.groupingBy { it.id }.eachCount().entries
+                        .sortedByDescending { it.value }.first()
+                    val agrees = votes.count { it.id == winner.key }
+                    if (votes.size >= 2 && agrees < 2) null
+                    else speakerId to winner.key
+                }
+            }.toMap()
+
         return segments.map { segment ->
-            val duration = segment.endMs - segment.startMs
-            if (duration !in MIN_SEGMENT_MS..MAX_SEGMENT_MS) return@map segment
-            val embedding = normalizeEmbedding(segment.speakerEmbedding) ?: return@map segment
-            val best = bestMatch(embedding, profiles, MATCH_THRESHOLD)
-            if (best != null) {
-                segment.copy(speakerId = "profile:${best.id}")
-            } else {
-                segment
-            }
+            val original = segment.speakerId ?: return@map segment
+            val profileId = matchedBySpeaker[original] ?: return@map segment
+            segment.copy(speakerId = "profile:$profileId")
         }
     }
 
