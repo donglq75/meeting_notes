@@ -248,7 +248,7 @@ internal class SherpaSpeakerDiarizationEngine(
                                 .sortedByDescending { it.third }
                                 .take(12)
                                 .toMutableList()
-                            val representativeTurns = mutableListOf<Triple<com.k2fsa.sherpa.onnx.OfflineSpeakerDiarizationSegment, Long, Float>>()
+                            val representativeTurns = candidateTurns.take(0).toMutableList()
                             while (representativeTurns.size < MAX_EMBEDDINGS_PER_LOCAL_SPEAKER && candidateTurns.isNotEmpty()) {
                                 val next = if (representativeTurns.isEmpty()) {
                                     candidateTurns.maxByOrNull { it.third }
