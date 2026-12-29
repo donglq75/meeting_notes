@@ -196,6 +196,7 @@ internal class SherpaSpeakerDiarizationEngine(
                             )
                         }
 
+                        val windowReadStartedAt = System.nanoTime()
                         val samples = try {
                             FloatArray(windowSampleCount)
                         } catch (error: OutOfMemoryError) {
@@ -209,6 +210,19 @@ internal class SherpaSpeakerDiarizationEngine(
                             samples[index] = pcm.readShort().toFloat() / 32768f
                         }
 
+                        val windowReadDurationMs = (System.nanoTime() - windowReadStartedAt) / 1_000_000L
+                        ActivityLog.record(
+                            appContext, "ASR_DIARIZATION", "window_started",
+                            operationId = operationId,
+                            details = mapOf(
+                                "windowIndex" to windowIndex,
+                                "windowCount" to windowCount,
+                                "windowStartMs" to (windowStartSample * 1000L / SAMPLE_RATE),
+                                "windowEndMs" to (windowEndSample * 1000L / SAMPLE_RATE),
+                                "windowReadDurationMs" to windowReadDurationMs,
+                                "freeHeapBytes" to availableHeapBytes()
+                            )
+                        )
                         reconciler.beginWindow()
                         val nativeStartedAt = System.nanoTime()
                         val nativeSegments = try {
@@ -309,13 +323,26 @@ internal class SherpaSpeakerDiarizationEngine(
                                 "keptTurnCount" to output.size,
                                 "nativeDurationMs" to (System.nanoTime() - nativeStartedAt) / 1_000_000L,
                                 "embeddingDurationMs" to embeddingElapsedMs,
-                                "embeddingSampleCount" to embeddingSampleCount
+                                "embeddingSampleCount" to embeddingSampleCount,
+                                "windowReadDurationMs" to windowReadDurationMs
                             )
                         )
                         windowIndex++
                         windowStartSample += WINDOW_STEP_SAMPLES
+                        val checkpointStartedAt = System.nanoTime()
                         runCatching {
                             saveCheckpoint(checkpointFile, pcm16kMono.length(), windowCount, windowIndex, output, reconciler)
+                            ActivityLog.record(
+                                appContext, "ASR_DIARIZATION", "checkpoint_saved",
+                                operationId = operationId,
+                                details = mapOf(
+                                    "nextWindowIndex" to windowIndex,
+                                    "windowCount" to windowCount,
+                                    "turnCount" to output.size,
+                                    "checkpointBytes" to checkpointFile.length(),
+                                    "checkpointElapsedMs" to (System.nanoTime() - checkpointStartedAt) / 1_000_000L
+                                )
+                            )
                         }.onFailure { error ->
                             ActivityLog.record(
                                 appContext, "ASR_DIARIZATION", "checkpoint_save_failed", "WARN", operationId,
