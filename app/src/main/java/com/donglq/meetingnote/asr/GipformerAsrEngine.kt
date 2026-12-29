@@ -193,7 +193,17 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                         )
                         aligned
                     } else try {
-                        speakerDiarizer.embedSegments(temporaryPcm, aligned)
+                        val embeddingStartedAt = System.nanoTime()
+                        speakerDiarizer.embedSegments(temporaryPcm, aligned).also { embeddedResult ->
+                            ActivityLog.record(
+                                appContext, "ASR_DIARIZATION", "profile_embedding_completed",
+                                operationId = operationId,
+                                details = mapOf(
+                                    "embeddedSegments" to embeddedResult.count { it.speakerEmbedding != null },
+                                    "elapsedMs" to (System.nanoTime() - embeddingStartedAt) / 1_000_000L
+                                )
+                            )
+                        }
                     } catch (error: OutOfMemoryError) {
                         ActivityLog.record(
                             appContext, "ASR_DIARIZATION", "embedding_pass_skipped_oom", "WARN", operationId,
