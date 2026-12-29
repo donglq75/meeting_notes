@@ -66,7 +66,7 @@ internal object SpeakerProfileStore {
             val embedding = normalizeEmbedding(segment.speakerEmbedding) ?: return@map segment
             val best = bestMatch(embedding, profiles, MATCH_THRESHOLD)
             if (best != null) {
-                segment.copy(speakerId = "profile:${best.first.id}")
+                segment.copy(speakerId = "profile:${best.id}")
             } else {
                 segment
             }
