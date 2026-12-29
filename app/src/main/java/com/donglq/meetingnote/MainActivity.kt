@@ -888,6 +888,9 @@ private fun MeetingNoteHome(
     var transcriptExpanded by remember { mutableStateOf(false) }
     var speakerViewEnabled by rememberSaveable { mutableStateOf(true) }
     var speakerMenuForIndex by remember { mutableStateOf<Int?>(null) }
+    var speakerSplitRunStart by remember { mutableStateOf<Int?>(null) }
+    var speakerSplitAssignments by remember { mutableStateOf<Map<Int, String?>>(emptyMap()) }
+    var speakerSplitMenuIndex by remember { mutableStateOf<Int?>(null) }
     var editingReviewNoteId by remember { mutableStateOf<String?>(null) }
     var meetingKeywords by remember { mutableStateOf("") }
     var timedNotes by remember { mutableStateOf<List<TimedMeetingNote>>(emptyList()) }
@@ -1711,6 +1714,106 @@ private fun MeetingNoteHome(
     }
 
     val transcriptPanel: @Composable () -> Unit = {
+
+            val splitRun = speakerSplitRunStart?.let { start ->
+                groupConsecutiveSpeakerSegments(transcriptSegments).firstOrNull { it.startIndex == start }
+            }
+            if (splitRun != null) {
+                AlertDialog(
+                    onDismissRequest = {
+                        speakerSplitRunStart = null
+                        speakerSplitAssignments = emptyMap()
+                        speakerSplitMenuIndex = null
+                    },
+                    title = { Text("Tách lượt thoại") },
+                    text = {
+                        Column(
+                            modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                "Mỗi đoạn ASR có mốc thời gian riêng. Chọn người nói cho từng đoạn để tách cụm đang bị gom chung. Nội dung và thời gian âm thanh được giữ nguyên.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            for (index in splitRun.startIndex until splitRun.endExclusive) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        transcriptSegments[index].text,
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(
+                                            onClick = { speakerSplitMenuIndex = index },
+                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                        ) {
+                                            Text(
+                                                speakerDisplayLabel(speakerSplitAssignments[index], transcriptSpeakerIds) + "  ▾",
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = speakerSplitMenuIndex == index,
+                                            onDismissRequest = { speakerSplitMenuIndex = null }
+                                        ) {
+                                            transcriptSpeakerIds.forEach { optionId ->
+                                                DropdownMenuItem(
+                                                    text = { Text(speakerDisplayLabel(optionId, transcriptSpeakerIds)) },
+                                                    onClick = {
+                                                        speakerSplitAssignments = speakerSplitAssignments + (index to optionId)
+                                                        speakerSplitMenuIndex = null
+                                                    }
+                                                )
+                                            }
+                                            DropdownMenuItem(
+                                                text = { Text("Tạo người nói mới") },
+                                                onClick = {
+                                                    speakerSplitAssignments = speakerSplitAssignments +
+                                                        (index to "manual-${System.currentTimeMillis()}-$index")
+                                                    speakerSplitMenuIndex = null
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Chưa xác định") },
+                                                onClick = {
+                                                    speakerSplitAssignments = speakerSplitAssignments + (index to null)
+                                                    speakerSplitMenuIndex = null
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                                if (index < splitRun.endExclusive - 1) Divider()
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val updated = transcriptSegments.toMutableList()
+                            for (index in splitRun.startIndex until splitRun.endExclusive) {
+                                updated[index] = updated[index].copy(speakerId = speakerSplitAssignments[index])
+                            }
+                            transcriptSegments = updated
+                            markSessionEdited()
+                            val audio = selectedAudio
+                            if (audio != null) scope.launch {
+                                withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, updated) }
+                            }
+                            speakerSplitRunStart = null
+                            speakerSplitAssignments = emptyMap()
+                            speakerSplitMenuIndex = null
+                        }) { Text("Lưu phân tách") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            speakerSplitRunStart = null
+                            speakerSplitAssignments = emptyMap()
+                            speakerSplitMenuIndex = null
+                        }) { Text("Hủy") }
+                    }
+                )
+            }
+
             // The original-transcript window must remain available on the ASR page:
             // that page reports recognition progress/results, while this panel renders
             // the actual normalized text. Hiding it here made successful ASR look blank.
@@ -1851,6 +1954,19 @@ private fun MeetingNoteHome(
                                                     DropdownMenuItem(
                                                         text = { Text("Chưa xác định") },
                                                         onClick = { assignSpeakerToRun(run.startIndex, null) }
+                                                    )
+                                                }
+                                                if (run.endExclusive - run.startIndex > 1) {
+                                                    Divider()
+                                                    DropdownMenuItem(
+                                                        text = { Text("Tách lượt thoại") },
+                                                        onClick = {
+                                                            speakerSplitRunStart = run.startIndex
+                                                            speakerSplitAssignments = (run.startIndex until run.endExclusive)
+                                                                .associateWith { transcriptSegments[it].speakerId }
+                                                            speakerSplitMenuIndex = null
+                                                            speakerMenuForIndex = null
+                                                        }
                                                     )
                                                 }
                                             }
