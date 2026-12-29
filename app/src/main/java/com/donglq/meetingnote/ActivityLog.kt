@@ -39,9 +39,9 @@ import java.util.UUID
  */
 internal object ActivityLog {
     private const val TAG = "MnoteActivity"
-    private const val MAX_BYTES = 512 * 1024L
-    private const val KEEP_LINES_ON_ROTATE = 700
-    private const val DEFAULT_LINES = 900
+    private const val MAX_BYTES = 1024 * 1024L
+    private const val KEEP_LINES_ON_ROTATE = 1500
+    private const val DEFAULT_LINES = 1800
     private val lock = Any()
     // Keep the journal across process restarts so OS kills and crashes remain diagnosable.
     private var sessionStarted = false
@@ -76,7 +76,10 @@ internal object ActivityLog {
         "embeddingSampleCount", "freeHeapBytes", "windowArrayBytes", "reserveBytes", "nextWindowIndex",
         "restoredTurnCount", "processingMode", "windowSeconds", "pcmBytes", "sampleCount", "modelDirectory",
         "checkpointBytes", "checkpointElapsedMs", "reason", "stage", "stageElapsedMs", "decodeDurationMs",
-        "segmentDurationMs", "embeddingTotalMs", "windowReadDurationMs"
+        "segmentDurationMs", "embeddingTotalMs", "windowReadDurationMs",
+        "regionCount", "regionIndex", "maxRegionMs", "chunkDurationMs", "chunkSampleCount",
+        "rawTextChars", "recognizedSegments", "fallbackSegments", "embeddedSegments",
+        "profileMatchedSegments", "hasText", "startSample", "message", "progressPercent"
     )
 
     fun newOperationId(): String = UUID.randomUUID().toString().take(8)
