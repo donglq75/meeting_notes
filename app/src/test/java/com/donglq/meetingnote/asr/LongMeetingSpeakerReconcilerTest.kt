@@ -59,7 +59,7 @@ class LongMeetingSpeakerReconcilerTest {
         restored.restoreState(snapshot)
         restored.beginWindow()
         val matchedByEarlierVoice = restored.assign(0, listOf(vector(1f, 0f)))
-        val distinct = restored.assign(1, listOf(vector(0f, 1f)))
+        val distinct = restored.assign(1, listOf(vector(0f, -1f)))
 
         assertEquals(first, matchedByEarlierVoice)
         assertNotEquals(first, distinct)
