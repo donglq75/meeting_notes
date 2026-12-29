@@ -7,6 +7,8 @@ import com.k2fsa.sherpa.onnx.OfflineSpeakerDiarizationConfig
 import com.k2fsa.sherpa.onnx.OfflineSpeakerSegmentationModelConfig
 import com.k2fsa.sherpa.onnx.OfflineSpeakerSegmentationPyannoteModelConfig
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
+import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor
+import com.donglq.meetingnote.core.asr.TranscriptSegment
 import com.donglq.meetingnote.core.asr.SpeakerDiarizationEngine
 import com.donglq.meetingnote.core.asr.SpeakerTurn
 import com.donglq.meetingnote.ActivityLog
@@ -194,6 +196,63 @@ internal class SherpaSpeakerDiarizationEngine(
                 }
             } finally {
                 diarizer.release()
+            }
+        }
+    }
+
+
+    /**
+     * Computes local 3D-Speaker embeddings for timestamped ASR chunks. Short or
+     * overly broad chunks are skipped rather than creating weak identity samples.
+     * The resulting vectors remain in the private transcript draft until the user
+     * explicitly confirms a speaker assignment.
+     */
+    suspend fun embedSegments(
+        pcm16kMono: File,
+        segments: List<TranscriptSegment>
+    ): List<TranscriptSegment> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (segments.isEmpty()) return@withLock segments
+            val models = SpeakerDiarizationModelStore.ensureInstalled(appContext) { }
+            val extractor = SpeakerEmbeddingExtractor(
+                config = SpeakerEmbeddingExtractorConfig(
+                    model = File(models, "speaker-embedding.onnx").absolutePath,
+                    numThreads = minOf(2, Runtime.getRuntime().availableProcessors().coerceAtLeast(1)),
+                    provider = "cpu"
+                )
+            )
+            try {
+                java.io.RandomAccessFile(pcm16kMono, "r").use { pcm ->
+                    segments.map { segment ->
+                        val durationMs = segment.endMs - segment.startMs
+                        if (durationMs !in 1_500L..20_000L) return@map segment
+                        val startSample = (segment.startMs * SAMPLE_RATE / 1_000L).coerceAtLeast(0L)
+                        val endSample = (segment.endMs * SAMPLE_RATE / 1_000L)
+                            .coerceAtMost(pcm.length() / 2L)
+                        val sampleCount = (endSample - startSample).toInt()
+                        if (sampleCount <= 0) return@map segment
+                        val samples = FloatArray(sampleCount)
+                        pcm.seek(startSample * 2L)
+                        for (index in samples.indices) {
+                            samples[index] = pcm.readShort().toFloat() / 32768f
+                        }
+                        val stream = extractor.createStream()
+                        try {
+                            stream.acceptWaveform(samples, SAMPLE_RATE)
+                            stream.inputFinished()
+                            if (!extractor.isReady(stream)) segment
+                            else {
+                                val vector = extractor.compute(stream).toList()
+                                if (vector.isEmpty() || vector.any { !it.isFinite() }) segment
+                                else segment.copy(speakerEmbedding = vector)
+                            }
+                        } finally {
+                            stream.release()
+                        }
+                    }
+                }
+            } finally {
+                extractor.release()
             }
         }
     }
