@@ -542,6 +542,7 @@ private object AndroidAudioDecoder {
                 }
             }
 
+            resampler.flush()
             pcmOutputStream.flush()
             val sampleCount = pcmOutput.length() / 2L
             require(sampleCount > 0L) { "Không giải mã được dữ liệu PCM từ tệp âm thanh." }
@@ -568,6 +569,10 @@ private class StreamingMonoResampler(
     private var sourceIndex = 0L
     private var previousSample: Float? = null
     private var nextOutputPosition = 0.0
+    // Avoid tens of millions of tiny DataOutputStream.writeShort() calls.
+    // Buffer PCM16 bytes and write them in large contiguous blocks instead.
+    private val pendingBytes = ByteArray(32 * 1024)
+    private var pendingCount = 0
 
     fun verifyInputRate(actualRate: Int) {
         require(actualRate == inputRate) {
@@ -619,7 +624,17 @@ private class StreamingMonoResampler(
     }
 
     private fun writeSample(sample: Float) {
-        output.writeShort((sample.coerceIn(-1f, 1f) * 32767.0f).toInt())
+        val value = (sample.coerceIn(-1f, 1f) * 32767.0f).toInt()
+        // Preserve DataOutputStream.writeShort's big-endian PCM file layout.
+        pendingBytes[pendingCount++] = (value ushr 8).toByte()
+        pendingBytes[pendingCount++] = value.toByte()
+        if (pendingCount >= pendingBytes.size - 1) flush()
+    }
+
+    fun flush() {
+        if (pendingCount == 0) return
+        output.write(pendingBytes, 0, pendingCount)
+        pendingCount = 0
     }
 }
 
