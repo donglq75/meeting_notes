@@ -65,7 +65,7 @@ internal object ActivityLog {
         "highlightCount", "hasWorkspace", "model", "progressStage", "errorType",
         "recordingState", "resultCount", "importedCount", "failedCount", "conflictCount", "uploadedCount", "unchangedCount", "workspaceBytes", "workspaceItems",
         "timedNoteCount", "reviewNoteCount", "segmentAnnotationCount", "highlightCount", "changed",
-        "eventCount", "journalEvents", "speakerCount", "speakerIds", "turnCount", "labelledSegments", "unlabelledSegments", "segmentIndex", "startMs", "endMs", "bestSpeakerId", "bestOverlapMs", "secondOverlapMs", "coveragePercent", "alignmentReason", "clusterDurationMs", "averageConfidencePercent", "speakerTurnCount", "turnIndex", "speakerId", "confidencePercent"
+        "eventCount", "journalEvents", "windowShiftRatio", "embeddingLimitPerSpeaker", "speakerCount", "speakerIds", "turnCount", "labelledSegments", "unlabelledSegments", "segmentIndex", "startMs", "endMs", "bestSpeakerId", "bestOverlapMs", "secondOverlapMs", "coveragePercent", "alignmentReason", "clusterDurationMs", "averageConfidencePercent", "speakerTurnCount", "turnIndex", "speakerId", "confidencePercent"
     )
 
     fun newOperationId(): String = UUID.randomUUID().toString().take(8)
