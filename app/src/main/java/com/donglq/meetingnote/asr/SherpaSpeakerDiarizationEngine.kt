@@ -63,7 +63,9 @@ internal class SherpaSpeakerDiarizationEngine(
                     "pcmBytes" to pcm16kMono.length(),
                     "processingMode" to "overlapping_windows",
                     "windowCount" to windowCount,
-                    "windowSeconds" to WINDOW_SAMPLES / SAMPLE_RATE
+                    "windowSeconds" to WINDOW_SAMPLES / SAMPLE_RATE,
+                    "windowShiftRatio" to windowShiftRatioForDuration(durationMs),
+                    "embeddingLimitPerSpeaker" to MAX_EMBEDDINGS_PER_LOCAL_SPEAKER
                 )
             )
             val models = SpeakerDiarizationModelStore.ensureInstalled(appContext, onProgress)
@@ -76,7 +78,7 @@ internal class SherpaSpeakerDiarizationEngine(
                 segmentation = OfflineSpeakerSegmentationModelConfig(
                     pyannote = OfflineSpeakerSegmentationPyannoteModelConfig(
                         model = File(models, "segmentation.int8.onnx").absolutePath,
-                        windowShiftRatio = 0.1f
+                        windowShiftRatio = windowShiftRatioForDuration(durationMs)
                     ),
                     numThreads = minOf(4, Runtime.getRuntime().availableProcessors().coerceAtLeast(1)),
                     provider = "cpu"
@@ -483,10 +485,18 @@ internal class SherpaSpeakerDiarizationEngine(
         const val WINDOW_STEP_SAMPLES = WINDOW_SAMPLES - WINDOW_OVERLAP_SAMPLES
         // Keep each JNI FloatArray small; reserve headroom for ONNX tensors and the Android UI.
         const val MIN_FREE_HEAP_RESERVE_BYTES = 48L * 1024L * 1024L
-        const val MAX_EMBEDDINGS_PER_LOCAL_SPEAKER = 4
-        const val CHECKPOINT_VERSION = 2
+        // Long recordings use fewer, more widely spaced pyannote frames.
+        // This reduces repeated segmentation/embedding inference on CPU-only phones.
+        const val LONG_MEETING_THRESHOLD_MS = 10L * 60L * 1000L
+        const val SHORT_MEETING_WINDOW_SHIFT_RATIO = 0.10f
+        const val LONG_MEETING_WINDOW_SHIFT_RATIO = 0.30f
+        const val MAX_EMBEDDINGS_PER_LOCAL_SPEAKER = 2
+        const val CHECKPOINT_VERSION = 3
     }
 }
+
+internal fun windowShiftRatioForDuration(durationMs: Long): Float =
+    if (durationMs >= 10L * 60L * 1000L) 0.30f else 0.10f
 
 private object SpeakerDiarizationModelStore {
     private const val MANIFEST = "speaker-diarization/MODEL_MANIFEST.json"
