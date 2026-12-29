@@ -126,18 +126,33 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                     )
                 )
                 val chunkDecodeStartedAt = System.nanoTime()
+                var pcmReadElapsedMs = 0L
+                var modelInferenceElapsedMs = 0L
                 val rawChunks = ArrayList<TranscriptSegment>()
                 java.io.RandomAccessFile(temporaryPcm, "r").use { pcm ->
                     acousticRegions.forEachIndexed { regionIndex, region ->
                         val startSample = region.first.toLong()
                         val count = (region.last.toLong() - startSample + 1L).toInt()
+                        // RandomAccessFile.readShort() performs a tiny read for every
+                        // sample. On a 40-minute recording that means tens of millions
+                        // of small reads. Read each bounded PCM region in one operation,
+                        // then convert the in-memory bytes to floats.
+                        val pcmReadStartedAt = System.nanoTime()
                         pcm.seek(startSample * 2L)
-                        val chunk = FloatArray(count) { pcm.readShort().toFloat() / 32768.0f }
+                        val pcmBytes = ByteArray(count * 2)
+                        pcm.readFully(pcmBytes)
+                        val sampleBuffer = ByteBuffer.wrap(pcmBytes).order(ByteOrder.BIG_ENDIAN)
+                        val chunk = FloatArray(count) {
+                            sampleBuffer.short.toFloat() / 32768.0f
+                        }
+                        pcmReadElapsedMs += (System.nanoTime() - pcmReadStartedAt) / 1_000_000L
                         val stream = activeRecognizer.createStream()
                         try {
                             stream.acceptWaveform(chunk, TARGET_SAMPLE_RATE)
+                            val inferenceStartedAt = System.nanoTime()
                             activeRecognizer.decode(stream)
                             val rawText = activeRecognizer.getResult(stream).text.trim()
+                            modelInferenceElapsedMs += (System.nanoTime() - inferenceStartedAt) / 1_000_000L
                             if (rawText.isNotEmpty()) {
                                 val startMs = startSample * 1000L / TARGET_SAMPLE_RATE
                                 val endMs = (startSample + count) * 1000L / TARGET_SAMPLE_RATE
@@ -165,6 +180,8 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                     details = mapOf(
                         "segmentCount" to rawChunks.size,
                         "decodeElapsedMs" to (System.nanoTime() - chunkDecodeStartedAt) / 1_000_000L,
+                        "pcmReadElapsedMs" to pcmReadElapsedMs,
+                        "modelInferenceElapsedMs" to modelInferenceElapsedMs,
                         "averageChunkMs" to if (rawChunks.isEmpty()) 0L
                             else (System.nanoTime() - chunkDecodeStartedAt) / 1_000_000L / rawChunks.size
                     )
