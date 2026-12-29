@@ -35,5 +35,7 @@ data class TranscriptSegment(
     val text: String,
     val speakerId: String? = null,
     /** Original recognizer output before any number/date formatting; kept local for QA. */
-    val rawText: String? = null
+    val rawText: String? = null,
+    /** Local 3D-Speaker embedding, retained only in the private transcript draft for user-confirmed learning. */
+    val speakerEmbedding: List<Float>? = null
 )

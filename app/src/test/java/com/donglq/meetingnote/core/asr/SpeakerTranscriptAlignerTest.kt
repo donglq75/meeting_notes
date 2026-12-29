@@ -109,3 +109,32 @@ class SpeakerTranscriptAlignerTest {
         )
     }
 }
+
+
+class SpeakerSegmentReassignmentTest {
+    @org.junit.Test
+    fun reassignsEachChunkWithoutChangingTextOrAudioBoundaries() {
+        val source = listOf(
+            TranscriptSegment(0, 2_000, "Câu thứ nhất", speakerId = "speaker-0"),
+            TranscriptSegment(2_000, 4_000, "Câu thứ hai", speakerId = "speaker-0"),
+            TranscriptSegment(4_000, 6_000, "Câu thứ ba", speakerId = "speaker-0")
+        )
+
+        val result = reassignSpeakerSegments(
+            source,
+            mapOf(1 to "speaker-1", 2 to null)
+        )
+
+        assertEquals(listOf("speaker-0", "speaker-1", null), result.map { it.speakerId })
+        assertEquals(source.map { it.text }, result.map { it.text })
+        assertEquals(source.map { it.startMs to it.endMs }, result.map { it.startMs to it.endMs })
+    }
+
+    @org.junit.Test(expected = IllegalArgumentException::class)
+    fun rejectsAssignmentsOutsideTranscript() {
+        reassignSpeakerSegments(
+            listOf(TranscriptSegment(0, 1_000, "Xin chào")),
+            mapOf(1 to "speaker-1")
+        )
+    }
+}

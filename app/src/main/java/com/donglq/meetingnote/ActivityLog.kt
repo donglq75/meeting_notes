@@ -39,20 +39,29 @@ import java.util.UUID
  */
 internal object ActivityLog {
     private const val TAG = "MnoteActivity"
-    private const val MAX_BYTES = 512 * 1024L
-    private const val KEEP_LINES_ON_ROTATE = 700
-    private const val DEFAULT_LINES = 900
+    private const val MAX_BYTES = 1024 * 1024L
+    private const val KEEP_LINES_ON_ROTATE = 1500
+    private const val DEFAULT_LINES = 1800
     private val lock = Any()
-    // Keep only diagnostics generated during the current app process session.
+    // Keep the journal across process restarts so OS kills and crashes remain diagnosable.
     private var sessionStarted = false
 
     fun beginSession(context: Context) {
-        synchronized(lock) {
-            if (sessionStarted) return
-            val file = logFile(context)
-            file.parentFile?.mkdirs()
-            file.writeText("", Charsets.UTF_8)
-            sessionStarted = true
+        val shouldRecord = synchronized(lock) {
+            if (sessionStarted) false
+            else {
+                val file = logFile(context)
+                file.parentFile?.mkdirs()
+                if (!file.exists()) file.createNewFile()
+                sessionStarted = true
+                true
+            }
+        }
+        if (shouldRecord) {
+            record(
+                context, "APP", "session_started",
+                details = mapOf("processId" to android.os.Process.myPid())
+            )
         }
     }
     private val allowedDetailKeys = setOf(
@@ -61,7 +70,16 @@ internal object ActivityLog {
         "highlightCount", "hasWorkspace", "model", "progressStage", "errorType",
         "recordingState", "resultCount", "importedCount", "failedCount", "conflictCount", "uploadedCount", "unchangedCount", "workspaceBytes", "workspaceItems",
         "timedNoteCount", "reviewNoteCount", "segmentAnnotationCount", "highlightCount", "changed",
-        "eventCount", "journalEvents", "speakerCount", "speakerIds", "turnCount", "labelledSegments", "unlabelledSegments", "segmentIndex", "startMs", "endMs", "bestSpeakerId", "bestOverlapMs", "secondOverlapMs", "coveragePercent", "alignmentReason", "clusterDurationMs", "averageConfidencePercent", "speakerTurnCount", "turnIndex", "speakerId", "confidencePercent"
+        "eventCount", "journalEvents", "speakerCount", "speakerIds", "turnCount", "labelledSegments", "unlabelledSegments", "segmentIndex", "startMs", "endMs", "bestSpeakerId", "bestOverlapMs", "secondOverlapMs", "coveragePercent", "alignmentReason", "clusterDurationMs", "averageConfidencePercent", "speakerTurnCount", "turnIndex", "speakerId", "confidencePercent",
+        "processId", "windowIndex", "windowCount", "windowStartMs", "windowEndMs", "nativeTurnCount",
+        "localSpeakerCount", "globalSpeakerCount", "keptTurnCount", "nativeDurationMs", "embeddingDurationMs",
+        "embeddingSampleCount", "freeHeapBytes", "windowArrayBytes", "reserveBytes", "nextWindowIndex",
+        "restoredTurnCount", "processingMode", "windowSeconds", "pcmBytes", "sampleCount", "modelDirectory",
+        "checkpointBytes", "checkpointElapsedMs", "reason", "stage", "stageElapsedMs", "decodeDurationMs",
+        "segmentDurationMs", "embeddingTotalMs", "windowReadDurationMs",
+        "regionCount", "regionIndex", "maxRegionMs", "audioDurationMs", "chunkDurationMs", "chunkSampleCount",
+        "rawTextChars", "recognizedSegments", "fallbackSegments", "embeddedSegments",
+        "profileMatchedSegments", "hasText", "startSample", "progressPercent"
     )
 
     fun newOperationId(): String = UUID.randomUUID().toString().take(8)

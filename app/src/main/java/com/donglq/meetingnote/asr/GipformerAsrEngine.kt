@@ -125,15 +125,30 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                 val rawChunks = ArrayList<TranscriptSegment>()
                 java.io.RandomAccessFile(temporaryPcm, "r").use { pcm ->
                     acousticRegions.forEachIndexed { regionIndex, region ->
+                        val chunkStartedAt = System.nanoTime()
                         val startSample = region.first.toLong()
                         val count = (region.last.toLong() - startSample + 1L).toInt()
+                        val chunkStartMs = startSample * 1000L / TARGET_SAMPLE_RATE
+                        val chunkEndMs = (startSample + count) * 1000L / TARGET_SAMPLE_RATE
+                        ActivityLog.record(
+                            appContext, "ASR_ENGINE", "chunk_started", operationId = operationId,
+                            details = mapOf(
+                                "regionIndex" to regionIndex,
+                                "regionCount" to acousticRegions.size,
+                                "startMs" to chunkStartMs,
+                                "endMs" to chunkEndMs,
+                                "chunkSampleCount" to count
+                            )
+                        )
                         pcm.seek(startSample * 2L)
                         val chunk = FloatArray(count) { pcm.readShort().toFloat() / 32768.0f }
                         val stream = activeRecognizer.createStream()
+                        var rawTextChars = 0
                         try {
                             stream.acceptWaveform(chunk, TARGET_SAMPLE_RATE)
                             activeRecognizer.decode(stream)
                             val rawText = activeRecognizer.getResult(stream).text.trim()
+                            rawTextChars = rawText.length
                             if (rawText.isNotEmpty()) {
                                 val startMs = startSample * 1000L / TARGET_SAMPLE_RATE
                                 val endMs = (startSample + count) * 1000L / TARGET_SAMPLE_RATE
@@ -152,6 +167,20 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                             }
                         } finally {
                             stream.release()
+                            ActivityLog.record(
+                                appContext, "ASR_ENGINE", "chunk_completed",
+                                operationId = operationId,
+                                details = mapOf(
+                                    "regionIndex" to regionIndex,
+                                    "regionCount" to acousticRegions.size,
+                                    "startMs" to chunkStartMs,
+                                    "endMs" to chunkEndMs,
+                                    "chunkDurationMs" to (chunkEndMs - chunkStartMs),
+                                    "chunkSampleCount" to count,
+                                    "rawTextChars" to rawTextChars,
+                                    "decodeDurationMs" to (System.nanoTime() - chunkStartedAt) / 1_000_000L
+                                )
+                            )
                         }
                         onProgress(0.45f + 0.52f * (regionIndex + 1).toFloat() / acousticRegions.size.toFloat())
                     }
@@ -185,6 +214,34 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                     }
                     val alignment = SpeakerTranscriptAligner.alignWithDiagnostics(recognizedSegments, turns)
                     val aligned = alignment.segments
+                    val embedded = try {
+                        speakerDiarizer.embedSegments(temporaryPcm, aligned)
+                    } catch (error: OutOfMemoryError) {
+                        ActivityLog.record(
+                            appContext, "ASR_DIARIZATION", "embedding_pass_skipped_oom", "WARN", operationId,
+                            details = mapOf("fallback" to "keep_diarization_labels"),
+                            error = error
+                        )
+                        aligned
+                    } catch (error: Exception) {
+                        ActivityLog.record(
+                            appContext, "ASR_DIARIZATION", "embedding_pass_skipped", "WARN", operationId,
+                            details = mapOf("reason" to (error.localizedMessage ?: error.javaClass.simpleName)),
+                            error = error
+                        )
+                        aligned
+                    }
+                    val profileMatched = SpeakerProfileStore.applyMatches(appContext, embedded)
+                    ActivityLog.record(
+                        appContext, "ASR_DIARIZATION", "local_profile_matching", operationId = operationId,
+                        details = mapOf(
+                            "embeddedSegments" to embedded.count { it.speakerEmbedding != null },
+                            "profileMatchedSegments" to profileMatched.indices.count {
+                                profileMatched[it].speakerId?.startsWith("profile:") == true &&
+                                    profileMatched[it].speakerId != aligned[it].speakerId
+                            }
+                        )
+                    )
                     turns.groupBy { it.speakerId }.toSortedMap().forEach { (speakerId, speakerTurns) ->
                         ActivityLog.record(
                             appContext, "ASR_DIARIZATION", "cluster_summary", operationId = operationId,
@@ -224,7 +281,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                             "model" to speakerDiarizer.engineVersion
                         )
                     )
-                    aligned
+                    profileMatched
                 } catch (error: OutOfMemoryError) {
                     // A native/JVM allocation failure during the optional speaker pass must
                     // not discard the already decoded transcript. Do not retry diarization.

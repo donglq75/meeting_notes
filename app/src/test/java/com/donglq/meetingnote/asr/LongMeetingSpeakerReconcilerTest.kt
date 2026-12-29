@@ -1,0 +1,75 @@
+package com.donglq.meetingnote.asr
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Test
+
+class LongMeetingSpeakerReconcilerTest {
+    private fun vector(first: Float, second: Float): List<Float> =
+        List(64) { index -> when (index) { 0 -> first; 1 -> second; else -> 0f } }
+
+    @Test
+    fun sameVoiceCanBeMatchedAcrossWindows() {
+        val reconciler = LongMeetingSpeakerReconciler()
+        reconciler.beginWindow()
+        val first = reconciler.assign(0, listOf(vector(1f, 0f), vector(0.99f, 0.01f)))
+
+        reconciler.beginWindow()
+        val second = reconciler.assign(0, listOf(vector(0.99f, 0.02f), vector(1f, 0.01f)))
+
+        assertEquals(first, second)
+    }
+
+    @Test
+    fun differentVoicesRemainSeparateAcrossWindows() {
+        val reconciler = LongMeetingSpeakerReconciler()
+        reconciler.beginWindow()
+        val first = reconciler.assign(0, listOf(vector(1f, 0f), vector(0.99f, 0.01f)))
+
+        reconciler.beginWindow()
+        val second = reconciler.assign(0, listOf(vector(0f, 1f), vector(0.01f, 0.99f)))
+
+        assertNotEquals(first, second)
+    }
+
+    @Test
+    fun twoLocalSpeakersInOneWindowCannotCollapseToOneIdentity() {
+        val reconciler = LongMeetingSpeakerReconciler()
+        reconciler.beginWindow()
+        val first = reconciler.assign(0, listOf(vector(1f, 0f), vector(0.99f, 0.01f)))
+        reconciler.beginWindow()
+        reconciler.assign(0, listOf(vector(1f, 0f), vector(0.99f, 0.01f)))
+        val second = reconciler.assign(1, listOf(vector(0.999f, 0.001f), vector(1f, 0f)))
+
+        assertNotEquals(first, second)
+    }
+
+    @Test
+    fun checkpointRestoresCentroidsAndSpeakerNumber() {
+        val original = LongMeetingSpeakerReconciler()
+        original.beginWindow()
+        val first = original.assign(0, listOf(vector(1f, 0f), vector(0.99f, 0.01f)))
+        val snapshot = original.exportState()
+
+        val restored = LongMeetingSpeakerReconciler()
+        restored.restoreState(snapshot)
+        restored.beginWindow()
+        val matched = restored.assign(0, listOf(vector(0.99f, 0.02f), vector(1f, 0.01f)))
+        val distinct = restored.assign(1, listOf(vector(0f, 1f), vector(0.01f, 0.99f)))
+
+        assertEquals(first, matched)
+        assertNotEquals(first, distinct)
+        assertEquals("speaker-1", distinct)
+    }
+
+    @Test
+    fun missingEmbeddingsNeverForceAMatch() {
+        val reconciler = LongMeetingSpeakerReconciler()
+        reconciler.beginWindow()
+        val first = reconciler.assign(0, emptyList())
+        reconciler.beginWindow()
+        val second = reconciler.assign(0, emptyList())
+
+        assertNotEquals(first, second)
+    }
+}
