@@ -185,7 +185,14 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                     }
                     val alignment = SpeakerTranscriptAligner.alignWithDiagnostics(recognizedSegments, turns)
                     val aligned = alignment.segments
-                    val embedded = try {
+                    val embedded = if (!SpeakerProfileStore.hasMatchableProfiles(appContext)) {
+                        ActivityLog.record(
+                            appContext, "ASR_DIARIZATION", "embedding_pass_skipped_no_profiles",
+                            operationId = operationId,
+                            details = mapOf("reason" to "no_confirmed_local_speaker_profiles")
+                        )
+                        aligned
+                    } else try {
                         speakerDiarizer.embedSegments(temporaryPcm, aligned)
                     } catch (error: OutOfMemoryError) {
                         ActivityLog.record(
