@@ -893,6 +893,10 @@ private fun MeetingNoteHome(
     var speakerSplitRunStart by remember { mutableStateOf<Int?>(null) }
     var speakerSplitAssignments by remember { mutableStateOf<Map<Int, String?>>(emptyMap()) }
     var speakerSplitMenuIndex by remember { mutableStateOf<Int?>(null) }
+    var manualSplitSegmentIndex by remember { mutableStateOf<Int?>(null) }
+    var manualSplitText by remember { mutableStateOf("") }
+    var manualSplitAssignments by remember { mutableStateOf<List<String?>>(emptyList()) }
+    var manualSplitMenuIndex by remember { mutableStateOf<Int?>(null) }
     var editingReviewNoteId by remember { mutableStateOf<String?>(null) }
     var meetingKeywords by remember { mutableStateOf("") }
     var timedNotes by remember { mutableStateOf<List<TimedMeetingNote>>(emptyList()) }
@@ -1826,6 +1830,130 @@ private fun MeetingNoteHome(
                 )
             }
 
+            val manualSplitIndex = manualSplitSegmentIndex
+            val manualSplitTarget = manualSplitIndex?.let { transcriptSegments.getOrNull(it) }
+            if (manualSplitIndex != null && manualSplitTarget != null) {
+                val utteranceLines = manualSplitText.lines().map { it.trim() }.filter { it.isNotBlank() }
+                AlertDialog(
+                    onDismissRequest = {
+                        manualSplitSegmentIndex = null
+                        manualSplitText = ""
+                        manualSplitAssignments = emptyList()
+                        manualSplitMenuIndex = null
+                    },
+                    title = { Text("Tách thủ công lượt nói") },
+                    text = {
+                        Column(
+                            modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "Mỗi dòng là một lượt nói. Bạn có thể tách lời nói đan xen hoặc nói chồng lên nhau; các lượt sau khi tách giữ cùng khoảng thời gian audio gốc để không tự đoán ranh giới thời gian.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedTextField(
+                                value = manualSplitText,
+                                onValueChange = { value ->
+                                    manualSplitText = value
+                                    val count = value.lines().count { it.isNotBlank() }
+                                    manualSplitAssignments = List(count) { index ->
+                                        manualSplitAssignments.getOrNull(index) ?: manualSplitTarget.speakerId
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                minLines = 3,
+                                maxLines = 8,
+                                label = { Text("Nội dung — xuống dòng tại mỗi lượt nói") }
+                            )
+                            utteranceLines.forEachIndexed { index, line ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(line, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                    Box {
+                                        TextButton(onClick = { manualSplitMenuIndex = index }) {
+                                            Text(speakerDisplayLabel(manualSplitAssignments.getOrNull(index), transcriptSpeakerIds) + " ▾")
+                                        }
+                                        DropdownMenu(
+                                            expanded = manualSplitMenuIndex == index,
+                                            onDismissRequest = { manualSplitMenuIndex = null }
+                                        ) {
+                                            transcriptSpeakerIds.forEach { speakerId ->
+                                                DropdownMenuItem(
+                                                    text = { Text(speakerDisplayLabel(speakerId, transcriptSpeakerIds)) },
+                                                    onClick = {
+                                                        manualSplitAssignments = manualSplitAssignments.toMutableList().also {
+                                                            while (it.size <= index) it.add(manualSplitTarget.speakerId)
+                                                            it[index] = speakerId
+                                                        }
+                                                        manualSplitMenuIndex = null
+                                                    }
+                                                )
+                                            }
+                                            DropdownMenuItem(
+                                                text = { Text("Tạo người nói mới") },
+                                                onClick = {
+                                                    manualSplitAssignments = manualSplitAssignments.toMutableList().also {
+                                                        while (it.size <= index) it.add(manualSplitTarget.speakerId)
+                                                        it[index] = "manual-${System.currentTimeMillis()}-$index"
+                                                    }
+                                                    manualSplitMenuIndex = null
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Chưa xác định") },
+                                                onClick = {
+                                                    manualSplitAssignments = manualSplitAssignments.toMutableList().also {
+                                                        while (it.size <= index) it.add(manualSplitTarget.speakerId)
+                                                        it[index] = null
+                                                    }
+                                                    manualSplitMenuIndex = null
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = utteranceLines.size >= 2,
+                            onClick = {
+                                val replacements = splitTranscriptSegmentIntoUtterances(
+                                    manualSplitTarget,
+                                    utteranceLines,
+                                    utteranceLines.indices.map { manualSplitAssignments.getOrNull(it) ?: manualSplitTarget.speakerId }
+                                )
+                                val updated = transcriptSegments.toMutableList().also { items ->
+                                    items.removeAt(manualSplitIndex)
+                                    items.addAll(manualSplitIndex, replacements)
+                                }
+                                transcriptSegments = updated
+                                markSessionEdited()
+                                val audio = selectedAudio
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        if (audio != null) saveTranscriptDraft(context, audio, updated)
+                                    }
+                                }
+                                manualSplitSegmentIndex = null
+                                manualSplitText = ""
+                                manualSplitAssignments = emptyList()
+                                manualSplitMenuIndex = null
+                            }
+                        ) { Text("Lưu tách lượt") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            manualSplitSegmentIndex = null
+                            manualSplitText = ""
+                            manualSplitAssignments = emptyList()
+                            manualSplitMenuIndex = null
+                        }) { Text("Hủy") }
+                    }
+                )
+            }
+
             // The original-transcript window must remain available on the ASR page:
             // that page reports recognition progress/results, while this panel renders
             // the actual normalized text. Hiding it here made successful ASR look blank.
@@ -1961,6 +2089,18 @@ private fun MeetingNoteHome(
                                                 DropdownMenuItem(
                                                     text = { Text("Tạo người nói mới") },
                                                     onClick = { assignSpeakerToRun(run.startIndex, "manual-${System.currentTimeMillis()}") }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Tách thủ công theo lượt nói") },
+                                                    onClick = {
+                                                        val segment = transcriptSegments.getOrNull(run.startIndex)
+                                                        if (segment != null) {
+                                                            manualSplitSegmentIndex = run.startIndex
+                                                            manualSplitText = segment.text
+                                                            manualSplitAssignments = listOf(segment.speakerId)
+                                                            speakerMenuForIndex = null
+                                                        }
+                                                    }
                                                 )
                                                 if (run.speakerId != null) {
                                                     DropdownMenuItem(
