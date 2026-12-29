@@ -5,66 +5,74 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Reconciles the diarizer's window-local speaker IDs across a long recording.
- * Matching is based only on local 3D-Speaker embeddings; ambiguous matches create
- * a new identity instead of silently merging two people.
+ * Reconciles window-local speaker IDs using a small bank of representative
+ * embeddings per person. Keeping several voice samples avoids letting one
+ * unusually loud/quiet utterance move the whole identity centroid.
  */
 internal class LongMeetingSpeakerReconciler(
-    private val threshold: Float = 0.72f,
-    private val minimumMargin: Float = 0.08f
+    private val threshold: Float = 0.70f,
+    private val minimumMargin: Float = 0.06f
 ) {
-    private data class Centroid(
+    private data class SpeakerProfile(
         val id: String,
-        val vector: List<Float>,
+        val prototypes: List<List<Float>>,
         val samples: Int
     )
 
-    private val centroids = mutableListOf<Centroid>()
+    private val profiles = mutableListOf<SpeakerProfile>()
     private val claimedThisWindow = mutableSetOf<String>()
     private var nextSpeakerNumber = 0
 
     fun exportState(): JSONObject {
-        val savedCentroids = JSONArray()
-        centroids.forEach { centroid ->
-            val vector = JSONArray()
-            centroid.vector.forEach(vector::put)
-            savedCentroids.put(
+        val savedProfiles = JSONArray()
+        profiles.forEach { profile ->
+            val prototypes = JSONArray()
+            profile.prototypes.forEach { prototype ->
+                val vector = JSONArray()
+                prototype.forEach(vector::put)
+                prototypes.put(vector)
+            }
+            savedProfiles.put(
                 JSONObject()
-                    .put("id", centroid.id)
-                    .put("vector", vector)
-                    .put("samples", centroid.samples)
+                    .put("id", profile.id)
+                    .put("prototypes", prototypes)
+                    .put("samples", profile.samples)
             )
         }
         return JSONObject()
             .put("nextSpeakerNumber", nextSpeakerNumber)
-            .put("centroids", savedCentroids)
+            .put("profiles", savedProfiles)
     }
 
     fun restoreState(state: JSONObject) {
-        centroids.clear()
+        profiles.clear()
         claimedThisWindow.clear()
         nextSpeakerNumber = state.optInt("nextSpeakerNumber", 0).coerceAtLeast(0)
-        val savedCentroids = state.optJSONArray("centroids") ?: JSONArray()
-        for (index in 0 until savedCentroids.length()) {
-            val item = savedCentroids.optJSONObject(index) ?: continue
-            val values = item.optJSONArray("vector") ?: continue
-            val vector = ArrayList<Float>(values.length())
-            var valid = true
-            for (valueIndex in 0 until values.length()) {
-                val value = values.optDouble(valueIndex, Double.NaN)
-                if (!value.isFinite()) {
-                    valid = false
-                    break
+        val savedProfiles = state.optJSONArray("profiles") ?: JSONArray()
+        for (index in 0 until savedProfiles.length()) {
+            val item = savedProfiles.optJSONObject(index) ?: continue
+            val savedPrototypes = item.optJSONArray("prototypes") ?: continue
+            val prototypes = mutableListOf<List<Float>>()
+            for (prototypeIndex in 0 until savedPrototypes.length()) {
+                val values = savedPrototypes.optJSONArray(prototypeIndex) ?: continue
+                val vector = ArrayList<Float>(values.length())
+                var valid = true
+                for (valueIndex in 0 until values.length()) {
+                    val value = values.optDouble(valueIndex, Double.NaN)
+                    if (!value.isFinite()) {
+                        valid = false
+                        break
+                    }
+                    vector += value.toFloat()
                 }
-                vector += value.toFloat()
+                if (valid && vector.size >= 64) normalize(vector)?.let(prototypes::add)
             }
             val id = item.optString("id")
-            if (valid && id.isNotBlank() && vector.size >= 64) {
-                centroids += Centroid(id, vector, item.optInt("samples", 0).coerceAtLeast(0))
+            if (id.isNotBlank() && prototypes.isNotEmpty()) {
+                profiles += SpeakerProfile(id, prototypes.takeLast(MAX_PROTOTYPES), item.optInt("samples", 0).coerceAtLeast(0))
             }
         }
-        val highestNumber = centroids.mapNotNull { it.id.removePrefix("speaker-").toIntOrNull() }
-            .maxOrNull()
+        val highestNumber = profiles.mapNotNull { it.id.removePrefix("speaker-").toIntOrNull() }.maxOrNull()
         if (highestNumber != null) nextSpeakerNumber = maxOf(nextSpeakerNumber, highestNumber + 1)
     }
 
@@ -74,12 +82,18 @@ internal class LongMeetingSpeakerReconciler(
 
     fun assign(localSpeakerId: Int, embeddings: List<List<Float>>): String {
         require(localSpeakerId >= 0)
-        val usable = embeddings.mapNotNull(::normalize).filter { it.size >= 64 }
-        val mean = meanVector(usable)
-        val ranked = if (mean == null) emptyList() else centroids
+        val usable = embeddings.mapNotNull(::normalize).filter { it.size >= 64 }.distinct()
+        val ranked = if (usable.isEmpty()) emptyList() else profiles
             .asSequence()
             .filterNot { it.id in claimedThisWindow }
-            .map { it to cosineSimilarity(it.vector, mean) }
+            .map { profile ->
+                // Match against the closest known voice sample, not a single
+                // centroid that can drift as speaking style changes.
+                val score = usable.maxOf { candidate ->
+                    profile.prototypes.maxOfOrNull { cosineSimilarity(it, candidate) } ?: -1f
+                }
+                profile to score
+            }
             .sortedByDescending { it.second }
             .toList()
 
@@ -91,13 +105,16 @@ internal class LongMeetingSpeakerReconciler(
         }
 
         val selected = if (matched != null) {
-            val updated = meanVector(listOf(matched.vector, mean!!)) ?: matched.vector
-            centroids[centroids.indexOfFirst { it.id == matched.id }] =
-                matched.copy(vector = updated, samples = matched.samples + usable.size)
+            val additions = usable.filter { candidate ->
+                matched.prototypes.none { cosineSimilarity(it, candidate) >= PROTOTYPE_DUPLICATE_THRESHOLD }
+            }
+            val updated = (matched.prototypes + additions).takeLast(MAX_PROTOTYPES)
+            profiles[profiles.indexOfFirst { it.id == matched.id }] =
+                matched.copy(prototypes = updated, samples = matched.samples + usable.size)
             matched.id
         } else {
             "speaker-${nextSpeakerNumber++}".also { id ->
-                if (mean != null) centroids += Centroid(id, mean, usable.size)
+                if (usable.isNotEmpty()) profiles += SpeakerProfile(id, usable.take(MAX_PROTOTYPES), usable.size)
             }
         }
         claimedThisWindow += selected
@@ -109,14 +126,6 @@ internal class LongMeetingSpeakerReconciler(
         val norm = sqrt(vector.sumOf { it.toDouble() * it.toDouble() })
         if (norm <= 1e-8) return null
         return vector.map { (it / norm).toFloat() }
-    }
-
-    private fun meanVector(vectors: List<List<Float>>): List<Float>? {
-        if (vectors.isEmpty()) return null
-        val dimension = vectors.first().size
-        if (vectors.any { it.size != dimension }) return null
-        val mean = List(dimension) { index -> vectors.sumOf { it[index].toDouble() }.toFloat() / vectors.size }
-        return normalize(mean)
     }
 
     private fun cosineSimilarity(first: List<Float>, second: List<Float>): Float {
@@ -133,5 +142,10 @@ internal class LongMeetingSpeakerReconciler(
         }
         if (firstNorm <= 0.0 || secondNorm <= 0.0) return -1f
         return (dot / (sqrt(firstNorm) * sqrt(secondNorm))).toFloat().coerceIn(-1f, 1f)
+    }
+
+    private companion object {
+        const val MAX_PROTOTYPES = 6
+        const val PROTOTYPE_DUPLICATE_THRESHOLD = 0.995f
     }
 }
