@@ -125,15 +125,30 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                 val rawChunks = ArrayList<TranscriptSegment>()
                 java.io.RandomAccessFile(temporaryPcm, "r").use { pcm ->
                     acousticRegions.forEachIndexed { regionIndex, region ->
+                        val chunkStartedAt = System.nanoTime()
                         val startSample = region.first.toLong()
                         val count = (region.last.toLong() - startSample + 1L).toInt()
+                        val chunkStartMs = startSample * 1000L / TARGET_SAMPLE_RATE
+                        val chunkEndMs = (startSample + count) * 1000L / TARGET_SAMPLE_RATE
+                        ActivityLog.record(
+                            appContext, "ASR_ENGINE", "chunk_started", operationId = operationId,
+                            details = mapOf(
+                                "regionIndex" to regionIndex,
+                                "regionCount" to acousticRegions.size,
+                                "startMs" to chunkStartMs,
+                                "endMs" to chunkEndMs,
+                                "chunkSampleCount" to count
+                            )
+                        )
                         pcm.seek(startSample * 2L)
                         val chunk = FloatArray(count) { pcm.readShort().toFloat() / 32768.0f }
                         val stream = activeRecognizer.createStream()
+                        var rawTextChars = 0
                         try {
                             stream.acceptWaveform(chunk, TARGET_SAMPLE_RATE)
                             activeRecognizer.decode(stream)
                             val rawText = activeRecognizer.getResult(stream).text.trim()
+                            rawTextChars = rawText.length
                             if (rawText.isNotEmpty()) {
                                 val startMs = startSample * 1000L / TARGET_SAMPLE_RATE
                                 val endMs = (startSample + count) * 1000L / TARGET_SAMPLE_RATE
@@ -152,6 +167,20 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                             }
                         } finally {
                             stream.release()
+                            ActivityLog.record(
+                                appContext, "ASR_ENGINE", "chunk_completed",
+                                operationId = operationId,
+                                details = mapOf(
+                                    "regionIndex" to regionIndex,
+                                    "regionCount" to acousticRegions.size,
+                                    "startMs" to chunkStartMs,
+                                    "endMs" to chunkEndMs,
+                                    "chunkDurationMs" to (chunkEndMs - chunkStartMs),
+                                    "chunkSampleCount" to count,
+                                    "rawTextChars" to rawTextChars,
+                                    "decodeDurationMs" to (System.nanoTime() - chunkStartedAt) / 1_000_000L
+                                )
+                            )
                         }
                         onProgress(0.45f + 0.52f * (regionIndex + 1).toFloat() / acousticRegions.size.toFloat())
                     }
