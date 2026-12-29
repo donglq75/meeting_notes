@@ -19,9 +19,9 @@ internal object SpeakerProfileStore {
     private const val FILE_NAME = "speaker_profiles.json"
     private const val MAX_SAMPLES_PER_PROFILE = 12
     private const val MIN_SAMPLES_FOR_MATCH = 2
-    private const val MIN_SEGMENT_MS = 1_500L
-    private const val MAX_SEGMENT_MS = 20_000L
-    private const val MATCH_THRESHOLD = 0.72f
+    private const val MIN_SEGMENT_MS = 2_500L
+    private const val MAX_SEGMENT_MS = 14_000L
+    private const val MATCH_THRESHOLD = 0.78f
     private val lock = Any()
 
     data class Profile(
@@ -64,10 +64,8 @@ internal object SpeakerProfileStore {
             val duration = segment.endMs - segment.startMs
             if (duration !in MIN_SEGMENT_MS..MAX_SEGMENT_MS) return@map segment
             val embedding = normalizeEmbedding(segment.speakerEmbedding) ?: return@map segment
-            val best = profiles
-                .map { profile -> profile to profile.samples.maxOf { cosineSimilarity(it, embedding) } }
-                .maxByOrNull { it.second }
-            if (best != null && best.second >= MATCH_THRESHOLD) {
+            val best = bestMatch(embedding, profiles, MATCH_THRESHOLD)
+            if (best != null) {
                 segment.copy(speakerId = "profile:${best.first.id}")
             } else {
                 segment
@@ -87,6 +85,17 @@ internal object SpeakerProfileStore {
     fun clear(context: Context) = synchronized(lock) {
         fileFor(context).delete()
     }
+
+    internal fun bestMatch(
+        embedding: List<Float>,
+        profiles: List<Profile>,
+        threshold: Float = MATCH_THRESHOLD
+    ): Profile? = profiles
+        .filter { it.samples.size >= MIN_SAMPLES_FOR_MATCH }
+        .map { profile -> profile to profile.samples.maxOf { cosineSimilarity(it, embedding) } }
+        .filter { it.second >= threshold }
+        .maxByOrNull { it.second }
+        ?.first
 
     internal fun cosineSimilarity(first: List<Float>, second: List<Float>): Float {
         if (first.isEmpty() || first.size != second.size) return -1f
