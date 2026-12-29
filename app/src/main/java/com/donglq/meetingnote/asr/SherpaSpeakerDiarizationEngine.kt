@@ -192,31 +192,45 @@ internal class SherpaSpeakerDiarizationEngine(
                             .distinct()
                             .sorted()
                             .toList()
+                        // The native diarizer has already done segmentation and local clustering.
+                        // Re-embedding every short turn duplicates expensive CPU work on-device.
+                        // Keep at most two of the clearest long turns per local speaker; this is
+                        // enough to build a stable cross-window identity sample without allowing
+                        // a talkative speaker to dominate processing time.
+                        val embeddingStartedAt = System.nanoTime()
+                        var embeddingSampleCount = 0
                         val globalIds = localSpeakerIds.associateWith { localSpeakerId ->
-                            val vectors = nativeSegments.asSequence()
+                            val representativeTurns = nativeSegments.asSequence()
                                 .filter { it.speaker == localSpeakerId }
-                                .mapNotNull { turn ->
+                                .map { turn ->
                                     val duration = ((turn.end - turn.start) * 1000f).toLong()
-                                    if (duration !in 2_500L..14_000L) return@mapNotNull null
-                                    val start = (turn.start * SAMPLE_RATE).toInt().coerceIn(0, samples.size)
-                                    val end = (turn.end * SAMPLE_RATE).toInt().coerceIn(start, samples.size)
-                                    if (end - start < SAMPLE_RATE * 2 / 1) return@mapNotNull null
-                                    val stream = embeddingExtractor.createStream()
-                                    try {
-                                        stream.acceptWaveform(samples.copyOfRange(start, end), SAMPLE_RATE)
-                                        stream.inputFinished()
-                                        if (!embeddingExtractor.isReady(stream)) null
-                                        else embeddingExtractor.compute(stream).toList()
-                                            .takeIf { it.size >= 64 && it.all(Float::isFinite) }
-                                    } catch (_: Exception) {
-                                        null
-                                    } finally {
-                                        stream.release()
-                                    }
+                                    Triple(turn, duration, turn.end - turn.start)
                                 }
+                                .filter { (_, duration, _) -> duration in 2_500L..14_000L }
+                                .sortedByDescending { it.third }
+                                .take(MAX_EMBEDDINGS_PER_LOCAL_SPEAKER)
                                 .toList()
+                            val vectors = representativeTurns.mapNotNull { (turn, _, _) ->
+                                val start = (turn.start * SAMPLE_RATE).toInt().coerceIn(0, samples.size)
+                                val end = (turn.end * SAMPLE_RATE).toInt().coerceIn(start, samples.size)
+                                if (end - start < SAMPLE_RATE * 2 / 1) return@mapNotNull null
+                                val stream = embeddingExtractor.createStream()
+                                try {
+                                    stream.acceptWaveform(samples.copyOfRange(start, end), SAMPLE_RATE)
+                                    stream.inputFinished()
+                                    if (!embeddingExtractor.isReady(stream)) null
+                                    else embeddingExtractor.compute(stream).toList()
+                                        .takeIf { it.size >= 64 && it.all(Float::isFinite) }
+                                        ?.also { embeddingSampleCount++ }
+                                } catch (_: Exception) {
+                                    null
+                                } finally {
+                                    stream.release()
+                                }
+                            }
                             reconciler.assign(localSpeakerId, vectors)
                         }
+                        val embeddingElapsedMs = (System.nanoTime() - embeddingStartedAt) / 1_000_000L
 
                         val windowStartMs = windowStartSample * 1000L / SAMPLE_RATE
                         val windowEndMs = windowEndSample * 1000L / SAMPLE_RATE
@@ -253,7 +267,9 @@ internal class SherpaSpeakerDiarizationEngine(
                                 "localSpeakerCount" to localSpeakerIds.size,
                                 "globalSpeakerCount" to globalIds.values.distinct().size,
                                 "keptTurnCount" to output.size,
-                                "nativeDurationMs" to (System.nanoTime() - nativeStartedAt) / 1_000_000L
+                                "nativeDurationMs" to (System.nanoTime() - nativeStartedAt) / 1_000_000L,
+                                "embeddingDurationMs" to embeddingElapsedMs,
+                                "embeddingSampleCount" to embeddingSampleCount
                             )
                         )
                         windowIndex++
@@ -347,6 +363,7 @@ internal class SherpaSpeakerDiarizationEngine(
         const val WINDOW_STEP_SAMPLES = WINDOW_SAMPLES - WINDOW_OVERLAP_SAMPLES
         // Keep each JNI FloatArray small; reserve headroom for ONNX tensors and the Android UI.
         const val MIN_FREE_HEAP_RESERVE_BYTES = 48L * 1024L * 1024L
+        const val MAX_EMBEDDINGS_PER_LOCAL_SPEAKER = 2
     }
 }
 
