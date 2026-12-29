@@ -30,6 +30,21 @@ class SpeakerProfileStoreTest {
         assertNull(SpeakerProfileStore.bestMatch(listOf(1f, 0f, 0f), listOf(untrained), 0.7f))
     }
 
+
+    @Test
+    fun doesNotGuessWhenTwoProfilesAreEquallyClose() {
+        val first = SpeakerProfileStore.Profile(
+            "first",
+            listOf(listOf(1f, 0.01f, 0f), listOf(0.99f, 0.02f, 0f))
+        )
+        val second = SpeakerProfileStore.Profile(
+            "second",
+            listOf(listOf(1f, -0.01f, 0f), listOf(0.99f, -0.02f, 0f))
+        )
+
+        assertNull(SpeakerProfileStore.bestMatch(listOf(1f, 0f, 0f), listOf(first, second), 0.78f))
+    }
+
     @Test
     fun matchesClosestProfileOnlyWhenThresholdIsMet() {
         val matching = SpeakerProfileStore.Profile(
