@@ -157,7 +157,7 @@ internal object SpeakerProfileStore {
             json.put(JSONObject()
                 .put("id", profile.id)
                 .put("samples", JSONArray().apply {
-                    profile.samples.forEach { vector -> put(JSONArray().apply { vector.forEach(::put) }) }
+                    profile.samples.forEach { vector -> put(JSONArray().apply { vector.forEach { put(it.toDouble()) } }) }
                 }))
         }
         val temporary = File(file.parentFile, file.name + ".tmp")
