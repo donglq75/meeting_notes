@@ -426,14 +426,30 @@ internal class SherpaSpeakerDiarizationEngine(
             )
             try {
                 java.io.RandomAccessFile(pcm16kMono, "r").use { pcm ->
-                    segments.map { segment ->
+                    // Profile matching is a speaker-level decision. Two long,
+                    // well-separated utterances per diarizer cluster are enough
+                    // for a vote; embedding every transcript sentence adds minutes
+                    // of CPU work without adding useful independent identity data.
+                    val selectedIndices = segments.indices
+                        .filter { index ->
+                            val segment = segments[index]
+                            segment.speakerId != null &&
+                                (segment.endMs - segment.startMs) in 2_500L..14_000L
+                        }
+                        .groupBy { segments[it].speakerId }
+                        .values
+                        .flatMap { indices ->
+                            indices.sortedByDescending { segments[it].endMs - segments[it].startMs }.take(2)
+                        }.toSet()
+                    segments.mapIndexed { segmentIndex, segment ->
+                        if (segmentIndex !in selectedIndices) return@mapIndexed segment
                         val durationMs = segment.endMs - segment.startMs
-                        if (durationMs !in 2_500L..14_000L) return@map segment
+                        if (durationMs !in 2_500L..14_000L) return@mapIndexed segment
                         val startSample = (segment.startMs * SAMPLE_RATE / 1_000L).coerceAtLeast(0L)
                         val endSample = (segment.endMs * SAMPLE_RATE / 1_000L)
                             .coerceAtMost(pcm.length() / 2L)
                         val sampleCount = (endSample - startSample).toInt()
-                        if (sampleCount <= 0) return@map segment
+                        if (sampleCount <= 0) return@mapIndexed segment
                         val samples = FloatArray(sampleCount)
                         pcm.seek(startSample * 2L)
                         for (index in samples.indices) {
