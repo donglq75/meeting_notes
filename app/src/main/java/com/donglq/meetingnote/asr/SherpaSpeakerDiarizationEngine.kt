@@ -232,15 +232,13 @@ internal class SherpaSpeakerDiarizationEngine(
                             .distinct()
                             .sorted()
                             .toList()
-                        // The native diarizer has already done segmentation and local clustering.
-                        // Re-embedding every short turn duplicates expensive CPU work on-device.
-                        // Keep at most two of the clearest long turns per local speaker; this is
-                        // enough to build a stable cross-window identity sample without allowing
-                        // a talkative speaker to dominate processing time.
+                        // Re-embed several representative turns. Prefer long, clean turns,
+                        // but spread samples across the window so a single speaking style or
+                        // microphone position does not define the speaker identity.
                         val embeddingStartedAt = System.nanoTime()
                         var embeddingSampleCount = 0
                         val globalIds = localSpeakerIds.associateWith { localSpeakerId ->
-                            val representativeTurns = nativeSegments.asSequence()
+                            val candidateTurns = nativeSegments.asSequence()
                                 .filter { it.speaker == localSpeakerId }
                                 .map { turn ->
                                     val duration = ((turn.end - turn.start) * 1000f).toLong()
@@ -248,8 +246,25 @@ internal class SherpaSpeakerDiarizationEngine(
                                 }
                                 .filter { (_, duration, _) -> duration in 2_500L..14_000L }
                                 .sortedByDescending { it.third }
-                                .take(MAX_EMBEDDINGS_PER_LOCAL_SPEAKER)
-                                .toList()
+                                .take(12)
+                                .toMutableList()
+                            val representativeTurns = mutableListOf<Triple<com.k2fsa.sherpa.onnx.OfflineSpeakerDiarizationSegment, Long, Float>>()
+                            while (representativeTurns.size < MAX_EMBEDDINGS_PER_LOCAL_SPEAKER && candidateTurns.isNotEmpty()) {
+                                val next = if (representativeTurns.isEmpty()) {
+                                    candidateTurns.maxByOrNull { it.third }
+                                } else {
+                                    candidateTurns.maxByOrNull { candidate ->
+                                        representativeTurns.minOf { chosen ->
+                                            kotlin.math.abs(
+                                                ((candidate.first.start + candidate.first.end) -
+                                                    (chosen.first.start + chosen.first.end)).toDouble()
+                                            )
+                                        }
+                                    }
+                                } ?: break
+                                representativeTurns += next
+                                candidateTurns.remove(next)
+                            }
                             val vectors = representativeTurns.mapNotNull { (turn, _, _) ->
                                 val start = (turn.start * SAMPLE_RATE).toInt().coerceIn(0, samples.size)
                                 val end = (turn.end * SAMPLE_RATE).toInt().coerceIn(start, samples.size)
@@ -452,8 +467,8 @@ internal class SherpaSpeakerDiarizationEngine(
         const val WINDOW_STEP_SAMPLES = WINDOW_SAMPLES - WINDOW_OVERLAP_SAMPLES
         // Keep each JNI FloatArray small; reserve headroom for ONNX tensors and the Android UI.
         const val MIN_FREE_HEAP_RESERVE_BYTES = 48L * 1024L * 1024L
-        const val MAX_EMBEDDINGS_PER_LOCAL_SPEAKER = 2
-        const val CHECKPOINT_VERSION = 1
+        const val MAX_EMBEDDINGS_PER_LOCAL_SPEAKER = 4
+        const val CHECKPOINT_VERSION = 2
     }
 }
 
