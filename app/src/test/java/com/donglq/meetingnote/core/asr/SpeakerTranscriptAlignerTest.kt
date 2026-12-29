@@ -78,3 +78,35 @@ class SpeakerTranscriptAlignerTest {
     }
 
 }
+    @Test
+    fun groupsAdjacentChunksFromSameSpeakerIntoOneRun() {
+        val segments = listOf(
+            TranscriptSegment(0, 1_000, "Xin chào", speakerId = "speaker-0"),
+            TranscriptSegment(1_000, 2_000, "mọi người", speakerId = "speaker-0"),
+            TranscriptSegment(2_000, 3_000, "Con chào bố", speakerId = "speaker-1"),
+            TranscriptSegment(3_000, 4_000, "Con khỏe không?", speakerId = "speaker-1")
+        )
+        assertEquals(
+            listOf(SpeakerTranscriptRun(0, 2, "speaker-0"), SpeakerTranscriptRun(2, 4, "speaker-1")),
+            groupConsecutiveSpeakerSegments(segments)
+        )
+    }
+
+    @Test
+    fun groupsAdjacentUnknownSegmentsWithoutJoiningAcrossKnownSpeaker() {
+        val segments = listOf(
+            TranscriptSegment(0, 1_000, "Bố nói", speakerId = "speaker-0"),
+            TranscriptSegment(1_000, 2_000, "Câu chưa rõ"),
+            TranscriptSegment(2_000, 3_000, "Câu tiếp chưa rõ"),
+            TranscriptSegment(3_000, 4_000, "Con nói", speakerId = "speaker-1")
+        )
+        assertEquals(
+            listOf(
+                SpeakerTranscriptRun(0, 1, "speaker-0"),
+                SpeakerTranscriptRun(1, 3, null),
+                SpeakerTranscriptRun(3, 4, "speaker-1")
+            ),
+            groupConsecutiveSpeakerSegments(segments)
+        )
+    }
+}
