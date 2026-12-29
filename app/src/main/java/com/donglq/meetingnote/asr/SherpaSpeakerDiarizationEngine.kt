@@ -104,14 +104,54 @@ internal class SherpaSpeakerDiarizationEngine(
             val embeddingExtractor = SpeakerEmbeddingExtractor(config = embeddingConfig)
             val reconciler = LongMeetingSpeakerReconciler()
             val output = ArrayList<SpeakerTurn>()
+            val checkpointDirectory = File(appContext.filesDir, "asr-checkpoints").apply { mkdirs() }
+            val pcmFingerprint = sha256(pcm16kMono)
+            val checkpointFile = File(checkpointDirectory, "diarization-$pcmFingerprint.json")
+            var firstWindowIndex = 0
+            runCatching {
+                if (checkpointFile.isFile) {
+                    val saved = JSONObject(checkpointFile.readText())
+                    require(saved.optInt("version", -1) == CHECKPOINT_VERSION)
+                    require(saved.optLong("pcmBytes", -1L) == pcm16kMono.length())
+                    require(saved.optInt("windowCount", -1) == windowCount)
+                    val next = saved.optInt("nextWindowIndex", -1)
+                    require(next in 0..windowCount)
+                    val savedTurns = saved.optJSONArray("turns") ?: error("Missing checkpoint turns")
+                    for (index in 0 until savedTurns.length()) {
+                        val item = savedTurns.optJSONObject(index) ?: continue
+                        val startMs = item.optLong("startMs", -1L)
+                        val endMs = item.optLong("endMs", -1L)
+                        val speakerId = item.optString("speakerId")
+                        val confidence = item.optDouble("confidence", 0.0).toFloat()
+                        if (startMs >= 0L && endMs > startMs && speakerId.isNotBlank() && confidence in 0f..1f) {
+                            output += SpeakerTurn(startMs, endMs, speakerId, confidence)
+                        }
+                    }
+                    reconciler.restoreState(saved.getJSONObject("reconciler"))
+                    firstWindowIndex = next
+                    ActivityLog.record(
+                        appContext, "ASR_DIARIZATION", "checkpoint_restored", operationId = operationId,
+                        details = mapOf("nextWindowIndex" to firstWindowIndex, "windowCount" to windowCount,
+                            "restoredTurnCount" to output.size)
+                    )
+                }
+            }.onFailure { error ->
+                output.clear()
+                firstWindowIndex = 0
+                checkpointFile.delete()
+                ActivityLog.record(
+                    appContext, "ASR_DIARIZATION", "checkpoint_discarded", "WARN", operationId,
+                    details = mapOf("reason" to (error.localizedMessage ?: error.javaClass.simpleName))
+                )
+            }
             try {
                 require(diarizer.sampleRate() == SAMPLE_RATE) {
                     "Mô hình phân biệt người nói yêu cầu âm thanh 16 kHz."
                 }
                 val pcm = java.io.RandomAccessFile(pcm16kMono, "r")
                 try {
-                    var windowIndex = 0
-                    var windowStartSample = 0L
+                    var windowIndex = firstWindowIndex
+                    var windowStartSample = firstWindowIndex.toLong() * WINDOW_STEP_SAMPLES
                     while (windowStartSample < sampleCount) {
                         val windowEndSample = minOf(sampleCount, windowStartSample + WINDOW_SAMPLES)
                         val windowSampleCount = (windowEndSample - windowStartSample).toInt()
@@ -273,13 +313,24 @@ internal class SherpaSpeakerDiarizationEngine(
                             )
                         )
                         windowIndex++
-                        onProgress(0.70f + 0.28f * windowIndex.toFloat() / windowCount.coerceAtLeast(1))
                         windowStartSample += WINDOW_STEP_SAMPLES
+                        runCatching {
+                            saveCheckpoint(checkpointFile, pcm16kMono.length(), windowCount, windowIndex, output, reconciler)
+                        }.onFailure { error ->
+                            ActivityLog.record(
+                                appContext, "ASR_DIARIZATION", "checkpoint_save_failed", "WARN", operationId,
+                                details = mapOf("nextWindowIndex" to windowIndex,
+                                    "reason" to (error.localizedMessage ?: error.javaClass.simpleName)),
+                                error = error
+                            )
+                        }
+                        onProgress(0.70f + 0.28f * windowIndex.toFloat() / windowCount.coerceAtLeast(1))
                     }
                 } finally {
                     pcm.close()
                 }
 
+                checkpointFile.delete()
                 ActivityLog.record(
                     appContext, "ASR_DIARIZATION", "completed", operationId = operationId,
                     details = mapOf(
@@ -299,6 +350,44 @@ internal class SherpaSpeakerDiarizationEngine(
         }
     }
 
+
+    private fun saveCheckpoint(
+        checkpointFile: File,
+        pcmBytes: Long,
+        windowCount: Int,
+        nextWindowIndex: Int,
+        turns: List<SpeakerTurn>,
+        reconciler: LongMeetingSpeakerReconciler
+    ) {
+        val savedTurns = org.json.JSONArray()
+        turns.forEach { turn ->
+            savedTurns.put(JSONObject().put("startMs", turn.startMs).put("endMs", turn.endMs)
+                .put("speakerId", turn.speakerId).put("confidence", turn.confidence.toDouble()))
+        }
+        val payload = JSONObject().put("version", CHECKPOINT_VERSION).put("pcmBytes", pcmBytes)
+            .put("windowCount", windowCount).put("nextWindowIndex", nextWindowIndex)
+            .put("turns", savedTurns).put("reconciler", reconciler.exportState())
+        val temporary = File(checkpointFile.parentFile, checkpointFile.name + ".tmp")
+        FileOutputStream(temporary).use { stream ->
+            stream.write(payload.toString().toByteArray(Charsets.UTF_8))
+            stream.fd.sync()
+        }
+        if (checkpointFile.exists()) checkpointFile.delete()
+        check(temporary.renameTo(checkpointFile)) { "Không thể lưu checkpoint phân biệt người nói." }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(256 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
 
     /**
      * Computes local 3D-Speaker embeddings for timestamped ASR chunks. Short or
@@ -364,6 +453,7 @@ internal class SherpaSpeakerDiarizationEngine(
         // Keep each JNI FloatArray small; reserve headroom for ONNX tensors and the Android UI.
         const val MIN_FREE_HEAP_RESERVE_BYTES = 48L * 1024L * 1024L
         const val MAX_EMBEDDINGS_PER_LOCAL_SPEAKER = 2
+        const val CHECKPOINT_VERSION = 1
     }
 }
 
