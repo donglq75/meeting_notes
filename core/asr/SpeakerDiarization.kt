@@ -112,3 +112,34 @@ object SpeakerTranscriptAligner {
         return SpeakerAlignmentResult(aligned, diagnostics)
     }
 }
+
+/** A contiguous run of transcript segments assigned to the same speaker. */
+data class SpeakerTranscriptRun(
+    val startIndex: Int,
+    val endExclusive: Int,
+    val speakerId: String?
+)
+
+/**
+ * Groups adjacent ASR segments by speaker identity. ASR chunk boundaries remain
+ * invisible when the same speaker continues talking; null labels form contiguous
+ * runs that users can correct together in the transcript UI.
+ */
+fun groupConsecutiveSpeakerSegments(
+    segments: List<TranscriptSegment>
+): List<SpeakerTranscriptRun> {
+    if (segments.isEmpty()) return emptyList()
+    val runs = ArrayList<SpeakerTranscriptRun>()
+    var runStart = 0
+    var speakerId = segments.first().speakerId
+    for (index in 1 until segments.size) {
+        val nextSpeakerId = segments[index].speakerId
+        if (nextSpeakerId != speakerId) {
+            runs += SpeakerTranscriptRun(runStart, index, speakerId)
+            runStart = index
+            speakerId = nextSpeakerId
+        }
+    }
+    runs += SpeakerTranscriptRun(runStart, segments.size, speakerId)
+    return runs
+}
