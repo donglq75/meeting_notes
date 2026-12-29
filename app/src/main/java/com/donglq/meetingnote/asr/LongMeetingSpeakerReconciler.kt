@@ -1,0 +1,90 @@
+package com.donglq.meetingnote.asr
+
+import kotlin.math.sqrt
+
+/**
+ * Reconciles the diarizer's window-local speaker IDs across a long recording.
+ * Matching is based only on local 3D-Speaker embeddings; ambiguous matches create
+ * a new identity instead of silently merging two people.
+ */
+internal class LongMeetingSpeakerReconciler(
+    private val threshold: Float = 0.72f,
+    private val minimumMargin: Float = 0.08f
+) {
+    private data class Centroid(
+        val id: String,
+        val vector: List<Float>,
+        val samples: Int
+    )
+
+    private val centroids = mutableListOf<Centroid>()
+    private val claimedThisWindow = mutableSetOf<String>()
+    private var nextSpeakerNumber = 0
+
+    fun beginWindow() {
+        claimedThisWindow.clear()
+    }
+
+    fun assign(localSpeakerId: Int, embeddings: List<List<Float>>): String {
+        require(localSpeakerId >= 0)
+        val usable = embeddings.mapNotNull(::normalize).filter { it.size >= 64 }
+        val mean = meanVector(usable)
+        val ranked = if (mean == null) emptyList() else centroids
+            .asSequence()
+            .filterNot { it.id in claimedThisWindow }
+            .map { it to cosineSimilarity(it.vector, mean) }
+            .sortedByDescending { it.second }
+            .toList()
+
+        val best = ranked.firstOrNull()
+        val secondScore = ranked.getOrNull(1)?.second
+        val matched = best?.first?.takeIf {
+            best.second >= threshold &&
+                (secondScore == null || best.second - secondScore >= minimumMargin)
+        }
+
+        val selected = if (matched != null) {
+            val updated = meanVector(listOf(matched.vector, mean!!)) ?: matched.vector
+            centroids[centroids.indexOfFirst { it.id == matched.id }] =
+                matched.copy(vector = updated, samples = matched.samples + usable.size)
+            matched.id
+        } else {
+            "speaker-${nextSpeakerNumber++}".also { id ->
+                if (mean != null) centroids += Centroid(id, mean, usable.size)
+            }
+        }
+        claimedThisWindow += selected
+        return selected
+    }
+
+    private fun normalize(vector: List<Float>): List<Float>? {
+        if (vector.isEmpty() || vector.any { !it.isFinite() }) return null
+        val norm = sqrt(vector.sumOf { it.toDouble() * it.toDouble() })
+        if (norm <= 1e-8) return null
+        return vector.map { (it / norm).toFloat() }
+    }
+
+    private fun meanVector(vectors: List<List<Float>>): List<Float>? {
+        if (vectors.isEmpty()) return null
+        val dimension = vectors.first().size
+        if (vectors.any { it.size != dimension }) return null
+        val mean = List(dimension) { index -> vectors.sumOf { it[index].toDouble() }.toFloat() / vectors.size }
+        return normalize(mean)
+    }
+
+    private fun cosineSimilarity(first: List<Float>, second: List<Float>): Float {
+        if (first.isEmpty() || first.size != second.size) return -1f
+        var dot = 0.0
+        var firstNorm = 0.0
+        var secondNorm = 0.0
+        first.indices.forEach { index ->
+            val a = first[index].toDouble()
+            val b = second[index].toDouble()
+            dot += a * b
+            firstNorm += a * a
+            secondNorm += b * b
+        }
+        if (firstNorm <= 0.0 || secondNorm <= 0.0) return -1f
+        return (dot / (sqrt(firstNorm) * sqrt(secondNorm))).toFloat().coerceIn(-1f, 1f)
+    }
+}
