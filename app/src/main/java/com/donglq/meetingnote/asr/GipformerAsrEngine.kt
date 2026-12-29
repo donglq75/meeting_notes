@@ -185,6 +185,18 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                     }
                     val alignment = SpeakerTranscriptAligner.alignWithDiagnostics(recognizedSegments, turns)
                     val aligned = alignment.segments
+                    val embedded = speakerDiarizer.embedSegments(temporaryPcm, aligned)
+                    val profileMatched = SpeakerProfileStore.applyMatches(appContext, embedded)
+                    ActivityLog.record(
+                        appContext, "ASR_DIARIZATION", "local_profile_matching", operationId = operationId,
+                        details = mapOf(
+                            "embeddedSegments" to embedded.count { it.speakerEmbedding != null },
+                            "profileMatchedSegments" to profileMatched.indices.count {
+                                profileMatched[it].speakerId?.startsWith("profile:") == true &&
+                                    profileMatched[it].speakerId != aligned[it].speakerId
+                            }
+                        )
+                    )
                     turns.groupBy { it.speakerId }.toSortedMap().forEach { (speakerId, speakerTurns) ->
                         ActivityLog.record(
                             appContext, "ASR_DIARIZATION", "cluster_summary", operationId = operationId,
@@ -224,7 +236,7 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                             "model" to speakerDiarizer.engineVersion
                         )
                     )
-                    aligned
+                    profileMatched
                 } catch (error: OutOfMemoryError) {
                     // A native/JVM allocation failure during the optional speaker pass must
                     // not discard the already decoded transcript. Do not retry diarization.
