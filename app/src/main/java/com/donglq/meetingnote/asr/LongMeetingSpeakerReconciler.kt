@@ -10,8 +10,8 @@ import org.json.JSONObject
  * unusually loud/quiet utterance move the whole identity centroid.
  */
 internal class LongMeetingSpeakerReconciler(
-    private val threshold: Float = 0.70f,
-    private val minimumMargin: Float = 0.06f
+    private val threshold: Float = 0.58f,
+    private val minimumMargin: Float = 0.04f
 ) {
     private data class SpeakerProfile(
         val id: String,
@@ -89,9 +89,13 @@ internal class LongMeetingSpeakerReconciler(
             .map { profile ->
                 // Match against the closest known voice sample, not a single
                 // centroid that can drift as speaking style changes.
-                val score = usable.maxOf { candidate ->
+                // A single unusually clean/noisy utterance must not decide identity.
+                // Score the two strongest independent samples and average them;
+                // this is less brittle than the previous best-of-all maximum.
+                val sampleScores = usable.map { candidate ->
                     profile.prototypes.maxOfOrNull { cosineSimilarity(it, candidate) } ?: -1f
-                }
+                }.sortedDescending()
+                val score = sampleScores.take(minOf(2, sampleScores.size)).average().toFloat()
                 profile to score
             }
             .sortedByDescending { it.second }
