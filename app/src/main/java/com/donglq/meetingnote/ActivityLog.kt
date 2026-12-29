@@ -77,9 +77,9 @@ internal object ActivityLog {
         "restoredTurnCount", "processingMode", "windowSeconds", "pcmBytes", "sampleCount", "modelDirectory",
         "checkpointBytes", "checkpointElapsedMs", "reason", "stage", "stageElapsedMs", "decodeDurationMs",
         "segmentDurationMs", "embeddingTotalMs", "windowReadDurationMs",
-        "regionCount", "regionIndex", "maxRegionMs", "chunkDurationMs", "chunkSampleCount",
+        "regionCount", "regionIndex", "maxRegionMs", "audioDurationMs", "chunkDurationMs", "chunkSampleCount",
         "rawTextChars", "recognizedSegments", "fallbackSegments", "embeddedSegments",
-        "profileMatchedSegments", "hasText", "startSample", "message", "progressPercent"
+        "profileMatchedSegments", "hasText", "startSample", "progressPercent"
     )
 
     fun newOperationId(): String = UUID.randomUUID().toString().take(8)
