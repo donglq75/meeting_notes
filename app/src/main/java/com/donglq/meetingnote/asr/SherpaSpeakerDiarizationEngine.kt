@@ -52,59 +52,24 @@ internal class SherpaSpeakerDiarizationEngine(
                 "Không có PCM hợp lệ để phân biệt người nói."
             }
             val sampleCount = pcm16kMono.length() / 2L
-            // The Sherpa Kotlin API accepts a FloatArray. Bound peak memory on phones;
-            // ASR remains available for longer meetings when diarization is skipped.
-            require(sampleCount <= MAX_SAMPLES) {
-                "Bản ghi dài hơn giới hạn an toàn 45 phút cho phân biệt người nói ở phiên bản này. Transcript ASR vẫn được giữ nguyên."
-            }
+            val durationMs = sampleCount * 1000L / SAMPLE_RATE
+            val windowCount = ((sampleCount + WINDOW_STEP_SAMPLES - 1L) / WINDOW_STEP_SAMPLES).toInt()
 
             ActivityLog.record(
                 appContext, "ASR_DIARIZATION", "started", operationId = operationId,
                 details = mapOf(
                     "sampleCount" to sampleCount,
-                    "durationMs" to (sampleCount * 1000L / SAMPLE_RATE),
-                    "pcmBytes" to pcm16kMono.length()
+                    "durationMs" to durationMs,
+                    "pcmBytes" to pcm16kMono.length(),
+                    "processingMode" to "overlapping_windows",
+                    "windowCount" to windowCount,
+                    "windowSeconds" to WINDOW_SAMPLES / SAMPLE_RATE
                 )
             )
             val models = SpeakerDiarizationModelStore.ensureInstalled(appContext, onProgress)
             ActivityLog.record(
                 appContext, "ASR_DIARIZATION", "models_ready", operationId = operationId,
                 details = mapOf("modelDirectory" to models.name)
-            )
-            val runtime = Runtime.getRuntime()
-            val freeHeapBytes = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
-            val sampleArrayBytes = sampleCount * Float.SIZE_BYTES
-            val safetyReserveBytes = MIN_FREE_HEAP_RESERVE_BYTES
-            ActivityLog.record(
-                appContext, "ASR_DIARIZATION", "memory_check", operationId = operationId,
-                details = mapOf(
-                    "freeHeapBytes" to freeHeapBytes,
-                    "sampleArrayBytes" to sampleArrayBytes,
-                    "requiredReserveBytes" to safetyReserveBytes,
-                    "maxHeapBytes" to runtime.maxMemory()
-                )
-            )
-            require(freeHeapBytes >= sampleArrayBytes + safetyReserveBytes) {
-                "Thiết bị không còn đủ bộ nhớ an toàn để phân biệt người nói cho bản ghi này. Transcript ASR vẫn được giữ nguyên."
-            }
-            val samples = try {
-                FloatArray(sampleCount.toInt())
-            } catch (error: OutOfMemoryError) {
-                ActivityLog.record(
-                    appContext, "ASR_DIARIZATION", "sample_allocation_oom", "WARN", operationId,
-                    details = mapOf("sampleArrayBytes" to sampleArrayBytes)
-                )
-                throw IllegalStateException(
-                    "Không đủ RAM để chuẩn bị âm thanh cho phân biệt người nói. Transcript ASR vẫn được giữ nguyên.",
-                    error
-                )
-            }
-            DataInputStream(BufferedInputStream(FileInputStream(pcm16kMono))).use { input ->
-                for (index in samples.indices) samples[index] = input.readShort().toFloat() / 32768f
-            }
-            ActivityLog.record(
-                appContext, "ASR_DIARIZATION", "samples_loaded", operationId = operationId,
-                details = mapOf("sampleCount" to samples.size, "durationMs" to (System.nanoTime() - startedAt) / 1_000_000L)
             )
 
             val config = OfflineSpeakerDiarizationConfig(
@@ -129,72 +94,167 @@ internal class SherpaSpeakerDiarizationEngine(
                 minDurationOn = 0.2f,
                 minDurationOff = 0.5f
             )
+            val embeddingConfig = SpeakerEmbeddingExtractorConfig(
+                model = File(models, "speaker-embedding.onnx").absolutePath,
+                numThreads = minOf(2, Runtime.getRuntime().availableProcessors().coerceAtLeast(1)),
+                provider = "cpu"
+            )
 
             val diarizer = OfflineSpeakerDiarization(config = config)
+            val embeddingExtractor = SpeakerEmbeddingExtractor(config = embeddingConfig)
+            val reconciler = LongMeetingSpeakerReconciler()
+            val output = ArrayList<SpeakerTurn>()
             try {
                 require(diarizer.sampleRate() == SAMPLE_RATE) {
                     "Mô hình phân biệt người nói yêu cầu âm thanh 16 kHz."
                 }
-                onProgress(0.70f)
-                ActivityLog.record(
-                    appContext, "ASR_DIARIZATION", "native_process_started", operationId = operationId,
-                    details = mapOf(
-                        "sampleCount" to samples.size,
-                        "elapsedMs" to (System.nanoTime() - startedAt) / 1_000_000L
-                    )
-                )
-                val nativeStartedAt = System.nanoTime()
-                val nativeSegments = try {
-                    diarizer.process(samples)
-                } catch (error: OutOfMemoryError) {
-                    ActivityLog.record(
-                        appContext, "ASR_DIARIZATION", "native_process_oom", "ERROR", operationId,
-                        details = mapOf("elapsedMs" to (System.nanoTime() - nativeStartedAt) / 1_000_000L),
-                        error = error
-                    )
-                    throw IllegalStateException(
-                        "Bộ phân biệt người nói đã hết bộ nhớ khi xử lý. Transcript ASR vẫn được giữ nguyên.",
-                        error
-                    )
-                }
-                ActivityLog.record(
-                    appContext, "ASR_DIARIZATION", "native_process_completed", operationId = operationId,
-                    details = mapOf(
-                        "segmentCount" to nativeSegments.size,
-                        "speakerCount" to nativeSegments.asSequence().map { it.speaker }.filter { it >= 0 }.distinct().count(),
-                        "speakerIds" to nativeSegments.asSequence().map { it.speaker }.filter { it >= 0 }.distinct().sorted().joinToString(","),
-                        "nativeDurationMs" to (System.nanoTime() - nativeStartedAt) / 1_000_000L,
-                        "totalElapsedMs" to (System.nanoTime() - startedAt) / 1_000_000L
-                    )
-                )
-                nativeSegments.forEachIndexed { index, segment ->
-                    val startMs = (segment.start * 1000f).toLong().coerceAtLeast(0L)
-                    val endMs = (segment.end * 1000f).toLong().coerceAtLeast(startMs + 1L)
-                    ActivityLog.record(
-                        appContext, "ASR_DIARIZATION", "native_turn",
-                        outcome = if (segment.speaker >= 0) "OK" else "WARN",
-                        operationId = operationId,
-                        details = mapOf(
-                            "turnIndex" to index,
-                            "startMs" to startMs,
-                            "endMs" to endMs,
-                            "speakerId" to if (segment.speaker >= 0) "speaker-${segment.speaker}" else "unassigned",
-                            "confidencePercent" to if (segment.confidence == -2f) -1 else (segment.confidence.coerceIn(0f, 1f) * 100f).toInt()
+                val pcm = java.io.RandomAccessFile(pcm16kMono, "r")
+                try {
+                    var windowIndex = 0
+                    var windowStartSample = 0L
+                    while (windowStartSample < sampleCount) {
+                        val windowEndSample = minOf(sampleCount, windowStartSample + WINDOW_SAMPLES)
+                        val windowSampleCount = (windowEndSample - windowStartSample).toInt()
+                        val windowArrayBytes = windowSampleCount.toLong() * Float.SIZE_BYTES
+                        val runtime = Runtime.getRuntime()
+                        val freeHeapBytes = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+                        ActivityLog.record(
+                            appContext, "ASR_DIARIZATION", "window_memory_check",
+                            operationId = operationId,
+                            details = mapOf(
+                                "windowIndex" to windowIndex,
+                                "windowCount" to windowCount,
+                                "freeHeapBytes" to freeHeapBytes,
+                                "windowArrayBytes" to windowArrayBytes,
+                                "reserveBytes" to MIN_FREE_HEAP_RESERVE_BYTES
+                            )
                         )
-                    )
+                        require(freeHeapBytes >= windowArrayBytes + MIN_FREE_HEAP_RESERVE_BYTES) {
+                            "Thiết bị không còn đủ RAM an toàn để phân biệt người nói ở cửa sổ âm thanh này. Transcript ASR vẫn được giữ nguyên."
+                        }
+
+                        val samples = try {
+                            FloatArray(windowSampleCount)
+                        } catch (error: OutOfMemoryError) {
+                            throw IllegalStateException(
+                                "Không đủ RAM để chuẩn bị một đoạn âm thanh cho phân biệt người nói. Transcript ASR vẫn được giữ nguyên.",
+                                error
+                            )
+                        }
+                        pcm.seek(windowStartSample * 2L)
+                        for (index in samples.indices) {
+                            samples[index] = pcm.readShort().toFloat() / 32768f
+                        }
+
+                        reconciler.beginWindow()
+                        val nativeStartedAt = System.nanoTime()
+                        val nativeSegments = try {
+                            diarizer.process(samples)
+                        } catch (error: OutOfMemoryError) {
+                            ActivityLog.record(
+                                appContext, "ASR_DIARIZATION", "window_native_oom", "ERROR",
+                                operationId,
+                                details = mapOf("windowIndex" to windowIndex),
+                                error = error
+                            )
+                            throw IllegalStateException(
+                                "Bộ phân biệt người nói hết bộ nhớ khi xử lý một cửa sổ âm thanh. Transcript ASR vẫn được giữ nguyên.",
+                                error
+                            )
+                        }
+
+                        val localSpeakerIds = nativeSegments.asSequence()
+                            .map { it.speaker }
+                            .filter { it >= 0 }
+                            .distinct()
+                            .sorted()
+                            .toList()
+                        val globalIds = localSpeakerIds.associateWith { localSpeakerId ->
+                            val vectors = nativeSegments.asSequence()
+                                .filter { it.speaker == localSpeakerId }
+                                .mapNotNull { turn ->
+                                    val duration = ((turn.end - turn.start) * 1000f).toLong()
+                                    if (duration !in 2_500L..14_000L) return@mapNotNull null
+                                    val start = (turn.start * SAMPLE_RATE).toInt().coerceIn(0, samples.size)
+                                    val end = (turn.end * SAMPLE_RATE).toInt().coerceIn(start, samples.size)
+                                    if (end - start < SAMPLE_RATE * 2 / 1) return@mapNotNull null
+                                    val stream = embeddingExtractor.createStream()
+                                    try {
+                                        stream.acceptWaveform(samples.copyOfRange(start, end), SAMPLE_RATE)
+                                        stream.inputFinished()
+                                        if (!embeddingExtractor.isReady(stream)) null
+                                        else embeddingExtractor.compute(stream).toList()
+                                            .takeIf { it.size >= 64 && it.all(Float::isFinite) }
+                                    } catch (_: Exception) {
+                                        null
+                                    } finally {
+                                        stream.release()
+                                    }
+                                }
+                                .toList()
+                            reconciler.assign(localSpeakerId, vectors)
+                        }
+
+                        val windowStartMs = windowStartSample * 1000L / SAMPLE_RATE
+                        val windowEndMs = windowEndSample * 1000L / SAMPLE_RATE
+                        val lowerOwnershipMs = if (windowStartSample == 0L) 0L
+                            else (windowStartSample + WINDOW_OVERLAP_SAMPLES / 2L) * 1000L / SAMPLE_RATE
+                        val upperOwnershipMs = if (windowEndSample == sampleCount) durationMs
+                            else minOf(sampleCount, windowStartSample + WINDOW_STEP_SAMPLES + WINDOW_OVERLAP_SAMPLES / 2L) * 1000L / SAMPLE_RATE
+
+                        nativeSegments.forEach { turn ->
+                            if (turn.speaker < 0) return@forEach
+                            val localStartMs = (turn.start * 1000f).toLong().coerceAtLeast(0L)
+                            val localEndMs = (turn.end * 1000f).toLong().coerceAtLeast(localStartMs + 1L)
+                            val absoluteStartMs = (windowStartMs + localStartMs).coerceIn(0L, durationMs)
+                            val absoluteEndMs = (windowStartMs + localEndMs).coerceIn(absoluteStartMs + 1L, durationMs.coerceAtLeast(absoluteStartMs + 1L))
+                            val centerMs = absoluteStartMs + (absoluteEndMs - absoluteStartMs) / 2L
+                            if (centerMs < lowerOwnershipMs || centerMs >= upperOwnershipMs) return@forEach
+                            val globalId = globalIds[turn.speaker] ?: return@forEach
+                            output += SpeakerTurn(
+                                startMs = absoluteStartMs,
+                                endMs = absoluteEndMs,
+                                speakerId = globalId,
+                                confidence = if (turn.confidence == -2f) 0f else turn.confidence.coerceIn(0f, 1f)
+                            )
+                        }
+
+                        ActivityLog.record(
+                            appContext, "ASR_DIARIZATION", "window_completed",
+                            operationId = operationId,
+                            details = mapOf(
+                                "windowIndex" to windowIndex,
+                                "windowStartMs" to windowStartMs,
+                                "windowEndMs" to windowEndMs,
+                                "nativeTurnCount" to nativeSegments.size,
+                                "localSpeakerCount" to localSpeakerIds.size,
+                                "globalSpeakerCount" to globalIds.values.distinct().size,
+                                "keptTurnCount" to output.size,
+                                "nativeDurationMs" to (System.nanoTime() - nativeStartedAt) / 1_000_000L
+                            )
+                        )
+                        windowIndex++
+                        onProgress(0.70f + 0.28f * windowIndex.toFloat() / windowCount.coerceAtLeast(1))
+                        windowStartSample += WINDOW_STEP_SAMPLES
+                    }
+                } finally {
+                    pcm.close()
                 }
-                nativeSegments.mapNotNull { segment ->
-                    val start = (segment.start * 1000f).toLong().coerceAtLeast(0L)
-                    val end = (segment.end * 1000f).toLong().coerceAtLeast(start + 1L)
-                    if (segment.speaker < 0 || end <= start) null else SpeakerTurn(
-                        startMs = start,
-                        endMs = end,
-                        speakerId = "speaker-${segment.speaker}",
-                        // Sherpa uses -2 when confidence is unavailable; do not fabricate a usable score.
-                        confidence = if (segment.confidence == -2f) 0f else segment.confidence.coerceIn(0f, 1f)
+
+                ActivityLog.record(
+                    appContext, "ASR_DIARIZATION", "completed", operationId = operationId,
+                    details = mapOf(
+                        "turnCount" to output.size,
+                        "speakerCount" to output.map { it.speakerId }.distinct().size,
+                        "speakerIds" to output.map { it.speakerId }.distinct().sorted().joinToString(","),
+                        "windowCount" to windowCount,
+                        "totalElapsedMs" to (System.nanoTime() - startedAt) / 1_000_000L,
+                        "model" to engineVersion
                     )
-                }
+                )
+                output.sortedBy { it.startMs }
             } finally {
+                embeddingExtractor.release()
                 diarizer.release()
             }
         }
@@ -259,9 +319,11 @@ internal class SherpaSpeakerDiarizationEngine(
 
     private companion object {
         const val SAMPLE_RATE = 16_000
-        const val MAX_SAMPLES = SAMPLE_RATE.toLong() * 60L * 45L
-        // Reserve headroom for ONNX native tensors, JVM objects, Compose, and the OS.
-        const val MIN_FREE_HEAP_RESERVE_BYTES = 192L * 1024L * 1024L
+        const val WINDOW_SAMPLES = SAMPLE_RATE.toLong() * 60L * 5L
+        const val WINDOW_OVERLAP_SAMPLES = SAMPLE_RATE.toLong() * 30L
+        const val WINDOW_STEP_SAMPLES = WINDOW_SAMPLES - WINDOW_OVERLAP_SAMPLES
+        // Keep each JNI FloatArray small; reserve headroom for ONNX tensors and the Android UI.
+        const val MIN_FREE_HEAP_RESERVE_BYTES = 160L * 1024L * 1024L
     }
 }
 
