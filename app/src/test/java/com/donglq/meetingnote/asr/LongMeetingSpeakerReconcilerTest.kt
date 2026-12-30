@@ -96,4 +96,28 @@ class LongMeetingSpeakerReconcilerTest {
         val matched = reconciler.assign(0, listOf(vector(0.81f, 0.59f)))
         assertEquals(first, matched)
     }
+    @Test
+    fun shadowMatcherExperimentsAreLoggedWithoutChangingAssignments() {
+        val reconciler = LongMeetingSpeakerReconciler()
+        val first = reconciler.assign(0, listOf(vector(1f, 0f)))
+        val second = reconciler.assign(1, listOf(vector(0.99f, 0.01f)))
+
+        assertEquals(first, second)
+        val summary = reconciler.experimentSummary()
+        assert(summary.contains("assignments=2"))
+        assert(summary.contains("top2_t70=1"))
+        assert(summary.contains("best_t70=1"))
+    }
+
+    @Test
+    fun shadowMatcherDoesNotSuggestMergingOrthogonalVoices() {
+        val reconciler = LongMeetingSpeakerReconciler()
+        reconciler.assign(0, listOf(vector(1f, 0f)))
+        reconciler.assign(1, listOf(vector(0f, 1f)))
+
+        val summary = reconciler.experimentSummary()
+        assert(summary.contains("top2_t48=0"))
+        assert(summary.contains("best_t48=0"))
+    }
+
 }
