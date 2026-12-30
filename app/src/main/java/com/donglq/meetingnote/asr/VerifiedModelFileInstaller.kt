@@ -27,10 +27,8 @@ internal object VerifiedModelFileInstaller {
         require(expectedSha256.matches(Regex("[a-fA-F0-9]{64}"))) {
             "SHA-256 mô hình không hợp lệ."
         }
-        val url = URL(rawUrl)
-        require(url.protocol == "https" && url.host.lowercase() in allowedHosts) {
-            "Nguồn tải mô hình không được phép."
-        }
+        var currentUrl = URL(rawUrl)
+        require(isAllowed(currentUrl, allowedHosts)) { "Nguồn tải mô hình không được phép." }
         if (isVerified(destination, expectedSize, expectedSha256)) {
             onProgress(1f)
             return
@@ -38,22 +36,42 @@ internal object VerifiedModelFileInstaller {
 
         destination.parentFile?.mkdirs()
         val partial = File(destination.parentFile, destination.name + ".part")
+        val backup = File(destination.parentFile, destination.name + ".previous")
         if (partial.exists()) partial.delete()
-        val connection = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 20_000
-            this.readTimeout = readTimeoutMs
-            instanceFollowRedirects = true
-            requestMethod = "GET"
-            setRequestProperty("User-Agent", userAgent)
-        }
+        if (backup.exists()) backup.delete()
+        var connection: HttpURLConnection? = null
         try {
-            connection.connect()
-            require(connection.responseCode in 200..299) {
-                "Không tải được mô hình: HTTP ${connection.responseCode}."
+            var redirects = 0
+            while (true) {
+                connection = (currentUrl.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 20_000
+                    this.readTimeout = readTimeoutMs
+                    instanceFollowRedirects = false
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", userAgent)
+                }
+                connection.connect()
+                val status = connection.responseCode
+                if (status in 300..399) {
+                    require(redirects++ < MAX_REDIRECTS) { "Nguồn tải mô hình chuyển hướng quá nhiều lần." }
+                    val location = connection.getHeaderField("Location")
+                        ?: error("Nguồn tải mô hình chuyển hướng không hợp lệ.")
+                    val redirectedUrl = URL(currentUrl, location)
+                    require(isAllowed(redirectedUrl, allowedHosts)) {
+                        "Đích chuyển hướng tải mô hình không được phép."
+                    }
+                    connection.disconnect()
+                    connection = null
+                    currentUrl = redirectedUrl
+                    continue
+                }
+                require(status in 200..299) { "Không tải được mô hình: HTTP $status." }
+                break
             }
+
             val digest = MessageDigest.getInstance("SHA-256")
             var bytes = 0L
-            connection.inputStream.use { input ->
+            connection!!.inputStream.use { input ->
                 FileOutputStream(partial).use { output ->
                     val buffer = ByteArray(128 * 1024)
                     while (true) {
@@ -72,14 +90,29 @@ internal object VerifiedModelFileInstaller {
             require(bytes == expectedSize && actualHash.equals(expectedSha256, ignoreCase = true)) {
                 "Tệp mô hình không khớp kích thước/SHA-256; bản cũ được giữ nguyên."
             }
-            if (destination.exists()) check(destination.delete()) { "Không thể thay thế tệp mô hình cũ." }
-            check(partial.renameTo(destination)) { "Không thể hoàn tất cài đặt tệp mô hình." }
+
+            // Keep a recoverable copy until the verified replacement is in place.
+            if (destination.exists()) {
+                check(destination.renameTo(backup)) { "Không thể bảo toàn tệp mô hình cũ." }
+            }
+            try {
+                check(partial.renameTo(destination)) { "Không thể hoàn tất cài đặt tệp mô hình." }
+                if (backup.exists()) backup.delete()
+            } catch (error: Throwable) {
+                if (!destination.exists() && backup.exists()) backup.renameTo(destination)
+                throw error
+            }
             onProgress(1f)
         } finally {
-            connection.disconnect()
+            connection?.disconnect()
             if (partial.exists()) partial.delete()
+            if (!destination.exists() && backup.exists()) backup.renameTo(destination)
         }
     }
+
+    private fun isAllowed(url: URL, allowedHosts: Set<String>): Boolean =
+        url.protocol.equals("https", ignoreCase = true) &&
+            allowedHosts.any { url.host.equals(it, ignoreCase = true) }
 
     fun isVerified(file: File, expectedSize: Long, expectedSha256: String): Boolean {
         if (!file.isFile || file.length() != expectedSize) return false
@@ -95,4 +128,6 @@ internal object VerifiedModelFileInstaller {
         val actual = digest.digest().joinToString("") { "%02x".format(it) }
         return actual.equals(expectedSha256, ignoreCase = true)
     }
+
+    private const val MAX_REDIRECTS = 5
 }
