@@ -79,6 +79,16 @@ class LongMeetingSpeakerReconcilerTest {
     }
 
     @Test
+    fun weakSingleSampleSimilarityDoesNotMergeSpeakerProfiles() {
+        val reconciler = LongMeetingSpeakerReconciler()
+        val first = reconciler.assign(0, listOf(vector(1f, 0f)))
+        // Cosine similarity 0.60 is intentionally below the stricter 0.64
+        // production threshold, even though it would pass the previous 0.58.
+        val weaklySimilar = reconciler.assign(1, listOf(vector(0.6f, 0.8f)))
+        assertNotEquals(first, weaklySimilar)
+    }
+
+    @Test
     fun missingEmbeddingsNeverForceAMatch() {
         val reconciler = LongMeetingSpeakerReconciler()
         reconciler.beginWindow()
