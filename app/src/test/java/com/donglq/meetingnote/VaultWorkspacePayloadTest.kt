@@ -1,6 +1,8 @@
 package com.donglq.meetingnote
 
 import com.donglq.meetingnote.sync.mergeWorkspacePayload
+import com.donglq.meetingnote.sync.recoverSingleRemoteTranscriptWhenLocalEmpty
+import com.donglq.meetingnote.core.asr.TranscriptSegment
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -45,4 +47,26 @@ class VaultWorkspacePayloadTest {
         assertEquals(setOf("kept", "other"), merged.transcriptHighlights.map { it.id }.toSet())
         assertTrue("deleted" in merged.deletedAnnotationIds)
     }
+    @Test
+    fun emptyLocalTranscriptRecoversOneDistinctAuthenticatedRemoteTranscript() {
+        val remote = listOf(
+            TranscriptSegment(0L, 1_000L, "Xin chào", "speaker-0"),
+            TranscriptSegment(1_000L, 2_000L, "Bắt đầu cuộc họp", "speaker-1")
+        )
+
+        assertEquals(
+            remote,
+            recoverSingleRemoteTranscriptWhenLocalEmpty(emptyList(), listOf(emptyList(), remote, remote))
+        )
+    }
+
+    @Test
+    fun emptyLocalTranscriptDoesNotGuessBetweenDivergentRemoteBranches() {
+        val first = listOf(TranscriptSegment(0L, 1_000L, "Bản thứ nhất", "speaker-0"))
+        val second = listOf(TranscriptSegment(0L, 1_000L, "Bản thứ hai", "speaker-0"))
+
+        assertEquals(null, recoverSingleRemoteTranscriptWhenLocalEmpty(emptyList(), listOf(first, second)))
+        assertEquals(null, recoverSingleRemoteTranscriptWhenLocalEmpty(first, listOf(second)))
+    }
+
 }
