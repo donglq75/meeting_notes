@@ -48,6 +48,29 @@ import java.util.Base64
 internal fun sortedSegmentAnnotations(annotations: Map<String, SegmentAnnotation>): Map<String, SegmentAnnotation> =
     annotations.toSortedMap()
 
+internal fun mergeWorkspacePayload(
+    supplied: MeetingWorkspace,
+    persisted: MeetingWorkspace
+): MeetingWorkspace {
+    val deleted = supplied.deletedAnnotationIds + persisted.deletedAnnotationIds
+    val annotations = (persisted.segmentAnnotations + supplied.segmentAnnotations)
+        .filterValues { it.id !in deleted }
+    return MeetingWorkspace(
+        title = supplied.title.ifBlank { persisted.title },
+        notes = supplied.notes.ifBlank { persisted.notes },
+        keywords = supplied.keywords.ifBlank { persisted.keywords },
+        timedNotes = (persisted.timedNotes + supplied.timedNotes)
+            .distinctBy { it.id }.filterNot { it.id in deleted },
+        segmentAnnotations = annotations,
+        personalReviewNotes = (persisted.personalReviewNotes + supplied.personalReviewNotes)
+            .distinctBy { it.id }.filterNot { it.id in deleted },
+        transcriptHighlights = (persisted.transcriptHighlights + supplied.transcriptHighlights)
+            .distinctBy { it.id }.filterNot { it.id in deleted },
+        deletedAnnotationIds = deleted
+    )
+}
+
+
 /** Returns reusable immutable chunk IDs only when audio identity and every remote reference verify. */
 internal fun reusableAudioChunkIds(
     remoteAudioFingerprint: String,
@@ -175,8 +198,14 @@ internal class VaultSessionSync(
             // an old local copy from being re-linked or re-published after another device deleted it.
             syncDeletionTombstones(provider, key)
             var localMeta = readSyncMetadata(audioUri.toString())
-            var effectiveWorkspace = workspace
-            var effectiveTranscript = transcript
+            // Re-read the durable per-URI snapshots immediately before building the
+            // encrypted manifest. Auto Sync may have captured its UI snapshot while an
+            // ASR/workspace save was still completing; never publish an audio-only
+            // revision merely because the caller supplied an older, sparse snapshot.
+            val persistedWorkspace = loadMeetingWorkspace(app, audioUri.toString())
+            var effectiveWorkspace = mergeWorkspacePayload(workspace, persistedWorkspace)
+            val persistedTranscript = readTranscriptDraft(audioUri.toString())
+            var effectiveTranscript = transcript.ifEmpty { persistedTranscript }
             // The append-only journal is independent of the mutable workspace snapshot.
             // Replay it before the unchanged check too: this recovers a crash between
             // journal append and workspace snapshot persistence.
