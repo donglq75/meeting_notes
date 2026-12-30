@@ -532,7 +532,7 @@ private object SpeakerDiarizationModelStore {
             destination = destination,
             expectedSize = expectedSize,
             expectedSha256 = expectedHash,
-            allowedHosts = setOf("github.com"),
+            allowedHosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"),
             userAgent = "Mnote-Offline-Diarization",
             readTimeoutMs = 90_000
         ) { fraction ->
