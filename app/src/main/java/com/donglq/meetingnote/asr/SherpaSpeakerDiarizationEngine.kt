@@ -17,6 +17,8 @@ import java.io.DataInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -460,10 +462,18 @@ internal class SherpaSpeakerDiarizationEngine(
                             .coerceAtMost(pcm.length() / 2L)
                         val sampleCount = (endSample - startSample).toInt()
                         if (sampleCount <= 0) return@mapIndexed segment
+                        // Read the selected PCM range in one bounded operation.
+                        // RandomAccessFile.readShort() performs a tiny read per sample;
+                        // long meetings can contain hundreds of thousands of samples here.
+                        // DataOutputStream.writeShort() produced this PCM in big-endian
+                        // order, so retain that exact interpretation.
+                        val pcmBytes = ByteArray(sampleCount * Short.SIZE_BYTES)
+                        pcm.seek(startSample * Short.SIZE_BYTES)
+                        pcm.readFully(pcmBytes)
+                        val pcmSamples = ByteBuffer.wrap(pcmBytes).order(ByteOrder.BIG_ENDIAN)
                         val samples = FloatArray(sampleCount)
-                        pcm.seek(startSample * 2L)
                         for (index in samples.indices) {
-                            samples[index] = pcm.readShort().toFloat() / 32768f
+                            samples[index] = pcmSamples.short.toFloat() / 32768f
                         }
                         val stream = extractor.createStream()
                         try {
