@@ -159,12 +159,14 @@ internal class SherpaSpeakerDiarizationEngine(
                     while (windowStartSample < sampleCount) {
                         val windowEndSample = minOf(sampleCount, windowStartSample + WINDOW_SAMPLES)
                         val windowSampleCount = (windowEndSample - windowStartSample).toInt()
-                        val windowArrayBytes = windowSampleCount.toLong() * Float.SIZE_BYTES
+                        val windowFloatArrayBytes = windowSampleCount.toLong() * Float.SIZE_BYTES
+                        val windowPcmBufferBytes = windowSampleCount.toLong() * Short.SIZE_BYTES
+                        val windowRequiredBytes = windowFloatArrayBytes + windowPcmBufferBytes
                         val runtime = Runtime.getRuntime()
                         fun availableHeapBytes(): Long =
                             runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
                         var freeHeapBytes = availableHeapBytes()
-                        if (freeHeapBytes < windowArrayBytes + MIN_FREE_HEAP_RESERVE_BYTES) {
+                        if (freeHeapBytes < windowRequiredBytes + MIN_FREE_HEAP_RESERVE_BYTES) {
                             // Earlier versions reserved 160 MB even though each 5-minute
                             // window needs only ~19 MB. This could abort long recordings
                             // after a few windows as temporary arrays accumulated.
@@ -176,7 +178,8 @@ internal class SherpaSpeakerDiarizationEngine(
                                 details = mapOf(
                                     "windowIndex" to windowIndex,
                                     "freeHeapBytes" to freeHeapBytes,
-                                    "windowArrayBytes" to windowArrayBytes,
+                                    "windowFloatArrayBytes" to windowFloatArrayBytes,
+                                    "windowPcmBufferBytes" to windowPcmBufferBytes,
                                     "reserveBytes" to MIN_FREE_HEAP_RESERVE_BYTES
                                 )
                             )
@@ -188,14 +191,15 @@ internal class SherpaSpeakerDiarizationEngine(
                                 "windowIndex" to windowIndex,
                                 "windowCount" to windowCount,
                                 "freeHeapBytes" to freeHeapBytes,
-                                "windowArrayBytes" to windowArrayBytes,
+                                "windowFloatArrayBytes" to windowFloatArrayBytes,
+                                "windowPcmBufferBytes" to windowPcmBufferBytes,
                                 "reserveBytes" to MIN_FREE_HEAP_RESERVE_BYTES
                             )
                         )
-                        if (freeHeapBytes < windowArrayBytes + MIN_FREE_HEAP_RESERVE_BYTES) {
+                        if (freeHeapBytes < windowRequiredBytes + MIN_FREE_HEAP_RESERVE_BYTES) {
                             throw IllegalStateException(
                                 "Không đủ RAM heap để xử lý cửa sổ phân biệt người nói (free=" + freeHeapBytes +
-                                    ", needed=" + (windowArrayBytes + MIN_FREE_HEAP_RESERVE_BYTES) +
+                                    ", needed=" + (windowRequiredBytes + MIN_FREE_HEAP_RESERVE_BYTES) +
                                     "). Transcript ASR vẫn được giữ nguyên."
                             )
                         }
@@ -208,9 +212,15 @@ internal class SherpaSpeakerDiarizationEngine(
                                 error
                             )
                         }
-                        pcm.seek(windowStartSample * 2L)
+                        // Read the complete PCM window in one operation instead of
+                        // issuing one RandomAccessFile read per 16-bit sample. Preserve the
+                        // big-endian interpretation used by DataOutputStream.writeShort().
+                        val pcmBytes = ByteArray(windowSampleCount * Short.SIZE_BYTES)
+                        pcm.seek(windowStartSample * Short.SIZE_BYTES)
+                        pcm.readFully(pcmBytes)
+                        val pcmBuffer = ByteBuffer.wrap(pcmBytes).order(ByteOrder.BIG_ENDIAN)
                         for (index in samples.indices) {
-                            samples[index] = pcm.readShort().toFloat() / 32768f
+                            samples[index] = pcmBuffer.short.toFloat() / 32768f
                         }
 
                         reconciler.beginWindow()
