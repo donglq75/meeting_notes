@@ -65,7 +65,15 @@ internal object ActivityLog {
         "highlightCount", "hasWorkspace", "model", "progressStage", "errorType",
         "recordingState", "resultCount", "importedCount", "failedCount", "conflictCount", "uploadedCount", "unchangedCount", "workspaceBytes", "workspaceItems",
         "timedNoteCount", "reviewNoteCount", "segmentAnnotationCount", "highlightCount", "changed",
-        "eventCount", "journalEvents", "windowShiftRatio", "embeddingLimitPerSpeaker", "speakerCount", "speakerIds", "turnCount", "labelledSegments", "unlabelledSegments", "segmentIndex", "startMs", "endMs", "bestSpeakerId", "bestOverlapMs", "secondOverlapMs", "coveragePercent", "alignmentReason", "clusterDurationMs", "averageConfidencePercent", "speakerTurnCount", "turnIndex", "speakerId", "confidencePercent"
+        "eventCount", "journalEvents", "windowShiftRatio", "embeddingLimitPerSpeaker", "speakerCount", "speakerIds", "turnCount", "labelledSegments", "unlabelledSegments", "segmentIndex", "startMs", "endMs", "bestSpeakerId", "bestOverlapMs", "secondOverlapMs", "coveragePercent", "alignmentReason", "clusterDurationMs", "averageConfidencePercent", "speakerTurnCount", "turnIndex", "speakerId", "confidencePercent",
+        // Long-meeting diarization diagnostics. These were emitted by #1270 but
+        // silently dropped here because the activity journal uses an explicit allowlist.
+        "summary", "windowIndex", "windowCount", "windowStartMs", "windowEndMs",
+        "nativeTurnCount", "localSpeakerCount", "globalSpeakerCount", "keptTurnCount",
+        "unembeddedLocalSpeakerCount", "nativeSpeakerCount", "nativeInvalidSpeakerCount",
+        "nativeConfidenceBuckets", "diarizerProcessDurationMs", "nativeDurationMs",
+        "embeddingDurationMs", "embeddingSampleCount", "freeHeapBytes",
+        "windowFloatArrayBytes", "windowPcmBufferBytes", "reserveBytes"
     )
 
     fun newOperationId(): String = UUID.randomUUID().toString().take(8)
@@ -84,7 +92,11 @@ internal object ActivityLog {
             val safeDetails = details.entries
                 .filter { it.key in allowedDetailKeys && it.value != null }
                 .sortedBy { it.key }
-                .joinToString(" ") { (key, value) -> "$key=${safeValue(value)}" }
+                .joinToString(" ") { (key, value) ->
+                    // The reconciliation summary is a compact, numeric-only string.
+                    // Keep it intact so the threshold experiment counters remain useful.
+                    "$key=${safeValue(value, maxChars = if (key == "summary") 700 else 100)}"
+                }
             val errorType = error?.javaClass?.simpleName
             val suffix = buildString {
                 if (!operationId.isNullOrBlank()) append(" op=").append(operationId)
@@ -120,11 +132,11 @@ internal object ActivityLog {
     private fun logFile(context: Context): File =
         File(File(context.filesDir, "diagnostics"), "activity.log")
 
-    private fun safeValue(value: Any?): String {
+    private fun safeValue(value: Any?, maxChars: Int = 100): String {
         val raw = value?.toString().orEmpty()
         return raw.replace(Regex("[\\r\\n\\t|]"), " ")
             .replace(Regex("(?i)bearer\\s+[^ ]+"), "Bearer [redacted]")
-            .take(100)
+            .take(maxChars.coerceIn(1, 700))
     }
 }
 
