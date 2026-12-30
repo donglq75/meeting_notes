@@ -240,6 +240,20 @@ internal class SherpaSpeakerDiarizationEngine(
                             )
                         }
 
+                        val diarizerProcessElapsedMs = (System.nanoTime() - nativeStartedAt) / 1_000_000L
+                        val nativeConfidenceBuckets = nativeSegments.asSequence()
+                            .filter { it.speaker >= 0 }
+                            .groupingBy { turn ->
+                                when {
+                                    turn.confidence < 0f -> "invalid"
+                                    turn.confidence < 0.20f -> "lt20"
+                                    turn.confidence < 0.35f -> "20_34"
+                                    turn.confidence < 0.50f -> "35_49"
+                                    turn.confidence < 0.70f -> "50_69"
+                                    else -> "ge70"
+                                }
+                            }
+                            .eachCount()
                         val localSpeakerIds = nativeSegments.asSequence()
                             .map { it.speaker }
                             .filter { it >= 0 }
@@ -343,6 +357,10 @@ internal class SherpaSpeakerDiarizationEngine(
                                             ((turn.end - turn.start) * 1000f).toLong() in 2_000L..14_000L
                                     }
                                 },
+                                "nativeSpeakerCount" to localSpeakerIds.size,
+                                "nativeInvalidSpeakerCount" to nativeSegments.count { it.speaker < 0 },
+                                "nativeConfidenceBuckets" to nativeConfidenceBuckets,
+                                "diarizerProcessDurationMs" to diarizerProcessElapsedMs,
                                 "nativeDurationMs" to (System.nanoTime() - nativeStartedAt) / 1_000_000L,
                                 "embeddingDurationMs" to embeddingElapsedMs,
                                 "embeddingSampleCount" to embeddingSampleCount
@@ -372,12 +390,17 @@ internal class SherpaSpeakerDiarizationEngine(
                     details = mapOf(
                         "turnCount" to output.size,
                         "speakerCount" to output.map { it.speakerId }.distinct().size,
-                        "speakerIds" to output.map { it.speakerId }.distinct().sorted().joinToString(","),
                         "windowCount" to windowCount,
                         "totalElapsedMs" to (System.nanoTime() - startedAt) / 1_000_000L,
-                        "matchingExperiments" to reconciler.experimentSummary(),
                         "model" to engineVersion
                     )
+                )
+                // Keep the reconciliation summary in its own compact event. The
+                // previous completed record could be truncated after the long speakerIds list.
+                ActivityLog.record(
+                    appContext, "ASR_DIARIZATION", "matching_experiments",
+                    operationId = operationId,
+                    details = mapOf("summary" to reconciler.experimentSummary())
                 )
                 output.sortedBy { it.startMs }
             } finally {
