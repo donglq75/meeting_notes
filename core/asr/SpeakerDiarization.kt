@@ -23,26 +23,9 @@ interface SpeakerDiarizationEngine {
     suspend fun diarize(pcm16kMono: File, onProgress: (Float) -> Unit = {}): List<SpeakerTurn>
 }
 
-/** Diagnostic for one ASR interval; contains timing/metadata only, never transcript text. */
-data class SpeakerAlignmentDiagnostic(
-    val startMs: Long,
-    val endMs: Long,
-    val speakerId: String?,
-    val bestSpeakerId: String?,
-    val bestOverlapMs: Long,
-    val secondOverlapMs: Long,
-    val coveragePercent: Int,
-    val reason: String
-)
-
-data class SpeakerAlignmentResult(
-    val segments: List<TranscriptSegment>,
-    val diagnostics: List<SpeakerAlignmentDiagnostic>
-)
-
 /**
- * Aligns broad ASR intervals conservatively. Diagnostics explain why a segment
- * was or was not labelled, without logging the recognized words.
+ * Aligns broad ASR intervals conservatively. Ambiguous or weak overlaps never
+ * replace an existing manual speaker label.
  */
 object SpeakerTranscriptAligner {
     fun align(
@@ -51,34 +34,21 @@ object SpeakerTranscriptAligner {
         minimumCoverage: Float = 0.60f,
         dominanceRatio: Float = 1.50f,
         minimumConfidence: Float = 0.35f
-    ): List<TranscriptSegment> =
-        alignWithDiagnostics(segments, turns, minimumCoverage, dominanceRatio, minimumConfidence).segments
-
-    fun alignWithDiagnostics(
-        segments: List<TranscriptSegment>,
-        turns: List<SpeakerTurn>,
-        minimumCoverage: Float = 0.60f,
-        dominanceRatio: Float = 1.50f,
-        minimumConfidence: Float = 0.35f
-    ): SpeakerAlignmentResult {
+    ): List<TranscriptSegment> {
         require(minimumCoverage in 0f..1f)
         require(dominanceRatio >= 1f)
         require(minimumConfidence in 0f..1f)
 
-        val diagnostics = ArrayList<SpeakerAlignmentDiagnostic>(segments.size)
-        val aligned = segments.map { segment ->
+        return segments.map { segment ->
             val duration = (segment.endMs - segment.startMs).coerceAtLeast(0L)
-            if (duration == 0L) {
-                diagnostics += SpeakerAlignmentDiagnostic(segment.startMs, segment.endMs, segment.speakerId, null, 0L, 0L, 0, "zero_duration")
-                return@map segment
-            }
+            if (duration == 0L) return@map segment
 
             val overlapping = turns.mapNotNull { turn ->
                 val overlap = minOf(segment.endMs, turn.endMs) - maxOf(segment.startMs, turn.startMs)
                 if (overlap <= 0L) null else turn to overlap
             }
-            val confident = overlapping.filter { it.first.confidence >= minimumConfidence }
-            val overlapBySpeaker = confident
+            val overlapBySpeaker = overlapping
+                .filter { it.first.confidence >= minimumConfidence }
                 .groupBy({ it.first.speakerId }, { it.second })
                 .mapValues { (_, values) -> values.sum() }
                 .entries
@@ -87,36 +57,16 @@ object SpeakerTranscriptAligner {
             val best = overlapBySpeaker.firstOrNull()
             val second = overlapBySpeaker.getOrNull(1)
             // ASR chunks may include long pauses. Measure speaker dominance against
-            // the diarizer-covered speech, not the entire acoustic chunk duration.
-            // Keep absolute chunk coverage separately for diagnostics and QA.
+            // diarizer-covered speech, not the entire acoustic chunk duration.
             val totalSpeakerOverlapMs = overlapBySpeaker.sumOf { it.value }
             val speechShare = if (totalSpeakerOverlapMs > 0L) {
                 (best?.value ?: 0L).toFloat() / totalSpeakerOverlapMs.toFloat()
             } else 0f
-            val coverage = (best?.value ?: 0L).toFloat() / duration.toFloat()
-            val dominant = second == null || best!!.value.toFloat() >= second.value.toFloat() * dominanceRatio
-            val reason = when {
-                best == null && overlapping.isEmpty() -> "no_overlap"
-                best == null -> "low_confidence_only"
-                !dominant -> "ambiguous_speaker_overlap"
-                speechShare < minimumCoverage -> "insufficient_coverage"
-                else -> "assigned"
-            }
-            val detected = best?.key.takeIf { reason == "assigned" }
-            val finalSpeaker = detected ?: segment.speakerId
-            diagnostics += SpeakerAlignmentDiagnostic(
-                startMs = segment.startMs,
-                endMs = segment.endMs,
-                speakerId = finalSpeaker,
-                bestSpeakerId = best?.key,
-                bestOverlapMs = best?.value ?: 0L,
-                secondOverlapMs = second?.value ?: 0L,
-                coveragePercent = (coverage * 100f).toInt().coerceIn(0, 100),
-                reason = if (detected == null && segment.speakerId != null) "preserved_existing_label_$reason" else reason
-            )
-            segment.copy(speakerId = finalSpeaker)
+            val dominant = second == null || (best != null &&
+                best.value.toFloat() >= second.value.toFloat() * dominanceRatio)
+            val accepted = best?.key?.takeIf { dominant && speechShare >= minimumCoverage }
+            segment.copy(speakerId = accepted ?: segment.speakerId)
         }
-        return SpeakerAlignmentResult(aligned, diagnostics)
     }
 }
 

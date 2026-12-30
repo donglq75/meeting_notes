@@ -209,27 +209,8 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                     val turns = speakerDiarizer.diarize(temporaryPcm) { fraction ->
                         onProgress(0.97f + 0.02f * fraction.coerceIn(0f, 1f))
                     }
-                    val alignment = SpeakerTranscriptAligner.alignWithDiagnostics(recognizedSegments, turns)
-                    val aligned = alignment.segments
-                    val alignmentReasonCounts = alignment.diagnostics.groupingBy { it.reason }.eachCount()
-                    ActivityLog.record(
-                        appContext, "ASR_DIARIZATION", "transcript_alignment_completed",
-                        operationId = operationId,
-                        details = mapOf(
-                            "segmentCount" to alignment.segments.size,
-                            "assignedCount" to alignment.segments.count { it.speakerId != null },
-                            "unassignedCount" to alignment.segments.count { it.speakerId == null },
-                            "reasonCounts" to alignmentReasonCounts.entries
-                                .sortedBy { it.key }
-                                .joinToString(",") { "${it.key}=${it.value}" }
-                        )
-                    )
+                    val aligned = SpeakerTranscriptAligner.align(recognizedSegments, turns)
                     val embedded = if (!SpeakerProfileStore.hasMatchableProfiles(appContext)) {
-                        ActivityLog.record(
-                            appContext, "ASR_DIARIZATION", "embedding_pass_skipped_no_profiles",
-                            operationId = operationId,
-                            details = mapOf("reason" to "no_confirmed_local_speaker_profiles")
-                        )
                         aligned
                     } else try {
                         val embeddingStartedAt = System.nanoTime()
@@ -260,49 +241,10 @@ class GipformerAsrEngine(context: Context) : AsrEngine {
                     }
                     val profileMatched = SpeakerProfileStore.applyMatches(appContext, embedded)
                     ActivityLog.record(
-                        appContext, "ASR_DIARIZATION", "local_profile_matching", operationId = operationId,
-                        details = mapOf(
-                            "embeddedSegments" to embedded.count { it.speakerEmbedding != null },
-                            "profileMatchedSegments" to profileMatched.indices.count {
-                                profileMatched[it].speakerId?.startsWith("profile:") == true &&
-                                    profileMatched[it].speakerId != aligned[it].speakerId
-                            }
-                        )
-                    )
-                    turns.groupBy { it.speakerId }.toSortedMap().forEach { (speakerId, speakerTurns) ->
-                        ActivityLog.record(
-                            appContext, "ASR_DIARIZATION", "cluster_summary", operationId = operationId,
-                            details = mapOf(
-                                "bestSpeakerId" to speakerId,
-                                "speakerTurnCount" to speakerTurns.size,
-                                "clusterDurationMs" to speakerTurns.sumOf { (it.endMs - it.startMs).coerceAtLeast(0L) },
-                                "averageConfidencePercent" to (speakerTurns.map { it.confidence }.average() * 100.0).toInt()
-                            )
-                        )
-                    }
-                    alignment.diagnostics.forEachIndexed { index, diagnostic ->
-                        ActivityLog.record(
-                            appContext, "ASR_DIARIZATION", "segment_alignment",
-                            outcome = if (diagnostic.reason == "assigned") "OK" else "WARN",
-                            operationId = operationId,
-                            details = mapOf(
-                                "segmentIndex" to index,
-                                "startMs" to diagnostic.startMs,
-                                "endMs" to diagnostic.endMs,
-                                "bestSpeakerId" to diagnostic.bestSpeakerId,
-                                "bestOverlapMs" to diagnostic.bestOverlapMs,
-                                "secondOverlapMs" to diagnostic.secondOverlapMs,
-                                "coveragePercent" to diagnostic.coveragePercent,
-                                "alignmentReason" to diagnostic.reason
-                            )
-                        )
-                    }
-                    ActivityLog.record(
                         appContext, "ASR_DIARIZATION", "completed", operationId = operationId,
                         details = mapOf(
                             "turnCount" to turns.size,
                             "speakerCount" to turns.map { it.speakerId }.distinct().size,
-                            "speakerIds" to turns.map { it.speakerId }.distinct().sorted().joinToString(","),
                             "labelledSegments" to aligned.count { it.speakerId != null },
                             "unlabelledSegments" to aligned.count { it.speakerId == null },
                             "model" to speakerDiarizer.engineVersion

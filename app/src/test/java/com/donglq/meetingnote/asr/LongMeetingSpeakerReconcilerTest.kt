@@ -2,7 +2,6 @@ package com.donglq.meetingnote.asr
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LongMeetingSpeakerReconcilerTest {
@@ -107,45 +106,4 @@ class LongMeetingSpeakerReconcilerTest {
         val matched = reconciler.assign(0, listOf(vector(0.81f, 0.59f)))
         assertEquals(first, matched)
     }
-    @Test
-    fun shadowMatcherExperimentsAreLoggedWithoutChangingAssignments() {
-        val reconciler = LongMeetingSpeakerReconciler()
-        val first = reconciler.assign(0, listOf(vector(1f, 0f)))
-        val second = reconciler.assign(1, listOf(vector(0.99f, 0.01f)))
-
-        assertEquals(first, second)
-        val summary = reconciler.experimentSummary()
-        assertTrue(summary.contains("assignments=2"))
-        assertTrue(summary.contains("top2_t70=1"))
-        assertTrue(summary.contains("best_t70=1"))
-    }
-
-    @Test
-    fun shadowMatcherDoesNotSuggestMergingOrthogonalVoices() {
-        val reconciler = LongMeetingSpeakerReconciler()
-        reconciler.assign(0, listOf(vector(1f, 0f)))
-        reconciler.assign(1, listOf(vector(0f, 1f)))
-
-        val summary = reconciler.experimentSummary()
-        assertTrue(summary.contains("top2_t48=0"))
-        assertTrue(summary.contains("best_t48=0"))
-    }
-
-    @Test
-    fun summarySeparatesSuccessfulMatchesNewIdentitiesAndMissingEmbeddings() {
-        val reconciler = LongMeetingSpeakerReconciler()
-        val first = reconciler.assign(0, listOf(vector(1f, 0f)))
-        val matched = reconciler.assign(1, listOf(vector(0.99f, 0.01f)))
-        val withoutEmbedding = reconciler.assign(2, emptyList())
-
-        assertEquals(first, matched)
-        assertNotEquals(first, withoutEmbedding)
-        val summary = reconciler.experimentSummary()
-        assertTrue(summary.contains("matched=1"))
-        assertTrue(summary.contains("newIdentity=2"))
-        assertTrue(summary.contains("newProfiles=1"))
-        assertTrue(summary.contains("noEmbedding=1"))
-        assertTrue(summary.contains("profiles=1"))
-    }
-
 }

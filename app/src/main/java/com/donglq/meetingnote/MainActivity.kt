@@ -1,7 +1,6 @@
 package com.donglq.meetingnote
 
 import android.content.Intent
-import android.media.MediaRecorder
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
@@ -47,7 +46,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
@@ -55,8 +53,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
@@ -64,7 +60,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Tag
@@ -73,10 +68,6 @@ import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material3.Button
@@ -97,7 +88,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -118,7 +108,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -2188,16 +2177,16 @@ private fun MeetingNoteHome(
                                             awaitEachGesture {
                                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
                                                 val isStylus = down.type == PointerType.Stylus
-                                                // Keep ordinary touch scrolling native. Markup is entered only
-                                                // after a deliberate long-press for BOTH touch and S Pen, so
-                                                // a normal drag can always be claimed by verticalScroll.
+                                                // S Pen is the precision input: begin marking immediately on pen-down.
+                                                // Only finger input waits for a long-press, keeping ordinary drags
+                                                // available to the transcript's vertical scroll container.
                                                 val isEnabledFinger = down.type == PointerType.Touch &&
                                                     (fingerMarkupEnabled || activeMarkupTool == "note")
                                                 if (!isStylus && !isEnabledFinger) return@awaitEachGesture
                                                 val layout = transcriptTextLayout ?: return@awaitEachGesture
                                                 val pointerId = down.id
-                                                val markDown = awaitLongPressOrCancellation(pointerId)
-                                                    ?: return@awaitEachGesture
+                                                val markDown = if (isStylus) down else
+                                                    awaitLongPressOrCancellation(pointerId) ?: return@awaitEachGesture
                                                 val mapping = TranscriptNoteMarkerTransformation(personalReviewNotes, markerTransparent = true)
                                                     .filter(AnnotatedString(transcriptText)).offsetMapping
                                                 val startOffset = mapping.transformedToOriginal(

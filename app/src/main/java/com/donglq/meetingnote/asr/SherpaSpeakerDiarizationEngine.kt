@@ -172,30 +172,7 @@ internal class SherpaSpeakerDiarizationEngine(
                             // after a few windows as temporary arrays accumulated.
                             System.gc()
                             freeHeapBytes = availableHeapBytes()
-                            ActivityLog.record(
-                                appContext, "ASR_DIARIZATION", "window_memory_gc",
-                                operationId = operationId,
-                                details = mapOf(
-                                    "windowIndex" to windowIndex,
-                                    "freeHeapBytes" to freeHeapBytes,
-                                    "windowFloatArrayBytes" to windowFloatArrayBytes,
-                                    "windowPcmBufferBytes" to windowPcmBufferBytes,
-                                    "reserveBytes" to MIN_FREE_HEAP_RESERVE_BYTES
-                                )
-                            )
                         }
-                        ActivityLog.record(
-                            appContext, "ASR_DIARIZATION", "window_memory_check",
-                            operationId = operationId,
-                            details = mapOf(
-                                "windowIndex" to windowIndex,
-                                "windowCount" to windowCount,
-                                "freeHeapBytes" to freeHeapBytes,
-                                "windowFloatArrayBytes" to windowFloatArrayBytes,
-                                "windowPcmBufferBytes" to windowPcmBufferBytes,
-                                "reserveBytes" to MIN_FREE_HEAP_RESERVE_BYTES
-                            )
-                        )
                         if (freeHeapBytes < windowRequiredBytes + MIN_FREE_HEAP_RESERVE_BYTES) {
                             throw IllegalStateException(
                                 "Không đủ RAM heap để xử lý cửa sổ phân biệt người nói (free=" + freeHeapBytes +
@@ -224,7 +201,6 @@ internal class SherpaSpeakerDiarizationEngine(
                         }
 
                         reconciler.beginWindow()
-                        val nativeStartedAt = System.nanoTime()
                         val nativeSegments = try {
                             diarizer.process(samples)
                         } catch (error: OutOfMemoryError) {
@@ -240,20 +216,6 @@ internal class SherpaSpeakerDiarizationEngine(
                             )
                         }
 
-                        val diarizerProcessElapsedMs = (System.nanoTime() - nativeStartedAt) / 1_000_000L
-                        val nativeConfidenceBuckets = nativeSegments.asSequence()
-                            .filter { it.speaker >= 0 }
-                            .groupingBy { turn ->
-                                when {
-                                    turn.confidence < 0f -> "invalid"
-                                    turn.confidence < 0.20f -> "lt20"
-                                    turn.confidence < 0.35f -> "20_34"
-                                    turn.confidence < 0.50f -> "35_49"
-                                    turn.confidence < 0.70f -> "50_69"
-                                    else -> "ge70"
-                                }
-                            }
-                            .eachCount()
                         val localSpeakerIds = nativeSegments.asSequence()
                             .map { it.speaker }
                             .filter { it >= 0 }
@@ -263,8 +225,6 @@ internal class SherpaSpeakerDiarizationEngine(
                         // Re-embed several representative turns. Prefer long, clean turns,
                         // but spread samples across the window so a single speaking style or
                         // microphone position does not define the speaker identity.
-                        val embeddingStartedAt = System.nanoTime()
-                        var embeddingSampleCount = 0
                         val globalIds = localSpeakerIds.associateWith { localSpeakerId ->
                             val candidateTurns = nativeSegments.asSequence()
                                 .filter { it.speaker == localSpeakerId }
@@ -304,7 +264,6 @@ internal class SherpaSpeakerDiarizationEngine(
                                     if (!embeddingExtractor.isReady(stream)) null
                                     else embeddingExtractor.compute(stream).toList()
                                         .takeIf { it.size >= 64 && it.all(Float::isFinite) }
-                                        ?.also { embeddingSampleCount++ }
                                 } catch (_: Exception) {
                                     null
                                 } finally {
@@ -313,11 +272,7 @@ internal class SherpaSpeakerDiarizationEngine(
                             }
                             reconciler.assign(localSpeakerId, vectors)
                         }
-                        val embeddingElapsedMs = (System.nanoTime() - embeddingStartedAt) / 1_000_000L
-
-                        val outputCountBeforeWindow = output.size
                         val windowStartMs = windowStartSample * 1000L / SAMPLE_RATE
-                        val windowEndMs = windowEndSample * 1000L / SAMPLE_RATE
                         val lowerOwnershipMs = if (windowStartSample == 0L) 0L
                             else (windowStartSample + WINDOW_OVERLAP_SAMPLES / 2L) * 1000L / SAMPLE_RATE
                         val upperOwnershipMs = if (windowEndSample == sampleCount) durationMs
@@ -340,32 +295,6 @@ internal class SherpaSpeakerDiarizationEngine(
                             )
                         }
 
-                        ActivityLog.record(
-                            appContext, "ASR_DIARIZATION", "window_completed",
-                            operationId = operationId,
-                            details = mapOf(
-                                "windowIndex" to windowIndex,
-                                "windowStartMs" to windowStartMs,
-                                "windowEndMs" to windowEndMs,
-                                "nativeTurnCount" to nativeSegments.size,
-                                "localSpeakerCount" to localSpeakerIds.size,
-                                "globalSpeakerCount" to globalIds.values.distinct().size,
-                                "keptTurnCount" to (output.size - outputCountBeforeWindow),
-                                "unembeddedLocalSpeakerCount" to localSpeakerIds.count { localSpeakerId ->
-                                    nativeSegments.none { turn ->
-                                        turn.speaker == localSpeakerId &&
-                                            ((turn.end - turn.start) * 1000f).toLong() in 2_000L..14_000L
-                                    }
-                                },
-                                "nativeSpeakerCount" to localSpeakerIds.size,
-                                "nativeInvalidSpeakerCount" to nativeSegments.count { it.speaker < 0 },
-                                "nativeConfidenceBuckets" to nativeConfidenceBuckets,
-                                "diarizerProcessDurationMs" to diarizerProcessElapsedMs,
-                                "nativeDurationMs" to (System.nanoTime() - nativeStartedAt) / 1_000_000L,
-                                "embeddingDurationMs" to embeddingElapsedMs,
-                                "embeddingSampleCount" to embeddingSampleCount
-                            )
-                        )
                         windowIndex++
                         windowStartSample += WINDOW_STEP_SAMPLES
                         runCatching {
@@ -394,13 +323,6 @@ internal class SherpaSpeakerDiarizationEngine(
                         "totalElapsedMs" to (System.nanoTime() - startedAt) / 1_000_000L,
                         "model" to engineVersion
                     )
-                )
-                // Keep the reconciliation summary in its own compact event. The
-                // previous completed record could be truncated after the long speakerIds list.
-                ActivityLog.record(
-                    appContext, "ASR_DIARIZATION", "matching_experiments",
-                    operationId = operationId,
-                    details = mapOf("summary" to reconciler.experimentSummary())
                 )
                 output.sortedBy { it.startMs }
             } finally {
