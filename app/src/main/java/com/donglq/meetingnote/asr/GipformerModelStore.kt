@@ -3,11 +3,7 @@ package com.donglq.meetingnote.asr
 import android.content.Context
 import org.json.JSONObject
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.net.HttpURLConnection
 import java.net.URL
-import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -57,77 +53,23 @@ internal object GipformerModelStore {
         var completedBytes = 0L
         for ((name, expectedHash, expectedSize) in files) {
             val destination = File(directory, name)
-            if (destination.isFile && destination.length() == expectedSize &&
-                sha256(destination) == expectedHash
-            ) {
-                completedBytes += expectedSize
-                onProgress(completedBytes.toFloat() / totalBytes)
-                continue
+            VerifiedModelFileInstaller.install(
+                rawUrl = "$baseUrl/$name?download=true",
+                destination = destination,
+                expectedSize = expectedSize,
+                expectedSha256 = expectedHash,
+                allowedHosts = setOf("huggingface.co", "cdn-lfs.huggingface.co", "cas-bridge.xethub.hf.co", "us.aws.cdn.hf.co"),
+                userAgent = "Mnote-ASR-Model",
+                readTimeoutMs = 60_000
+            ) { fraction ->
+                onProgress(((completedBytes + expectedSize * fraction).toFloat() / totalBytes).coerceIn(0f, 1f))
             }
-
-            destination.delete()
-            val partial = File(directory, "$name.part")
-            partial.delete()
-            val url = URL("$baseUrl/$name?download=true")
-            val connection = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20_000
-                readTimeout = 60_000
-                instanceFollowRedirects = true
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "Mnote-ASR-Model")
-            }
-            try {
-                connection.connect()
-                require(connection.responseCode in 200..299) {
-                    "Không tải được mô hình ASR ($name): HTTP ${connection.responseCode}."
-                }
-                var fileBytes = 0L
-                val digest = MessageDigest.getInstance("SHA-256")
-                connection.inputStream.use { input ->
-                    FileOutputStream(partial).use { output ->
-                        val buffer = ByteArray(128 * 1024)
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            output.write(buffer, 0, count)
-                            digest.update(buffer, 0, count)
-                            fileBytes += count
-                            onProgress(((completedBytes + fileBytes).toFloat() / totalBytes).coerceIn(0f, 1f))
-                        }
-                        output.fd.sync()
-                    }
-                }
-                val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
-                require(fileBytes == expectedSize && actualHash == expectedHash) {
-                    "Mô hình ASR tải về không khớp checksum ($name). Tệp chưa được cài đặt."
-                }
-                if (destination.exists()) destination.delete()
-                check(partial.renameTo(destination)) { "Không thể hoàn tất cài đặt mô hình ASR ($name)." }
-                completedBytes += fileBytes
-            } finally {
-                connection.disconnect()
-                if (partial.exists()) partial.delete()
-            }
+            completedBytes += expectedSize
         }
-        // Keep the previous version until the replacement is fully downloaded
-        // and verified. Only then reclaim old Gipformer model directories.
-        modelRoot.listFiles()?.filter { it.isDirectory && it.name != version }?.forEach { old ->
-            old.deleteRecursively()
-        }
+        // Keep prior version directories for rollback; cleanup is a separate,
+        // explicit maintenance operation and must not run during model activation.
         onProgress(1f)
         directory
     }
 
-    private fun sha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        FileInputStream(file).use { input ->
-            val buffer = ByteArray(128 * 1024)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                digest.update(buffer, 0, count)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
 }
