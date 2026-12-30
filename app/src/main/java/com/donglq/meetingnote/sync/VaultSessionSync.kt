@@ -680,44 +680,61 @@ internal class VaultSessionSync(
             "Phiên họp có định dạng không được hỗ trợ."
         }
         val ids = manifest.optJSONArray("chunkIds") ?: error("Manifest thiếu danh sách audio.")
+        val audioLength = manifest.optInt("audioLength", -1)
+        require(audioLength > 0) { "Manifest có kích thước audio không hợp lệ." }
+        val expectedChunkCount = (audioLength + CHUNK_BYTES - 1) / CHUNK_BYTES
+        require(ids.length() == expectedChunkCount) {
+            "Số chunk audio không khớp kích thước bản ghi."
+        }
         onDiagnostic(
             "SYNC_TRACE restore_payload_start session=${sessionId.takeLast(8)} revision=$revision " +
-                "chunks=${ids.length()} preferredUriScheme=${preferredAudioUri?.let { Uri.parse(it).scheme } ?: "new"}"
+                "chunks=${ids.length()} bytes=$audioLength preferredUriScheme=${preferredAudioUri?.let { Uri.parse(it).scheme } ?: "new"}"
         )
-        val chunkParts = mutableMapOf<Int, ByteArray>()
+        // Allocate the final audio buffer once. The previous implementation retained
+        // every decrypted chunk in a map and then copied them all into a second large
+        // ByteArrayOutputStream, multiplying peak memory for long recordings.
+        val audio = ByteArray(audioLength)
         val seen = BooleanArray(ids.length())
-        for (i in 0 until ids.length()) {
-            val id = ids.getString(i)
-            onDiagnostic(
-                "SYNC_TRACE restore_chunk_start session=${sessionId.takeLast(8)} revision=$revision chunk=${i + 1}/${ids.length()}"
-            )
-            val encrypted = provider.downloadObject(id)
-            val plain = try {
-                VaultCrypto.decryptObject(key, encrypted, CHUNK_AAD)
-            } finally {
-                encrypted.fill(0)
-            }
-            try {
-                val input = java.io.DataInputStream(plain.inputStream())
-                val magic = ByteArray(CHUNK_MAGIC.size).also(input::readFully)
-                require(magic.contentEquals(CHUNK_MAGIC)) { "Chunk audio không hợp lệ." }
-                val index = input.readInt()
-                val total = input.readInt()
-                require(total == ids.length() && index in seen.indices && !seen[index]) {
-                    "Thứ tự chunk audio không hợp lệ."
+        try {
+            for (i in 0 until ids.length()) {
+                val id = ids.getString(i)
+                val encrypted = provider.downloadObject(id)
+                val plain = try {
+                    VaultCrypto.decryptObject(key, encrypted, CHUNK_AAD)
+                } finally {
+                    encrypted.fill(0)
                 }
-                val bytes = ByteArray(input.available()).also(input::readFully)
-                chunkParts[index] = bytes
-                seen[index] = true
-            } finally {
-                plain.fill(0)
+                try {
+                    val input = java.io.DataInputStream(plain.inputStream())
+                    val magic = ByteArray(CHUNK_MAGIC.size).also(input::readFully)
+                    require(magic.contentEquals(CHUNK_MAGIC)) { "Chunk audio không hợp lệ." }
+                    val index = input.readInt()
+                    val total = input.readInt()
+                    require(total == ids.length() && index in seen.indices && !seen[index]) {
+                        "Thứ tự chunk audio không hợp lệ."
+                    }
+                    val offset = index * CHUNK_BYTES
+                    val expectedPartLength = minOf(CHUNK_BYTES, audioLength - offset)
+                    require(expectedPartLength > 0 && input.available() == expectedPartLength) {
+                        "Kích thước chunk audio không hợp lệ."
+                    }
+                    input.readFully(audio, offset, expectedPartLength)
+                    seen[index] = true
+                } finally {
+                    plain.fill(0)
+                }
+                if (i == 0 || (i + 1) % 10 == 0 || i + 1 == ids.length()) {
+                    onDiagnostic(
+                        "SYNC_TRACE restore_audio_progress session=${sessionId.takeLast(8)} " +
+                            "revision=$revision chunks=${i + 1}/${ids.length()}"
+                    )
+                }
             }
+            require(seen.all { it }) { "Phiên họp còn thiếu một phần audio." }
+        } catch (error: Throwable) {
+            audio.fill(0)
+            throw error
         }
-        require(seen.all { it }) { "Phiên họp còn thiếu một phần audio." }
-        val audio = ByteArrayOutputStream(manifest.optInt("audioLength")).also { out ->
-            chunkParts.toSortedMap().values.forEach { part -> out.write(part); part.fill(0) }
-        }.toByteArray()
-        require(audio.size == manifest.optInt("audioLength")) { "Kích thước audio khôi phục không khớp." }
         onDiagnostic(
             "SYNC_TRACE restore_audio_verified session=${sessionId.takeLast(8)} revision=$revision bytes=${audio.size}"
         )
@@ -1062,11 +1079,18 @@ internal class VaultSessionSync(
                     }
                     .onFailure { error ->
                         failed++
-                        val reason = error.localizedMessage
-                            ?.takeIf { it.isNotBlank() }
-                            ?: error.javaClass.simpleName
+                        val causeChain = generateSequence(error as Throwable?) { it.cause }
+                            .take(6)
+                            .joinToString(" <- ") { cause ->
+                                "${cause.javaClass.simpleName}:${cause.localizedMessage?.take(180) ?: "no-message"}"
+                            }
                         onDiagnostic(
-                            "Không khôi phục được phiên Vault …${sessionId.takeLast(8)}: $reason"
+                            "SYNC_TRACE import_failure session=${sessionId.takeLast(8)} " +
+                                "revision=${selected.revision} causeChain=$causeChain"
+                        )
+                        onDiagnostic(
+                            "Không khôi phục được phiên Vault …${sessionId.takeLast(8)}; " +
+                                "dữ liệu cục bộ hiện có được giữ nguyên."
                         )
                     }
             }
