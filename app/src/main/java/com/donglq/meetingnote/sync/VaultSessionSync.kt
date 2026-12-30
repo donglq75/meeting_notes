@@ -59,13 +59,13 @@ internal fun mergeWorkspacePayload(
         title = supplied.title.ifBlank { persisted.title },
         notes = supplied.notes.ifBlank { persisted.notes },
         keywords = supplied.keywords.ifBlank { persisted.keywords },
-        timedNotes = (persisted.timedNotes + supplied.timedNotes)
-            .distinctBy { it.id }.filterNot { it.id in deleted },
+        timedNotes = (persisted.timedNotes.filterNot { old -> supplied.timedNotes.any { it.id == old.id } } +
+            supplied.timedNotes).filterNot { it.id in deleted },
         segmentAnnotations = annotations,
-        personalReviewNotes = (persisted.personalReviewNotes + supplied.personalReviewNotes)
-            .distinctBy { it.id }.filterNot { it.id in deleted },
-        transcriptHighlights = (persisted.transcriptHighlights + supplied.transcriptHighlights)
-            .distinctBy { it.id }.filterNot { it.id in deleted },
+        personalReviewNotes = (persisted.personalReviewNotes.filterNot { old -> supplied.personalReviewNotes.any { it.id == old.id } } +
+            supplied.personalReviewNotes).filterNot { it.id in deleted },
+        transcriptHighlights = (persisted.transcriptHighlights.filterNot { old -> supplied.transcriptHighlights.any { it.id == old.id } } +
+            supplied.transcriptHighlights).filterNot { it.id in deleted },
         deletedAnnotationIds = deleted
     )
 }
