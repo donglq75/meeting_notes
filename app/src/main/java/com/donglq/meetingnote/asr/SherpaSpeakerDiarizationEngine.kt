@@ -527,56 +527,16 @@ private object SpeakerDiarizationModelStore {
         progressStart: Float,
         progressEnd: Float
     ) {
-        val url = URL(rawUrl)
-        require(url.protocol == "https" && url.host == "github.com") {
-            "Nguồn mô hình phân biệt người nói không được phép."
-        }
-        require(expectedSize > 0L && expectedHash.matches(Regex("[a-fA-F0-9]{64}")))
-        if (destination.isFile && destination.length() == expectedSize &&
-            sha256(destination).equals(expectedHash, ignoreCase = true)
-        ) return
-
-        destination.parentFile?.mkdirs()
-        val partial = File(destination.parentFile, destination.name + ".part")
-        destination.delete()
-        partial.delete()
-        val connection = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 20_000
-            readTimeout = 90_000
-            instanceFollowRedirects = true
-            requestMethod = "GET"
-            setRequestProperty("User-Agent", "Mnote-Offline-Diarization")
-        }
-        try {
-            connection.connect()
-            require(connection.responseCode in 200..299) {
-                "Không tải được mô hình phân biệt người nói: HTTP ${connection.responseCode}."
-            }
-            val digest = MessageDigest.getInstance("SHA-256")
-            var bytes = 0L
-            connection.inputStream.use { input ->
-                FileOutputStream(partial).use { output ->
-                    val buffer = ByteArray(128 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        output.write(buffer, 0, count)
-                        digest.update(buffer, 0, count)
-                        bytes += count
-                        val fraction = (bytes.toFloat() / expectedSize).coerceIn(0f, 1f)
-                        onProgress(progressStart + (progressEnd - progressStart) * fraction)
-                    }
-                    output.fd.sync()
-                }
-            }
-            val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
-            require(bytes == expectedSize && actualHash.equals(expectedHash, ignoreCase = true)) {
-                "Tệp mô hình phân biệt người nói không khớp kích thước/checksum."
-            }
-            check(partial.renameTo(destination)) { "Không thể cài đặt mô hình phân biệt người nói." }
-        } finally {
-            connection.disconnect()
-            partial.delete()
+        VerifiedModelFileInstaller.install(
+            rawUrl = rawUrl,
+            destination = destination,
+            expectedSize = expectedSize,
+            expectedSha256 = expectedHash,
+            allowedHosts = setOf("github.com"),
+            userAgent = "Mnote-Offline-Diarization",
+            readTimeoutMs = 90_000
+        ) { fraction ->
+            onProgress(progressStart + (progressEnd - progressStart) * fraction)
         }
     }
 
