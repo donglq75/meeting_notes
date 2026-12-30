@@ -363,6 +363,7 @@ internal class SherpaSpeakerDiarizationEngine(
                         "speakerIds" to output.map { it.speakerId }.distinct().sorted().joinToString(","),
                         "windowCount" to windowCount,
                         "totalElapsedMs" to (System.nanoTime() - startedAt) / 1_000_000L,
+                        "matchingExperiments" to reconciler.experimentSummary(),
                         "model" to engineVersion
                     )
                 )
