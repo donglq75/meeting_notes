@@ -25,7 +25,7 @@ internal class LongMeetingSpeakerReconciler(
     private val experimentCounts = linkedMapOf<String, Int>()
 
     /**
-     * Shadow-runs alternative match policies without changing the production assignment.
+     * Shadow-runs alternative match policies without changing the production assignment. (Build 1258 experiment.)
      * This lets real meeting audio tell us whether false splits come from the threshold
      * or from averaging multiple utterance embeddings.
      */
