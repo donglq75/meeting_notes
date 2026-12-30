@@ -64,17 +64,9 @@ internal object GipformerModelStore {
                 onProgress(((completedBytes + expectedSize * fraction).toFloat() / totalBytes).coerceIn(0f, 1f))
             }
             completedBytes += expectedSize
-
-            } finally {
-                connection.disconnect()
-                if (partial.exists()) partial.delete()
-            }
         }
-        // Keep the previous version until the replacement is fully downloaded
-        // and verified. Only then reclaim old Gipformer model directories.
-        modelRoot.listFiles()?.filter { it.isDirectory && it.name != version }?.forEach { old ->
-            old.deleteRecursively()
-        }
+        // Keep prior version directories for rollback; cleanup is a separate,
+        // explicit maintenance operation and must not run during model activation.
         onProgress(1f)
         directory
     }
