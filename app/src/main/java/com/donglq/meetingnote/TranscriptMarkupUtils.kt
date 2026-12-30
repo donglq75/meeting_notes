@@ -1,6 +1,6 @@
 package com.donglq.meetingnote
 
-import com.donglq.meetingnote.core.asr.TranscriptHighlight
+import com.donglq.meetingnote.TranscriptHighlight
 
 /** Pure transcript selection and highlight-range operations. */
 /** Expands a drag selection to complete Unicode words, including Vietnamese combining marks. */
