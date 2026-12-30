@@ -2,6 +2,7 @@ package com.donglq.meetingnote.asr
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LongMeetingSpeakerReconcilerTest {
@@ -104,7 +105,7 @@ class LongMeetingSpeakerReconcilerTest {
 
         assertEquals(first, second)
         val summary = reconciler.experimentSummary()
-        assert(summary.contains("assignments=2"))
+        assertTrue(summary.contains("assignments=2"))
         assert(summary.contains("top2_t70=1"))
         assert(summary.contains("best_t70=1"))
     }
