@@ -3656,23 +3656,6 @@ private fun buildTranscriptAnnotatedString(text: String, highlights: List<Transc
         }
     }}
 
-private fun formatTranscriptSegments(segments: List<TranscriptSegment>): String =
-    segments.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
-
-private fun speakerDisplayLabel(speakerId: String?, speakerIds: List<String>): String {
-    if (speakerId == null) return "Chưa xác định"
-    val index = speakerIds.indexOf(speakerId)
-    return if (index >= 0) "Người nói ${index + 1}" else "Người nói"
-}
-
-private fun formatSpeakerLabeledTranscript(
-    segments: List<TranscriptSegment>,
-    speakerIds: List<String>
-): String = groupConsecutiveSpeakerSegments(segments).joinToString("\n\n") { run ->
-    val label = speakerDisplayLabel(run.speakerId, speakerIds) + ":"
-    val text = segments.subList(run.startIndex, run.endExclusive).joinToString(" ") { it.text.trim() }
-    "$label\n$text"
-}
 
 /**
  * Adds note markers only to the rendered transcript. The underlying TextFieldValue,
