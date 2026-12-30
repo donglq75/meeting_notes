@@ -2188,16 +2188,16 @@ private fun MeetingNoteHome(
                                             awaitEachGesture {
                                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
                                                 val isStylus = down.type == PointerType.Stylus
-                                                // Keep ordinary touch scrolling native. Markup is entered only
-                                                // after a deliberate long-press for BOTH touch and S Pen, so
-                                                // a normal drag can always be claimed by verticalScroll.
+                                                // S Pen is the precision input: begin marking immediately on pen-down.
+                                                // Only finger input waits for a long-press, keeping ordinary drags
+                                                // available to the transcript's vertical scroll container.
                                                 val isEnabledFinger = down.type == PointerType.Touch &&
                                                     (fingerMarkupEnabled || activeMarkupTool == "note")
                                                 if (!isStylus && !isEnabledFinger) return@awaitEachGesture
                                                 val layout = transcriptTextLayout ?: return@awaitEachGesture
                                                 val pointerId = down.id
-                                                val markDown = awaitLongPressOrCancellation(pointerId)
-                                                    ?: return@awaitEachGesture
+                                                val markDown = if (isStylus) down else
+                                                    awaitLongPressOrCancellation(pointerId) ?: return@awaitEachGesture
                                                 val mapping = TranscriptNoteMarkerTransformation(personalReviewNotes, markerTransparent = true)
                                                     .filter(AnnotatedString(transcriptText)).offsetMapping
                                                 val startOffset = mapping.transformedToOriginal(
