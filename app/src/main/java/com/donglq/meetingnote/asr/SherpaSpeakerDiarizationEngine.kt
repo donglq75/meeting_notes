@@ -172,30 +172,7 @@ internal class SherpaSpeakerDiarizationEngine(
                             // after a few windows as temporary arrays accumulated.
                             System.gc()
                             freeHeapBytes = availableHeapBytes()
-                            ActivityLog.record(
-                                appContext, "ASR_DIARIZATION", "window_memory_gc",
-                                operationId = operationId,
-                                details = mapOf(
-                                    "windowIndex" to windowIndex,
-                                    "freeHeapBytes" to freeHeapBytes,
-                                    "windowFloatArrayBytes" to windowFloatArrayBytes,
-                                    "windowPcmBufferBytes" to windowPcmBufferBytes,
-                                    "reserveBytes" to MIN_FREE_HEAP_RESERVE_BYTES
-                                )
-                            )
                         }
-                        ActivityLog.record(
-                            appContext, "ASR_DIARIZATION", "window_memory_check",
-                            operationId = operationId,
-                            details = mapOf(
-                                "windowIndex" to windowIndex,
-                                "windowCount" to windowCount,
-                                "freeHeapBytes" to freeHeapBytes,
-                                "windowFloatArrayBytes" to windowFloatArrayBytes,
-                                "windowPcmBufferBytes" to windowPcmBufferBytes,
-                                "reserveBytes" to MIN_FREE_HEAP_RESERVE_BYTES
-                            )
-                        )
                         if (freeHeapBytes < windowRequiredBytes + MIN_FREE_HEAP_RESERVE_BYTES) {
                             throw IllegalStateException(
                                 "Không đủ RAM heap để xử lý cửa sổ phân biệt người nói (free=" + freeHeapBytes +
@@ -346,13 +323,6 @@ internal class SherpaSpeakerDiarizationEngine(
                         "totalElapsedMs" to (System.nanoTime() - startedAt) / 1_000_000L,
                         "model" to engineVersion
                     )
-                )
-                // Keep the reconciliation summary in its own compact event. The
-                // previous completed record could be truncated after the long speakerIds list.
-                ActivityLog.record(
-                    appContext, "ASR_DIARIZATION", "matching_experiments",
-                    operationId = operationId,
-                    details = mapOf("summary" to reconciler.experimentSummary())
                 )
                 output.sortedBy { it.startMs }
             } finally {
