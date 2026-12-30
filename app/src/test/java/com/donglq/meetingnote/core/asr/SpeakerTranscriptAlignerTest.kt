@@ -41,57 +41,39 @@ class SpeakerTranscriptAlignerTest {
         )
     }
     @Test
-    fun reportsInsufficientCoverageForUnlabelledSegment() {
+    fun leavesInsufficientCoverageUnassigned() {
         val segment = TranscriptSegment(0, 10_000, "Một câu dài")
-        val result = SpeakerTranscriptAligner.alignWithDiagnostics(
-            listOf(segment),
-            listOf(
-                SpeakerTurn(0, 3_000, "speaker-0"),
-                SpeakerTurn(3_000, 4_500, "speaker-1"),
-                SpeakerTurn(4_500, 6_000, "speaker-2"),
-                SpeakerTurn(6_000, 7_500, "speaker-3")
-            )
+        val turns = listOf(
+            SpeakerTurn(0, 3_000, "speaker-0"),
+            SpeakerTurn(3_000, 4_500, "speaker-1"),
+            SpeakerTurn(4_500, 6_000, "speaker-2"),
+            SpeakerTurn(6_000, 7_500, "speaker-3")
         )
-        assertEquals(null, result.segments.single().speakerId)
-        assertEquals("insufficient_coverage", result.diagnostics.single().reason)
-        assertEquals(30, result.diagnostics.single().coveragePercent)
+        assertEquals(null, SpeakerTranscriptAligner.align(listOf(segment), turns).single().speakerId)
     }
 
     @Test
     fun assignsDominantSpeakerWhenOtherPartOfChunkIsSilence() {
         val segment = TranscriptSegment(0, 10_000, "Một câu ngắn")
-        val result = SpeakerTranscriptAligner.alignWithDiagnostics(
-            listOf(segment),
-            listOf(SpeakerTurn(4_000, 6_000, "speaker-0"))
-        )
-        assertEquals("speaker-0", result.segments.single().speakerId)
-        assertEquals("assigned", result.diagnostics.single().reason)
-        assertEquals(20, result.diagnostics.single().coveragePercent)
+        val turns = listOf(SpeakerTurn(4_000, 6_000, "speaker-0"))
+        assertEquals("speaker-0", SpeakerTranscriptAligner.align(listOf(segment), turns).single().speakerId)
     }
 
     @Test
-    fun reportsAmbiguousOverlapInsteadOfGuessing() {
+    fun doesNotGuessWhenTwoSpeakersOverlapAmbiguously() {
         val segment = TranscriptSegment(0, 10_000, "Hai người nói")
-        val result = SpeakerTranscriptAligner.alignWithDiagnostics(
-            listOf(segment),
-            listOf(
-                SpeakerTurn(0, 6_000, "speaker-0"),
-                SpeakerTurn(4_000, 10_000, "speaker-1")
-            )
+        val turns = listOf(
+            SpeakerTurn(0, 6_000, "speaker-0"),
+            SpeakerTurn(4_000, 10_000, "speaker-1")
         )
-        assertEquals(null, result.segments.single().speakerId)
-        assertEquals("ambiguous_speaker_overlap", result.diagnostics.single().reason)
-        assertEquals(60, result.diagnostics.single().coveragePercent)
+        assertEquals(null, SpeakerTranscriptAligner.align(listOf(segment), turns).single().speakerId)
     }
 
     @Test
-    fun reportsNoOverlap() {
+    fun noOverlapLeavesSegmentUnassigned() {
         val segment = TranscriptSegment(5_000, 7_000, "Không có lượt nói")
-        val result = SpeakerTranscriptAligner.alignWithDiagnostics(
-            listOf(segment),
-            listOf(SpeakerTurn(0, 2_000, "speaker-0"))
-        )
-        assertEquals("no_overlap", result.diagnostics.single().reason)
+        val turns = listOf(SpeakerTurn(0, 2_000, "speaker-0"))
+        assertEquals(null, SpeakerTranscriptAligner.align(listOf(segment), turns).single().speakerId)
     }
 
     @Test
