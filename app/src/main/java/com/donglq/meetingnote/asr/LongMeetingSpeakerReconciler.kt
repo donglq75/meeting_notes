@@ -121,13 +121,17 @@ internal class LongMeetingSpeakerReconciler(
         val best = ranked.firstOrNull()
         val secondScore = ranked.getOrNull(1)?.second
         assignmentCount++
-        val bestSingleSampleScore = if (usable.isEmpty()) -1f else profiles.maxOfOrNull { profile ->
-            usable.maxOfOrNull { candidate ->
+        val singleSampleRanked = if (usable.isEmpty()) emptyList() else profiles.map { profile ->
+            profile to (usable.maxOfOrNull { candidate ->
                 profile.prototypes.maxOfOrNull { cosineSimilarity(it, candidate) } ?: -1f
-            } ?: -1f
-        } ?: -1f
+            } ?: -1f)
+        }.sortedByDescending { it.second }
+        val bestSingle = singleSampleRanked.firstOrNull()
+        val secondSingleScore = singleSampleRanked.getOrNull(1)?.second
         val productionScore = best?.second ?: -1f
         val margin = if (best == null) -1f else best.second - (secondScore ?: -1f)
+        val singleMargin = if (bestSingle == null) -1f
+            else bestSingle.second - (secondSingleScore ?: -1f)
         listOf(0.48f, 0.54f, 0.58f, 0.64f, 0.70f).forEach { threshold ->
             val suffix = (threshold * 100).toInt().toString()
             if (best != null && productionScore >= threshold &&
@@ -136,9 +140,8 @@ internal class LongMeetingSpeakerReconciler(
                 val key = "top2_t$suffix"
                 experimentCounts[key] = (experimentCounts[key] ?: 0) + 1
             }
-            if (best != null && bestSingleSampleScore >= threshold &&
-                (ranked.getOrNull(1) == null ||
-                    bestSingleSampleScore - ranked.getOrNull(1)!!.second >= minimumMargin)
+            if (bestSingle != null && bestSingle.second >= threshold &&
+                (secondSingleScore == null || singleMargin >= minimumMargin)
             ) {
                 val key = "best_t$suffix"
                 experimentCounts[key] = (experimentCounts[key] ?: 0) + 1
