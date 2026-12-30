@@ -21,6 +21,27 @@ internal class LongMeetingSpeakerReconciler(
 
     private val profiles = mutableListOf<SpeakerProfile>()
     private var nextSpeakerNumber = 0
+    private var assignmentCount = 0
+    private val experimentCounts = linkedMapOf<String, Int>()
+
+    /**
+     * Shadow-runs alternative match policies without changing the production assignment.
+     * This lets real meeting audio tell us whether false splits come from the threshold
+     * or from averaging multiple utterance embeddings.
+     */
+    fun experimentSummary(): String {
+        val keys = listOf(
+            "top2_t48", "top2_t54", "top2_t58", "top2_t64", "top2_t70",
+            "best_t48", "best_t54", "best_t58", "best_t64", "best_t70"
+        )
+        return buildString {
+            append("assignments=").append(assignmentCount)
+            keys.forEach { key ->
+                append(";").append(key).append("=")
+                    .append(experimentCounts[key] ?: 0)
+            }
+        }
+    }
 
     fun exportState(): JSONObject {
         val savedProfiles = JSONArray()
@@ -99,6 +120,30 @@ internal class LongMeetingSpeakerReconciler(
 
         val best = ranked.firstOrNull()
         val secondScore = ranked.getOrNull(1)?.second
+        assignmentCount++
+        val bestSingleSampleScore = if (usable.isEmpty()) -1f else profiles.maxOfOrNull { profile ->
+            usable.maxOfOrNull { candidate ->
+                profile.prototypes.maxOfOrNull { cosineSimilarity(it, candidate) } ?: -1f
+            } ?: -1f
+        } ?: -1f
+        val productionScore = best?.second ?: -1f
+        val margin = if (best == null) -1f else best.second - (secondScore ?: -1f)
+        listOf(0.48f, 0.54f, 0.58f, 0.64f, 0.70f).forEach { threshold ->
+            val suffix = (threshold * 100).toInt().toString()
+            if (best != null && productionScore >= threshold &&
+                (secondScore == null || margin >= minimumMargin)
+            ) {
+                val key = "top2_t$suffix"
+                experimentCounts[key] = (experimentCounts[key] ?: 0) + 1
+            }
+            if (best != null && bestSingleSampleScore >= threshold &&
+                (ranked.getOrNull(1) == null ||
+                    bestSingleSampleScore - ranked.getOrNull(1)!!.second >= minimumMargin)
+            ) {
+                val key = "best_t$suffix"
+                experimentCounts[key] = (experimentCounts[key] ?: 0) + 1
+            }
+        }
         val matched = best?.first?.takeIf {
             best.second >= threshold &&
                 (secondScore == null || best.second - secondScore >= minimumMargin)
