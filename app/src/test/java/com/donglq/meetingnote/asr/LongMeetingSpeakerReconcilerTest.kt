@@ -106,8 +106,8 @@ class LongMeetingSpeakerReconcilerTest {
         assertEquals(first, second)
         val summary = reconciler.experimentSummary()
         assertTrue(summary.contains("assignments=2"))
-        assert(summary.contains("top2_t70=1"))
-        assert(summary.contains("best_t70=1"))
+        assertTrue(summary.contains("top2_t70=1"))
+        assertTrue(summary.contains("best_t70=1"))
     }
 
     @Test
@@ -117,8 +117,8 @@ class LongMeetingSpeakerReconcilerTest {
         reconciler.assign(1, listOf(vector(0f, 1f)))
 
         val summary = reconciler.experimentSummary()
-        assert(summary.contains("top2_t48=0"))
-        assert(summary.contains("best_t48=0"))
+        assertTrue(summary.contains("top2_t48=0"))
+        assertTrue(summary.contains("best_t48=0"))
     }
 
 }
