@@ -48,6 +48,15 @@ import java.util.Base64
 internal fun sortedSegmentAnnotations(annotations: Map<String, SegmentAnnotation>): Map<String, SegmentAnnotation> =
     annotations.toSortedMap()
 
+internal fun recoverSingleRemoteTranscriptWhenLocalEmpty(
+    local: List<TranscriptSegment>,
+    remoteHeads: List<List<TranscriptSegment>>
+): List<TranscriptSegment>? {
+    if (local.isNotEmpty()) return null
+    val nonEmptyCandidates = remoteHeads.filter { it.isNotEmpty() }.distinct()
+    return nonEmptyCandidates.singleOrNull()
+}
+
 internal fun mergeWorkspacePayload(
     supplied: MeetingWorkspace,
     persisted: MeetingWorkspace
@@ -377,8 +386,21 @@ internal class VaultSessionSync(
                             "(local=${WorkspaceMutationLedger.read(app, audioUri.toString()).length()}, cloud=${remoteMutationEvents.length()})."
                     )
                     val mergedTranscript = mergeCompatibleTranscripts(listOf(effectiveTranscript) + remoteTranscripts)
+                    val recoveredRemoteTranscript = if (mergedTranscript == null) {
+                        recoverSingleRemoteTranscriptWhenLocalEmpty(effectiveTranscript, remoteTranscripts)
+                    } else null
                     if (mergedTranscript != null) {
                         effectiveTranscript = mergedTranscript
+                    } else if (recoveredRemoteTranscript != null) {
+                        // An empty local transcript is absence of data, not a competing
+                        // user-edited branch. When exactly one distinct authenticated
+                        // non-empty remote transcript exists, recover it so the workspace
+                        // marks remain anchored to the transcript they were created for.
+                        effectiveTranscript = recoveredRemoteTranscript
+                        onDiagnostic(
+                            "SYNC_TRACE transcript_recovered_from_single_remote_head session=${localMeta.sessionId.takeLast(8)} " +
+                                "segments=${effectiveTranscript.size}; local transcript was empty."
+                        )
                     } else if (remoteTranscripts.any { it == effectiveTranscript }) {
                         // The local transcript is byte-for-byte represented by at least one
                         // authenticated remote head. Other remote heads contain divergent
