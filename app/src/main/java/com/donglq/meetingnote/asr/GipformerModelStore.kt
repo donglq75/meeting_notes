@@ -58,7 +58,7 @@ internal object GipformerModelStore {
                 destination = destination,
                 expectedSize = expectedSize,
                 expectedSha256 = expectedHash,
-                allowedHosts = setOf("huggingface.co"),
+                allowedHosts = setOf("huggingface.co", "cdn-lfs.huggingface.co", "cas-bridge.xethub.hf.co", "us.aws.cdn.hf.co"),
                 userAgent = "Mnote-ASR-Model",
                 readTimeoutMs = 60_000
             ) { fraction ->
