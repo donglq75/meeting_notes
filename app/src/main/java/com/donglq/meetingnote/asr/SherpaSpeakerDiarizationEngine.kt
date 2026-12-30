@@ -147,6 +147,10 @@ internal class SherpaSpeakerDiarizationEngine(
                     details = mapOf("reason" to (error.localizedMessage ?: error.javaClass.simpleName))
                 )
             }
+            var segmentationElapsedMs = 0L
+            var embeddingElapsedMs = 0L
+            var checkpointElapsedMs = 0L
+            var processedWindowCount = 0
             try {
                 require(diarizer.sampleRate() == SAMPLE_RATE) {
                     "Mô hình phân biệt người nói yêu cầu âm thanh 16 kHz."
@@ -200,6 +204,7 @@ internal class SherpaSpeakerDiarizationEngine(
                         }
 
                         reconciler.beginWindow()
+                        val segmentationStartedAt = System.nanoTime()
                         val nativeSegments = try {
                             diarizer.process(samples)
                         } catch (error: OutOfMemoryError) {
@@ -215,6 +220,8 @@ internal class SherpaSpeakerDiarizationEngine(
                             )
                         }
 
+                        segmentationElapsedMs += (System.nanoTime() - segmentationStartedAt) / 1_000_000L
+                        val embeddingStartedAt = System.nanoTime()
                         val localSpeakerIds = nativeSegments.asSequence()
                             .map { it.speaker }
                             .filter { it >= 0 }
@@ -271,6 +278,7 @@ internal class SherpaSpeakerDiarizationEngine(
                             }
                             reconciler.assign(localSpeakerId, vectors)
                         }
+                        embeddingElapsedMs += (System.nanoTime() - embeddingStartedAt) / 1_000_000L
                         val windowStartMs = windowStartSample * 1000L / SAMPLE_RATE
                         val lowerOwnershipMs = if (windowStartSample == 0L) 0L
                             else (windowStartSample + WINDOW_OVERLAP_SAMPLES / 2L) * 1000L / SAMPLE_RATE
@@ -296,6 +304,7 @@ internal class SherpaSpeakerDiarizationEngine(
 
                         windowIndex++
                         windowStartSample += WINDOW_STEP_SAMPLES
+                        val checkpointStartedAt = System.nanoTime()
                         runCatching {
                             saveCheckpoint(checkpointFile, pcm16kMono.length(), windowCount, windowIndex, output, reconciler)
                         }.onFailure { error ->
@@ -306,6 +315,8 @@ internal class SherpaSpeakerDiarizationEngine(
                                 error = error
                             )
                         }
+                        checkpointElapsedMs += (System.nanoTime() - checkpointStartedAt) / 1_000_000L
+                        processedWindowCount++
                         onProgress(0.70f + 0.28f * windowIndex.toFloat() / windowCount.coerceAtLeast(1))
                     }
                 } finally {
@@ -320,6 +331,11 @@ internal class SherpaSpeakerDiarizationEngine(
                         "speakerCount" to output.map { it.speakerId }.distinct().size,
                         "windowCount" to windowCount,
                         "totalElapsedMs" to (System.nanoTime() - startedAt) / 1_000_000L,
+                        "segmentationElapsedMs" to segmentationElapsedMs,
+                        "embeddingElapsedMs" to embeddingElapsedMs,
+                        "checkpointElapsedMs" to checkpointElapsedMs,
+                        "processedWindowCount" to processedWindowCount,
+                        "resumedFromWindow" to firstWindowIndex,
                         "model" to engineVersion
                     )
                 )
