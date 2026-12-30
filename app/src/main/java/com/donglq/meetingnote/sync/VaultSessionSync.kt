@@ -1079,11 +1079,18 @@ internal class VaultSessionSync(
                     }
                     .onFailure { error ->
                         failed++
-                        val reason = error.localizedMessage
-                            ?.takeIf { it.isNotBlank() }
-                            ?: error.javaClass.simpleName
+                        val causeChain = generateSequence(error as Throwable?) { it.cause }
+                            .take(6)
+                            .joinToString(" <- ") { cause ->
+                                "${cause.javaClass.simpleName}:${cause.localizedMessage?.take(180) ?: "no-message"}"
+                            }
                         onDiagnostic(
-                            "Không khôi phục được phiên Vault …${sessionId.takeLast(8)}: $reason"
+                            "SYNC_TRACE import_failure session=${sessionId.takeLast(8)} " +
+                                "revision=${selected.revision} causeChain=$causeChain"
+                        )
+                        onDiagnostic(
+                            "Không khôi phục được phiên Vault …${sessionId.takeLast(8)}; " +
+                                "dữ liệu cục bộ hiện có được giữ nguyên."
                         )
                     }
             }
