@@ -26,7 +26,7 @@ internal class LongMeetingSpeakerReconciler(
     private var newIdentityCount = 0
     private var assignmentsWithoutEmbeddings = 0
     private var profileCreationCount = 0
-    private val scoreBands = linkedMapOf("ge70" to 0, "64_69" to 0, "58_63" to 0, "54_57" to 0, "48_53" to 0, "lt48" to 0)
+    private val scoreBands = linkedMapOf("noProfile" to 0, "ge70" to 0, "64_69" to 0, "58_63" to 0, "54_57" to 0, "48_53" to 0, "lt48" to 0)
     private val experimentCounts = linkedMapOf<String, Int>()
 
     /**
@@ -139,6 +139,7 @@ internal class LongMeetingSpeakerReconciler(
         } else {
             val score = singleSampleRanked.firstOrNull()?.second ?: -1f
             val band = when {
+                singleSampleRanked.isEmpty() -> "noProfile"
                 score >= 0.70f -> "ge70"
                 score >= 0.64f -> "64_69"
                 score >= 0.58f -> "58_63"
