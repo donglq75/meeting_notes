@@ -112,12 +112,44 @@ internal class VaultSessionSync(
             // ordered subsequence by stable transcript fields; never guess between
             // divergent edits. Preserve local-only raw text/voice features from either
             // compatible snapshot without uploading speaker embeddings to OneDrive.
-            var effectiveTranscript = mergeLocalTranscriptSnapshots(transcript, persistedTranscript)
-                ?: transcript.ifEmpty { persistedTranscript }.also {
-                    if (transcript.isNotEmpty() && persistedTranscript.isNotEmpty()) {
-                        onDiagnostic(
-                            "SYNC_TRACE transcript_snapshot_diverged caller=${transcript.size} persisted=${persistedTranscript.size}; giữ snapshot caller để tránh ghi đè nhánh sửa khác."
-                        )
+            val mergedTranscriptSnapshots = mergeLocalTranscriptSnapshots(transcript, persistedTranscript)
+            var effectiveTranscript = mergedTranscriptSnapshots
+                ?: if (transcript.isEmpty()) {
+                    persistedTranscript
+                } else if (persistedTranscript.isEmpty()) {
+                    transcript
+                } else {
+                    // Equal-sized but divergent snapshots must never silently prefer the
+                    // caller: it may be stale UI state while the durable draft contains
+                    // the user's latest edits (or vice versa). Use the acknowledged
+                    // fingerprint as the common ancestor and select the changed branch.
+                    val callerFingerprint = localMeta?.fingerprint?.let {
+                        sessionFingerprint(audio, effectiveWorkspace, transcript)
+                    }
+                    val persistedFingerprint = localMeta?.fingerprint?.let {
+                        sessionFingerprint(audio, effectiveWorkspace, persistedTranscript)
+                    }
+                    val callerMatchesAcknowledged = callerFingerprint != null &&
+                        callerFingerprint == localMeta?.fingerprint
+                    val persistedMatchesAcknowledged = persistedFingerprint != null &&
+                        persistedFingerprint == localMeta?.fingerprint
+                    onDiagnostic(
+                        "SYNC_TRACE transcript_snapshot_diverged session=${localMeta?.sessionId?.takeLast(8) ?: "unlinked"} " +
+                            "caller=${transcript.size} persisted=${persistedTranscript.size} " +
+                            "callerMatchesAck=$callerMatchesAcknowledged persistedMatchesAck=$persistedMatchesAcknowledged."
+                    )
+                    when {
+                        callerMatchesAcknowledged && !persistedMatchesAcknowledged -> persistedTranscript
+                        persistedMatchesAcknowledged && !callerMatchesAcknowledged -> transcript
+                        else -> {
+                            onDiagnostic(
+                                "SYNC_TRACE transcript_snapshot_conflict session=${localMeta?.sessionId?.takeLast(8) ?: "unlinked"}; " +
+                                    "không xác định được nhánh mới hơn, giữ nguyên dữ liệu và dừng upload."
+                            )
+                            throw IllegalStateException(
+                                "Hai bản transcript cục bộ khác nhau và không xác định được bản nào mới hơn; đã giữ nguyên cả hai để tránh mất dữ liệu."
+                            )
+                        }
                     }
                 }
             if (effectiveTranscript.size > transcript.size) {
