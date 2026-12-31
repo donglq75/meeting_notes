@@ -450,45 +450,52 @@ internal class VaultSessionSync(
                 // immediately for safe cleanup if a sibling request fails.
                 val uploadedChunkIds = java.util.concurrent.ConcurrentHashMap<Int, String>()
                 val plannedChunkIds = (0 until count).associateWith { newObjectId("c") }
-                val uploadResults = kotlinx.coroutines.supervisorScope {
-                    (0 until count).map { index ->
-                        async(Dispatchers.IO) {
-                            try {
-                                val from = index * CHUNK_BYTES
-                                val to = minOf(audio.size, from + CHUNK_BYTES)
-                                val plain = ByteArrayOutputStream(to - from + 16).also { buffer ->
-                                    DataOutputStream(buffer).use { out ->
-                                        out.write(CHUNK_MAGIC)
-                                        out.writeInt(index)
-                                        out.writeInt(count)
-                                        out.write(audio, from, to - from)
-                                    }
-                                }.toByteArray()
-                                val encrypted = try {
-                                    VaultCrypto.encryptObject(key, plain, CHUNK_AAD)
-                                } finally {
-                                    plain.fill(0)
-                                }
+                val batchSize = 3
+                var batchStart = 0
+                while (batchStart < count) {
+                    val batchEnd = minOf(count, batchStart + batchSize)
+                    val uploadResults = kotlinx.coroutines.supervisorScope {
+                        (batchStart until batchEnd).map { index ->
+                            async(Dispatchers.IO) {
                                 try {
-                                    provider.uploadObject(plannedChunkIds.getValue(index), encrypted)
-                                    uploadedChunkIds[index] = plannedChunkIds.getValue(index)
-                                    Result.success(index)
-                                } finally {
-                                    encrypted.fill(0)
+                                    val from = index * CHUNK_BYTES
+                                    val to = minOf(audio.size, from + CHUNK_BYTES)
+                                    val plain = ByteArrayOutputStream(to - from + 16).also { buffer ->
+                                        DataOutputStream(buffer).use { out ->
+                                            out.write(CHUNK_MAGIC)
+                                            out.writeInt(index)
+                                            out.writeInt(count)
+                                            out.write(audio, from, to - from)
+                                        }
+                                    }.toByteArray()
+                                    val encrypted = try {
+                                        VaultCrypto.encryptObject(key, plain, CHUNK_AAD)
+                                    } finally {
+                                        plain.fill(0)
+                                    }
+                                    try {
+                                        provider.uploadObject(plannedChunkIds.getValue(index), encrypted)
+                                        uploadedChunkIds[index] = plannedChunkIds.getValue(index)
+                                        Result.success(index)
+                                    } finally {
+                                        encrypted.fill(0)
+                                    }
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (failure: Exception) {
+                                    Result.failure<Int>(failure)
                                 }
-                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                throw cancelled
-                            } catch (failure: Exception) {
-                                Result.failure<Int>(failure)
                             }
-                        }
-                    }.awaitAll()
-                }
-                chunkIds.addAll(uploadedChunkIds.toSortedMap().values)
-                val failed = uploadResults.filter { it.isFailure }
-                if (failed.isNotEmpty()) {
-                    throw failed.first().exceptionOrNull()
-                        ?: IllegalStateException("Không tải lên được một chunk audio.")
+                        }.awaitAll()
+                    }
+                    chunkIds.clear()
+                    chunkIds.addAll(uploadedChunkIds.toSortedMap().values)
+                    val failed = uploadResults.filter { it.isFailure }
+                    if (failed.isNotEmpty()) {
+                        throw failed.first().exceptionOrNull()
+                            ?: IllegalStateException("Không tải lên được một chunk audio.")
+                    }
+                    batchStart = batchEnd
                 }
                 require(chunkIds.size == count) {
                     "Upload audio chưa đủ chunk; không tạo manifest thiếu dữ liệu."
