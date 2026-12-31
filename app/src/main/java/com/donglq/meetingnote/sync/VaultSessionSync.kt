@@ -2217,10 +2217,17 @@ internal class VaultSessionSync(
                     while (true) {
                         val read = source.read(buffer)
                         if (read < 0) break
-                        if (read == 0) continue
-                        target.write(buffer, 0, read)
-                        digest.update(buffer, 0, read)
-                        length += read.toLong()
+                        // InputStream implementations may legally return zero for a
+                        // non-empty buffer. Force progress rather than spinning forever.
+                        val bytesRead = if (read == 0) {
+                            val single = source.read()
+                            if (single < 0) break
+                            buffer[0] = single.toByte()
+                            1
+                        } else read
+                        target.write(buffer, 0, bytesRead)
+                        digest.update(buffer, 0, bytesRead)
+                        length += bytesRead.toLong()
                         require(length <= Int.MAX_VALUE.toLong()) {
                             "Bản ghi vượt quá giới hạn kích thước Vault hiện tại."
                         }
