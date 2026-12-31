@@ -979,16 +979,49 @@ internal class VaultSessionSync(
                     val localMeta = readSyncMetadata(canonical.audioUri)
                     var canonicalTranscript = readTranscriptDraft(canonical.audioUri)
                     var safeToConsolidate = true
-                    if (localMeta != null && selected.revision > localMeta.revision) {
+                    val remoteFingerprint = selected.manifest.optString("contentFingerprint")
+                    val equalRevisionFingerprintMismatch =
+                        localMeta != null &&
+                            selected.revision == localMeta.revision &&
+                            remoteFingerprint.isNotBlank() &&
+                            remoteFingerprint != localMeta.fingerprint
+                    val shouldRefreshLinked =
+                        localMeta != null && (
+                            selected.revision > localMeta.revision ||
+                                equalRevisionFingerprintMismatch
+                            )
+                    if (shouldRefreshLinked && localMeta != null) {
                         val currentFingerprint = fingerprintForLocalSession(canonical)
-                        val hasPendingLocalEdits = currentFingerprint != null &&
-                            localMeta.fingerprint != null && currentFingerprint != localMeta.fingerprint
+                        // A same-revision cloud mismatch is safe to apply only when the
+                        // local payload still matches its last acknowledged metadata.
+                        // If verification is unavailable, preserve the local copy.
+                        val hasPendingLocalEdits = currentFingerprint == null ||
+                            localMeta.fingerprint == null ||
+                            currentFingerprint != localMeta.fingerprint
                         if (hasPendingLocalEdits) {
                             safeToConsolidate = false
-                            onDiagnostic(
-                                "Giữ thay đổi cục bộ chưa upload của phiên …${sessionId.takeLast(8)}; không khôi phục đè revision OneDrive. Sẽ thử hợp nhất khi upload."
-                            )
+                            if (equalRevisionFingerprintMismatch) {
+                                conflicts++
+                                onDiagnostic(
+                                    "SYNC_TRACE equal_revision_fingerprint_conflict session=${sessionId.takeLast(8)} " +
+                                        "revision=${selected.revision} localVerified=${currentFingerprint != null} " +
+                                        "localMatchesAcknowledged=${currentFingerprint != null && localMeta.fingerprint != null && currentFingerprint == localMeta.fingerprint}; giữ nguyên hai phía."
+                                )
+                            } else {
+                                onDiagnostic(
+                                    "Giữ thay đổi cục bộ chưa upload của phiên …${sessionId.takeLast(8)}; không khôi phục đè revision OneDrive. Sẽ thử hợp nhất khi upload."
+                                )
+                            }
                         } else {
+                            onDiagnostic(
+                                if (equalRevisionFingerprintMismatch) {
+                                    "SYNC_TRACE equal_revision_fingerprint_refresh session=${sessionId.takeLast(8)} " +
+                                        "revision=${selected.revision}; local payload khớp metadata đã xác nhận, kiểm tra lại payload cloud."
+                                } else {
+                                    "SYNC_TRACE newer_revision_refresh session=${sessionId.takeLast(8)} " +
+                                        "localRevision=${localMeta.revision} remoteRevision=${selected.revision}."
+                                }
+                            )
                             onDiagnostic(
                                 "SYNC_TRACE refresh_start session=${sessionId.takeLast(8)} " +
                                     "localRevision=${localMeta.revision} remoteRevision=${selected.revision} " +
