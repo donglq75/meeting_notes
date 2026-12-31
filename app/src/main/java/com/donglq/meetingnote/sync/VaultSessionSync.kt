@@ -516,18 +516,16 @@ internal class VaultSessionSync(
                                 // Allocate the exact authenticated chunk frame once. The previous
                                 // stream-to-array path copied every 2 MB audio slice a second time
                                 // before AES-GCM encryption.
-                                val payload = audio.readRange(from.toLong(), to - from)
-                                val plain = try {
-                                    java.nio.ByteBuffer.allocate(CHUNK_MAGIC.size + 8 + payload.size)
-                                        .put(CHUNK_MAGIC)
-                                        .putInt(index)
-                                        .putInt(count)
-                                        .put(payload)
-                                        .array()
-                                } finally {
-                                    payload.fill(0)
-                                }
+                                val payloadSize = to - from
+                                val plain = java.nio.ByteBuffer.allocate(CHUNK_MAGIC.size + 8 + payloadSize)
+                                    .put(CHUNK_MAGIC)
+                                    .putInt(index)
+                                    .putInt(count)
+                                    .array()
                                 val encrypted = try {
+                                    // Read the payload straight into the authenticated frame;
+                                    // avoid a second 2 MB temporary array per in-flight chunk.
+                                    audio.readRangeInto(from.toLong(), plain, CHUNK_MAGIC.size + 8, payloadSize)
                                     VaultCrypto.encryptObject(key, plain, CHUNK_AAD)
                                 } finally {
                                     plain.fill(0)
@@ -2190,11 +2188,12 @@ internal class VaultSessionSync(
 
 
     private data class AudioSnapshot(val file: File, val length: Long, val audioFingerprint: String) {
-        fun readRange(offset: Long, byteCount: Int): ByteArray {
-            require(offset >= 0L && byteCount >= 0 && offset + byteCount <= length)
-            return java.io.RandomAccessFile(file, "r").use { input ->
+        fun readRangeInto(offset: Long, target: ByteArray, targetOffset: Int, byteCount: Int) {
+            require(offset >= 0L && targetOffset >= 0 && byteCount >= 0)
+            require(offset + byteCount <= length && targetOffset + byteCount <= target.size)
+            java.io.RandomAccessFile(file, "r").use { input ->
                 input.seek(offset)
-                ByteArray(byteCount).also(input::readFully)
+                input.readFully(target, targetOffset, byteCount)
             }
         }
     }
