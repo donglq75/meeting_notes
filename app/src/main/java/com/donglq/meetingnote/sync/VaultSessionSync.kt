@@ -296,12 +296,13 @@ internal class VaultSessionSync(
                     // A workspace-only divergence is mergeable: preserve local and every
                     // authenticated remote annotation. Audio and transcript must match
                     // byte-for-byte; otherwise stop rather than combine unrelated sessions.
-                    val localBreakdown = fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript)
+                    // Audio is immutable throughout this upload; reuse its initial component hash.
+                    val localAudioFingerprint = initialBreakdown.audioFingerprint
                     val verifiedHeads = highestHeads.map { item ->
                         item to inspectManifestPayload(item, key, provider, forceRecompute = true)
                     }
                     val incompatibleAudio = verifiedHeads.any { (_, remoteParts) ->
-                        remoteParts.audioFingerprint != localBreakdown.audioFingerprint
+                        remoteParts.audioFingerprint != localAudioFingerprint
                     }
                     if (incompatibleAudio) {
                         onDiagnostic(
@@ -401,7 +402,6 @@ internal class VaultSessionSync(
                         workspaceCandidates,
                         effectiveTranscript.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
                     )
-                    fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
                     onDiagnostic(
                         "Đã hợp nhất workspace và transcript tương thích từ ${remoteWorkspaces.size} bản Vault cho phiên …${localMeta.sessionId.takeLast(8)}; audio đều khớp."
                     )
@@ -602,7 +602,7 @@ internal class VaultSessionSync(
             WorkspaceMutationLedger.replace(app, audioUri.toString(), effectiveMutationEvents)
             onDiagnostic(
                 "SYNC_TRACE manifest_committed session=${sessionId.takeLast(8)} revision=$nextRevision " +
-                    "manifest=${manifestId.takeLast(8)} workspace=${fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript).workspaceFingerprint.take(12)} " +
+                    "manifest=${manifestId.takeLast(8)} workspace=${finalBreakdown.workspaceFingerprint.take(12)} " +
                     "items=${effectiveWorkspace.timedNotes.size + effectiveWorkspace.personalReviewNotes.size + effectiveWorkspace.segmentAnnotations.size + effectiveWorkspace.transcriptHighlights.size}"
             )
             committedRemoteManifest?.let { remote ->
