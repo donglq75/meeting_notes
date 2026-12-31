@@ -23,7 +23,7 @@ import kotlinx.coroutines.CancellationException
  */
 class OneDriveGraphStorageProvider(
     private val accessToken: suspend () -> String,
-    private val http: GraphHttpClient = UrlConnectionGraphHttpClient(),
+    private val http: GraphHttpClient = RetryingGraphHttpClient(UrlConnectionGraphHttpClient()),
     private val folderName: String = DEFAULT_FOLDER,
     private val onDiagnostic: (String) -> Unit = {},
     private val allowRequest: suspend () -> Boolean = { true }
@@ -341,10 +341,9 @@ class UrlConnectionGraphHttpClient : GraphHttpClient {
         contentType: String
     ): GraphHttpResponse = withContext(Dispatchers.IO) {
         require(url.startsWith("https://graph.microsoft.com/")) { "Chỉ cho phép Microsoft Graph HTTPS." }
-        // GET requests are safe to retry: mobile networks can reset TLS sockets
-        // while OneDrive streams an encrypted object. Never retry PUT/POST/DELETE
-        // here because their completion may be ambiguous after a connection loss.
-        val maxAttempts = if (method.equals("GET", ignoreCase = true)) 3 else 1
+        // Retry policy is centralized in RetryingGraphHttpClient so GET and
+        // idempotent same-object PUT requests share one bounded policy.
+        val maxAttempts = 1
         var lastFailure: IOException? = null
         for (attempt in 0 until maxAttempts) {
             val connection = (URL(url).openConnection() as HttpURLConnection).apply {
