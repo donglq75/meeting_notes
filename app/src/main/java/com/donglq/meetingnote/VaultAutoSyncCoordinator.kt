@@ -22,9 +22,9 @@ internal class VaultAutoSyncCoordinator(
     private val shouldContinueAutoSync: () -> Boolean,
     private val runOnMain: (() -> Unit) -> Unit
 ) {
-    private val app = context.applicationContext
+    private val app = context.app
 
-fun run(
+    fun run(
         onProgress: (String) -> Unit,
         onComplete: (Result<String>) -> Unit,
         forceManual: Boolean = false
@@ -43,7 +43,7 @@ fun run(
         }
         onProgress("Đang yêu cầu quyền truy cập Microsoft / OneDrive…")
         if (!VaultOperationCoordinator.tryAcquireActivityGate()) {
-            ActivityLog.record(applicationContext, "SYNC", "already_running", "WARN", syncOperationId)
+            ActivityLog.record(app, "SYNC", "already_running", "WARN", syncOperationId)
             // A previous catalog pass is still running. Do not publish a fake
             // "sync result" every 30 seconds: that overwrites the useful status
             // of the in-flight pass and makes a long scan look permanently stuck.
@@ -54,7 +54,7 @@ fun run(
         }
 
         ActivityLog.record(
-            applicationContext, "SYNC", "started", operationId = syncOperationId,
+            app, "SYNC", "started", operationId = syncOperationId,
             details = mapOf("source" to if (forceManual) "manual" else "automatic")
         )
         // MSAL callbacks are asynchronous and may never arrive (for example while
@@ -65,7 +65,7 @@ fun run(
         val tokenTimeout = Runnable {
             if (tokenRequestResolved.compareAndSet(false, true)) {
                 VaultOperationCoordinator.releaseActivityGate()
-                ActivityLog.record(applicationContext, "SYNC", "token_timeout", "ERROR", syncOperationId)
+                ActivityLog.record(app, "SYNC", "token_timeout", "ERROR", syncOperationId)
                 onComplete(Result.failure(
                     IllegalStateException("MSAL không phản hồi yêu cầu token sau 45 giây. Khóa AutoSync đã được giải phóng; hãy kiểm tra kết nối OneDrive.")
                 ))
@@ -81,7 +81,7 @@ fun run(
                 mainHandler.removeCallbacks(tokenTimeout)
 
                 tokenResult.onSuccess { token ->
-                    ActivityLog.record(applicationContext, "SYNC", "token_ready", operationId = syncOperationId)
+                    ActivityLog.record(app, "SYNC", "token_ready", operationId = syncOperationId)
                     if (!shouldContinueSync()) {
                         VaultOperationCoordinator.releaseActivityGate()
                         onProgress("Tự đồng bộ đã được tắt trong lúc chờ token; không truy cập OneDrive.")
@@ -93,14 +93,14 @@ fun run(
                         val result = runCatching {
                             if (!shouldContinueSync()) return@runCatching "Đã dừng đồng bộ vì Auto Sync đang tắt."
                             val sync = VaultSessionSync(
-                                applicationContext, { oneDriveAuthManager.acquireTokenSilently() },
+                                app, { authManager.acquireTokenSilently() },
                                 shouldContinueAutoSync = shouldContinueSync
                             ) { message ->
-                                runOnUiThread { onProgress("Vault: $message") }
+                                runOnMain { onProgress("Vault: $message") }
                             }
                             val imported = sync.importMissingRemoteSessions()
                             ActivityLog.record(
-                                applicationContext, "SYNC", "remote_catalog_loaded", operationId = syncOperationId,
+                                app, "SYNC", "remote_catalog_loaded", operationId = syncOperationId,
                                 details = mapOf(
                                     "resultCount" to imported.remoteSessions,
                                     "importedCount" to imported.imported,
@@ -108,9 +108,9 @@ fun run(
                                     "conflictCount" to imported.conflicts
                                 )
                             )
-                            runOnUiThread { onProgress("Đã đọc danh mục OneDrive: ${imported.remoteSessions} phiên. Đang đối chiếu dữ liệu cục bộ…") }
+                            runOnMain { onProgress("Đã đọc danh mục OneDrive: ${imported.remoteSessions} phiên. Đang đối chiếu dữ liệu cục bộ…") }
                             if (!shouldContinueSync()) return@runCatching "Đã dừng sau bước kiểm tra Vault vì Auto Sync đã tắt."
-                            val sessions = listSavedMeetingSessions(applicationContext)
+                            val sessions = listSavedMeetingSessions(app)
                             var uploaded = 0
                             var unchanged = 0
                             var deleted = 0
@@ -119,14 +119,14 @@ fun run(
                             var uploadFailed = 0
                             for ((index, session) in sessions.withIndex()) {
                                 if (!shouldContinueSync()) {
-                                    runOnUiThread { onProgress("Đã dừng trước khi xử lý phiên tiếp theo vì Auto Sync đã tắt.") }
+                                    runOnMain { onProgress("Đã dừng trước khi xử lý phiên tiếp theo vì Auto Sync đã tắt.") }
                                     break
                                 }
-                                runOnUiThread { onProgress("Đang kiểm tra / tải phiên cục bộ ${index + 1}/${sessions.size} lên Vault…") }
+                                runOnMain { onProgress("Đang kiểm tra / tải phiên cục bộ ${index + 1}/${sessions.size} lên Vault…") }
                                 val uri = Uri.parse(session.audioUri)
                                 val audio = AudioSelection(uri, session.audioName, null)
-                                val workspace = loadMeetingWorkspace(applicationContext, session.audioUri)
-                                val transcript = TranscriptDraftStore.load(applicationContext, audio).orEmpty()
+                                val workspace = loadMeetingWorkspace(app, session.audioUri)
+                                val transcript = TranscriptDraftStore.load(app, audio).orEmpty()
                                 val uploadResult = runCatching {
                                     sync.upload(uri, session.audioName, workspace, transcript)
                                 }
@@ -137,7 +137,7 @@ fun run(
                                         else -> uploaded++
                                     }
                                 }.onFailure { error ->
-                    ActivityLog.record(applicationContext, "SYNC", "token_failed", "ERROR", syncOperationId, error = error)
+                    ActivityLog.record(app, "SYNC", "token_failed", "ERROR", syncOperationId, error = error)
                                     val message = error.localizedMessage
                                         ?.takeIf { it.isNotBlank() }
                                         ?: error.javaClass.simpleName
@@ -146,12 +146,12 @@ fun run(
                                         message.contains("không khớp nhánh OneDrive", ignoreCase = true) ||
                                         message.contains("transcript có các đoạn sửa khác nhau", ignoreCase = true)) {
                                         conflicts++
-                                        runOnUiThread {
+                                        runOnMain {
                                             onProgress("Xung đột khi xử lý phiên cục bộ ${index + 1}/${sessions.size}: $message")
                                         }
                                     } else {
                                         uploadFailed++
-                                        runOnUiThread {
+                                        runOnMain {
                                             onProgress(
                                                 "Lỗi upload phiên cục bộ ${index + 1}/${sessions.size} " +
                                                     "(${error.javaClass.simpleName}): $message"
@@ -160,11 +160,11 @@ fun run(
                                     }
                                 }
                             }
-                            runOnUiThread { onProgress("Đã xử lý các phiên cục bộ. Đang tổng hợp kết quả đồng bộ…") }
-                            val localCount = listSavedMeetingSessions(applicationContext).size
+                            runOnMain { onProgress("Đã xử lý các phiên cục bộ. Đang tổng hợp kết quả đồng bộ…") }
+                            val localCount = listSavedMeetingSessions(app).size
                             val totalFailed = importFailed + uploadFailed
                             ActivityLog.record(
-                                applicationContext, "SYNC", "completed", if (totalFailed > 0 || conflicts > 0) "WARN" else "OK", syncOperationId,
+                                app, "SYNC", "completed", if (totalFailed > 0 || conflicts > 0) "WARN" else "OK", syncOperationId,
                                 details = mapOf(
                                     "resultCount" to imported.remoteSessions,
                                     "importedCount" to imported.imported,
@@ -178,7 +178,7 @@ fun run(
                             )
                             "Đồng bộ Vault: đã quét ${imported.remoteSessions} phiên trên OneDrive; nhận ${imported.imported} phiên mới; đã có ${imported.alreadyPresent}; tải lên/cập nhật $uploaded; đã khớp $unchanged; bỏ qua do đã xóa $deleted; xung đột $conflicts; lỗi nhập/cập nhật từ cloud $importFailed; lỗi upload cục bộ $uploadFailed. Tổng phiên cục bộ: $localCount."
                         }
-                        runOnUiThread {
+                        runOnMain {
                             try {
                                 onComplete(result)
                             } finally {
@@ -187,7 +187,7 @@ fun run(
                         }
                     }
                 }.onFailure { error ->
-                    runOnUiThread {
+                    runOnMain {
                         try {
                             onComplete(Result.failure(error))
                         } finally {
@@ -198,10 +198,10 @@ fun run(
             }
         } catch (error: Throwable) {
             mainHandler.removeCallbacks(tokenTimeout)
-            ActivityLog.record(applicationContext, "SYNC", "start_failed", "ERROR", syncOperationId, error = error)
+            ActivityLog.record(app, "SYNC", "start_failed", "ERROR", syncOperationId, error = error)
             if (tokenRequestResolved.compareAndSet(false, true)) {
                 VaultOperationCoordinator.releaseActivityGate()
-                runOnUiThread { onComplete(Result.failure(error)) }
+                runOnMain { onComplete(Result.failure(error)) }
             }
         }
     }
