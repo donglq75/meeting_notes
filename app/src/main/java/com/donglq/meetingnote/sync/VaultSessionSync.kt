@@ -981,7 +981,8 @@ internal class VaultSessionSync(
                     var safeToConsolidate = true
                     val remoteFingerprint = selected.manifest.optString("contentFingerprint")
                     val equalRevisionFingerprintMismatch =
-                        selected.revision == localMeta?.revision &&
+                        localMeta != null &&
+                            selected.revision == localMeta.revision &&
                             remoteFingerprint.isNotBlank() &&
                             remoteFingerprint != localMeta.fingerprint
                     val shouldRefreshLinked =
