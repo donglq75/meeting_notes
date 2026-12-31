@@ -804,11 +804,11 @@ internal class VaultSessionSync(
         // Preserve a selected SAF/MediaStore URI only when it still resolves to the
         // exact authenticated audio. A mismatch must fail closed rather than create a
         // second local record under a replacement URI.
-        val keepOriginalContentUri = preferredUri?.scheme == "content" && runCatching {
-            val localAudio = app.contentResolver.openInputStream(preferredUri)?.use { it.readBytes() }
-                ?: return@runCatching false
-            try { MessageDigest.isEqual(localAudio, audio) } finally { localAudio.fill(0) }
-        }.getOrDefault(false)
+        // Compare a linked content URI without materializing a second full-size
+        // audio array. Long recordings can be hundreds of MB; a bounded digest pass
+        // keeps restore peak memory independent of the local URI's file size.
+        val keepOriginalContentUri = preferredUri?.scheme == "content" &&
+            runCatching { contentUriMatchesAudio(preferredUri, audio) }.getOrDefault(false)
         if (preferredUri?.scheme == "content" && !keepOriginalContentUri) {
             audio.fill(0)
             throw SecurityException("URI audio đang liên kết không còn trỏ tới đúng bản ghi; giữ nguyên dữ liệu cục bộ, không tạo bản ghi thay thế.")
@@ -2141,6 +2141,43 @@ internal class VaultSessionSync(
                 resolveEquivalentHead(heads.filter { it.revision == highest }, key, provider)
                 highest > local.revision
             } finally { key.fill(0); provider.close() }
+        }
+    }
+
+    /**
+     * Constant-space comparison for an existing SAF/MediaStore recording.
+     * Hashes the stream in bounded reads and compares its digest to the authenticated
+     * restored bytes; never allocates another array proportional to recording length.
+     */
+    private fun contentUriMatchesAudio(uri: Uri, expectedAudio: ByteArray): Boolean {
+        val actualDigest = MessageDigest.getInstance("SHA-256")
+        val expectedDigest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        var totalBytes = 0L
+        try {
+            val input = app.contentResolver.openInputStream(uri) ?: return false
+            input.use { stream ->
+                while (true) {
+                    val count = stream.read(buffer)
+                    if (count < 0) break
+                    if (count == 0) continue
+                    totalBytes += count
+                    if (totalBytes > expectedAudio.size.toLong()) return false
+                    actualDigest.update(buffer, 0, count)
+                }
+            }
+            if (totalBytes != expectedAudio.size.toLong()) return false
+            expectedDigest.update(expectedAudio)
+            val actual = actualDigest.digest()
+            val expected = expectedDigest.digest()
+            return try {
+                MessageDigest.isEqual(actual, expected)
+            } finally {
+                actual.fill(0)
+                expected.fill(0)
+            }
+        } finally {
+            buffer.fill(0)
         }
     }
 
