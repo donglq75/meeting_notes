@@ -1223,16 +1223,11 @@ internal class VaultSessionSync(
                     val remotePayload = remotePayloadCache[metadata.sessionId] ?: inspectManifestPayload(
                         latest, key, provider, forceRecompute = true
                     ).also { remotePayloadCache[metadata.sessionId] = it }
-                    val audio = app.contentResolver.openInputStream(Uri.parse(session.audioUri))
-                        ?.use { it.readBytes() } ?: error("Không đọc được audio cục bộ.")
-                    val localPayload = try {
-                        fingerprintBreakdown(
-                            audio, loadMeetingWorkspace(app, session.audioUri),
-                            readTranscriptDraft(session.audioUri)
-                        )
-                    } finally {
-                        audio.fill(0)
-                    }
+                    val localPayload = fingerprintBreakdownForLocalUri(
+                        session.audioUri,
+                        loadMeetingWorkspace(app, session.audioUri),
+                        readTranscriptDraft(session.audioUri)
+                    )
                     val different = buildList {
                         if (localPayload.audioFingerprint != remotePayload.audioFingerprint) add("audio")
                         if (localPayload.workspaceFingerprint != remotePayload.workspaceFingerprint) add("workspace")
@@ -1328,21 +1323,19 @@ internal class VaultSessionSync(
             if (candidates.isEmpty()) continue
 
             val currentFingerprints = runCatching {
-                val audio = app.contentResolver.openInputStream(Uri.parse(session.audioUri))
-                    ?.use { it.readBytes() } ?: return@runCatching emptySet<String>()
-                try {
-                    val workspace = loadMeetingWorkspace(app, session.audioUri)
-                    val transcript = readTranscriptDraft(session.audioUri)
-                    setOf(
-                        sessionFingerprint(audio, workspace, transcript),
-                        // Preserve whole-note deletion behavior across the annotation-ID
-                        // migration: old tombstones may carry either historical serializer.
-                        sessionFingerprint(audio, workspace, transcript, preIdentityWorkspace = true),
-                        sessionFingerprint(audio, workspace, transcript, legacyWorkspaceOrder = true)
+                val workspace = loadMeetingWorkspace(app, session.audioUri)
+                val transcript = readTranscriptDraft(session.audioUri)
+                setOf(
+                    fingerprintForLocalUri(session.audioUri, workspace, transcript),
+                    // Preserve whole-note deletion behavior across the annotation-ID
+                    // migration: old tombstones may carry either historical serializer.
+                    fingerprintForLocalUri(
+                        session.audioUri, workspace, transcript, preIdentityWorkspace = true
+                    ),
+                    fingerprintForLocalUri(
+                        session.audioUri, workspace, transcript, legacyWorkspaceOrder = true
                     )
-                } finally {
-                    audio.fill(0)
-                }
+                )
             }.getOrDefault(emptySet())
 
             val actions = candidates.flatMap { tombstone ->
@@ -2323,6 +2316,51 @@ internal class VaultSessionSync(
         )
     }
 
+    /**
+     * Recompute a local session fingerprint directly from its content URI.
+     * Audio is streamed in bounded reads; only the small workspace JSON and transcript
+     * metadata are materialized. This is used by diagnostics/import reconciliation,
+     * not just the upload staging path.
+     */
+    private fun fingerprintBreakdownForLocalUri(
+        audioUri: String,
+        workspace: MeetingWorkspace,
+        transcript: List<TranscriptSegment>,
+        legacyWorkspaceOrder: Boolean = false,
+        preIdentityWorkspace: Boolean = false
+    ): FingerprintBreakdown {
+        val workspaceBytes = (when {
+            legacyWorkspaceOrder -> workspaceToLegacyJson(workspace)
+            preIdentityWorkspace -> workspaceToPreIdentityJson(workspace)
+            else -> workspaceToJson(workspace)
+        }).toString().toByteArray(Charsets.UTF_8)
+        val input = app.contentResolver.openInputStream(Uri.parse(audioUri))
+            ?: error("Không đọc được audio cục bộ.")
+        return try {
+            val digests = input.use {
+                computeStreamingSessionFingerprint(it, workspaceBytes, transcript)
+            }
+            FingerprintBreakdown(
+                digests.combinedFingerprint,
+                digests.audioFingerprint,
+                digests.workspaceFingerprint,
+                digests.transcriptFingerprint
+            )
+        } finally {
+            workspaceBytes.fill(0)
+        }
+    }
+
+    private fun fingerprintForLocalUri(
+        audioUri: String,
+        workspace: MeetingWorkspace,
+        transcript: List<TranscriptSegment>,
+        legacyWorkspaceOrder: Boolean = false,
+        preIdentityWorkspace: Boolean = false
+    ): String = fingerprintBreakdownForLocalUri(
+        audioUri, workspace, transcript, legacyWorkspaceOrder, preIdentityWorkspace
+    ).combinedFingerprint
+
     private fun sessionFingerprint(
         audio: ByteArray,
         workspace: MeetingWorkspace,
@@ -2397,20 +2435,14 @@ internal class VaultSessionSync(
         val deletedAt: Long
     )
 
-    private fun fingerprintForLocalSession(session: com.donglq.meetingnote.SavedMeetingSession): String? {
-        val audio = runCatching {
-            app.contentResolver.openInputStream(Uri.parse(session.audioUri))?.use { it.readBytes() }
-        }.getOrNull() ?: return null
-        return try {
-            val workspace = loadMeetingWorkspace(app, session.audioUri)
-            val transcript = readTranscriptDraft(session.audioUri)
-            sessionFingerprint(audio, workspace, transcript)
-        } catch (_: Exception) {
-            null
-        } finally {
-            audio.fill(0)
-        }
-    }
+    private fun fingerprintForLocalSession(session: com.donglq.meetingnote.SavedMeetingSession): String? =
+        runCatching {
+            fingerprintForLocalUri(
+                session.audioUri,
+                loadMeetingWorkspace(app, session.audioUri),
+                readTranscriptDraft(session.audioUri)
+            )
+        }.getOrNull()
 
     /** Computes the note-level duplicate key from the current workspace, never stale sync metadata. */
     private fun exactDuplicateKeyForLocal(session: com.donglq.meetingnote.SavedMeetingSession): String? {
