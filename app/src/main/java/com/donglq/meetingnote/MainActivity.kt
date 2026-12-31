@@ -2184,6 +2184,22 @@ private fun MeetingNoteHome(
                 DropdownMenu(expanded = showAppMenu, onDismissRequest = { showAppMenu = false }) {
                     DropdownMenuItem(text = { Text("Làm việc") }, onClick = { showAppMenu = false; activeWorkspacePage = "workspace" })
                     DropdownMenuItem(text = { Text("Ghi âm & ASR") }, onClick = { showAppMenu = false; activeWorkspacePage = "asr" })
+                    DropdownMenuItem(
+                        text = { Text("Xuất audio nội dung chính") },
+                        enabled = selectedAudio != null && !isRecording && !isRecordingPaused && meetingNotes.isNotBlank() && !isRecognizing,
+                        onClick = {
+                            showAppMenu = false
+                            val audio = selectedAudio ?: return@DropdownMenuItem
+                            val ranges = resolveAudioExcerptRanges(meetingNotes, transcriptText, transcriptHighlights, transcriptSegments)
+                            if (ranges.isEmpty()) {
+                                audioExcerptStatus = "Chưa xác định được timestamp cho nội dung chính. Hãy chạy ASR và highlight đoạn nguồn trước."
+                            } else {
+                                pendingAudioExcerptRanges = ranges
+                                audioExcerptStatus = null
+                                audioExcerptExporter.launch("MeetingNote_NoI_Dung_Chinh.m4a")
+                            }
+                        }
+                    )
                     DropdownMenuItem(text = { Text("Học ASR") }, onClick = { showAppMenu = false; activeWorkspacePage = "learning" })
                     DropdownMenuItem(text = { Text("Nhật ký hoạt động") }, onClick = { showAppMenu = false; activeWorkspacePage = "logs" })
                     Divider()
@@ -2379,17 +2395,6 @@ private fun MeetingNoteHome(
             }, modifier = Modifier.widthIn(min = 64.dp), enabled = selectedAudio != null && !isRecording && !isRecordingPaused && !isRecognizing) {
                 Text("ASR", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge,
                     maxLines = 1, softWrap = false)
-            }
-            IconButton(onClick = {
-                val audio = selectedAudio ?: return@IconButton
-                val ranges = resolveAudioExcerptRanges(meetingNotes, transcriptText, transcriptHighlights, transcriptSegments)
-                if (ranges.isEmpty()) audioExcerptStatus = "Chưa xác định được timestamp cho nội dung chính. Hãy chạy ASR và highlight đoạn nguồn trước."
-                else {
-                    pendingAudioExcerptRanges = ranges; audioExcerptStatus = null
-                    audioExcerptExporter.launch("MeetingNote_NoI_Dung_Chinh.m4a")
-                }
-            }, enabled = selectedAudio != null && !isRecording && !isRecordingPaused && meetingNotes.isNotBlank() && !isRecognizing) {
-                Icon(Icons.Default.Save, contentDescription = "Tạo bản âm thanh nội dung chính")
             }
         }
         if (activeWorkspacePage == "asr") {
