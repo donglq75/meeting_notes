@@ -380,7 +380,7 @@ class MainActivity : ComponentActivity() {
                                 val uri = Uri.parse(session.audioUri)
                                 val audio = AudioSelection(uri, session.audioName, null)
                                 val workspace = loadMeetingWorkspace(applicationContext, session.audioUri)
-                                val transcript = loadTranscriptDraft(applicationContext, audio).orEmpty()
+                                val transcript = TranscriptDraftStore.load(applicationContext, audio).orEmpty()
                                 val uploadResult = runCatching {
                                     sync.upload(uri, session.audioName, workspace, transcript)
                                 }
@@ -1084,7 +1084,7 @@ private fun MeetingNoteHome(
                         runCatching {
                             saveMeetingWorkspace(context, audio.uri.toString(), workspace)
                             if (transcriptSnapshot.isNotEmpty()) {
-                                saveTranscriptDraft(context, audio, transcriptSnapshot)
+                                TranscriptDraftStore.save(context, audio, transcriptSnapshot)
                             }
                         }
                     }
@@ -1145,7 +1145,7 @@ private fun MeetingNoteHome(
                         if (segment != null) {
                             markSessionEdited()
                             transcriptSegments = transcriptSegments + segment
-                            withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, transcriptSegments) }
+                            withContext(Dispatchers.IO) { TranscriptDraftStore.save(context, audio, transcriptSegments) }
                             transcriptStatus = "Phụ đề trực tiếp · ${transcriptSegments.size} đoạn · ${offset / 32_000}s âm thanh đã xử lý"
                         }
                     }
@@ -1170,7 +1170,7 @@ private fun MeetingNoteHome(
                     if (segment != null) {
                         markSessionEdited()
                         transcriptSegments = transcriptSegments + segment
-                            withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, transcriptSegments) }
+                            withContext(Dispatchers.IO) { TranscriptDraftStore.save(context, audio, transcriptSegments) }
                     }
                     available = RecordingService.capturedPcmBytes()
                 }
@@ -1188,12 +1188,12 @@ private fun MeetingNoteHome(
                         if (segment != null) {
                             markSessionEdited()
                             transcriptSegments = transcriptSegments + segment
-                            withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, transcriptSegments) }
+                            withContext(Dispatchers.IO) { TranscriptDraftStore.save(context, audio, transcriptSegments) }
                         }
                     }
                 }
                 withContext(Dispatchers.IO) {
-                    saveTranscriptDraft(context, audio, transcriptSegments)
+                    TranscriptDraftStore.save(context, audio, transcriptSegments)
                 }
                 ActivityLog.record(context, "ASR_LIVE", "finished", operationId = liveOperationId,
                     details = mapOf("processedBytes" to offset, "segmentCount" to transcriptSegments.size))
@@ -1281,7 +1281,7 @@ private fun MeetingNoteHome(
 
         val loaded = try {
             withContext(Dispatchers.IO) {
-                loadMeetingWorkspace(context, audioKey) to loadTranscriptDraft(context, audio)
+                loadMeetingWorkspace(context, audioKey) to TranscriptDraftStore.load(context, audio)
             }
         } catch (error: Exception) {
             ActivityLog.record(context, "SESSION", "open_failed", "ERROR", openOperationId, error = error)
@@ -1390,7 +1390,7 @@ private fun MeetingNoteHome(
         if (audio != null && segments.isNotEmpty()) {
             delay(700)
             runCatching {
-                withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, segments) }
+                withContext(Dispatchers.IO) { TranscriptDraftStore.save(context, audio, segments) }
             }
         }
     }
@@ -1722,7 +1722,7 @@ private fun MeetingNoteHome(
             scope.launch {
                 withContext(Dispatchers.IO) {
                     SpeakerProfileStore.recordConfirmedAssignments(context, updated.subList(run.startIndex, run.endExclusive))
-                    if (audio != null) saveTranscriptDraft(context, audio, updated)
+                    if (audio != null) TranscriptDraftStore.save(context, audio, updated)
                 }
             }
         }
@@ -1833,7 +1833,7 @@ private fun MeetingNoteHome(
                                         context,
                                         updated.subList(splitRun.startIndex, splitRun.endExclusive)
                                     )
-                                    if (audio != null) saveTranscriptDraft(context, audio, updated)
+                                    if (audio != null) TranscriptDraftStore.save(context, audio, updated)
                                 }
                             }
                             speakerSplitRunStart = null
@@ -1954,7 +1954,7 @@ private fun MeetingNoteHome(
                                 val audio = selectedAudio
                                 scope.launch {
                                     withContext(Dispatchers.IO) {
-                                        if (audio != null) saveTranscriptDraft(context, audio, updated)
+                                        if (audio != null) TranscriptDraftStore.save(context, audio, updated)
                                     }
                                 }
                                 manualSplitSegmentIndex = null
@@ -2308,7 +2308,7 @@ private fun MeetingNoteHome(
                         withContext(Dispatchers.IO) {
                             saveMeetingWorkspace(context, currentAudio.uri.toString(),
                                 MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, deletedAnnotationIds))
-                            if (transcriptSegments.isNotEmpty()) saveTranscriptDraft(context, currentAudio, transcriptSegments)
+                            if (transcriptSegments.isNotEmpty()) TranscriptDraftStore.save(context, currentAudio, transcriptSegments)
                         }
                     }
                     savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
@@ -2495,7 +2495,7 @@ private fun MeetingNoteHome(
                                 personalReviewNotes = rebasedPersonalNotes
                                 transcriptSegments = result.segments
                                 transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(regeneratedText, rebasedHighlights))
-                                withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
+                                withContext(Dispatchers.IO) { TranscriptDraftStore.save(context, audio, result.segments) }
                                 transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng."
                                     else "Hoàn tất · ${result.segments.size} đoạn"
                                 ActivityLog.record(
@@ -2511,7 +2511,7 @@ private fun MeetingNoteHome(
                                 // the result against its original audio/workspace, never the
                                 // currently displayed meeting.
                                 withContext(Dispatchers.IO) {
-                                    saveTranscriptDraft(context, audio, result.segments)
+                                    TranscriptDraftStore.save(context, audio, result.segments)
                                     val oldWorkspace = loadMeetingWorkspace(context, targetAudioUri)
                                     saveMeetingWorkspace(
                                         context, targetAudioUri,
@@ -2801,7 +2801,7 @@ private fun MeetingNoteHome(
                             runCatching {
                                 withContext(Dispatchers.IO) {
                                     val audio = selectedAudio
-                                    if (segmentChanged && audio != null) saveTranscriptDraft(context, audio, correctedSegments)
+                                    if (segmentChanged && audio != null) TranscriptDraftStore.save(context, audio, correctedSegments)
                                     if (source.isNotBlank() && replacement.isNotBlank()) {
                                         AsrLearningStore.recordCorrection(context, source, replacement)
                                     } else {
@@ -3602,105 +3602,6 @@ private fun VaultSetupDialog(onDismiss: () -> Unit) {
         }
     )
 }
-
-private fun transcriptDraftFile(context: android.content.Context, audio: AudioSelection): File {
-    val key = MessageDigest.getInstance("SHA-256")
-        .digest(audio.uri.toString().toByteArray(Charsets.UTF_8))
-        .take(12)
-        .joinToString("") { "%02x".format(it) }
-    return File(File(context.filesDir, "transcripts").apply { mkdirs() }, "draft_" + key + ".json")
-}
-
-private fun saveTranscriptDraft(context: android.content.Context, audio: AudioSelection, segments: List<TranscriptSegment>) {
-    val file = transcriptDraftFile(context, audio)
-    val existingCreatedAt = runCatching {
-        if (file.isFile) JSONObject(readAtomicText(file)).optLong("createdAt", 0L) else 0L
-    }.getOrDefault(0L)
-    val createdAt = existingCreatedAt.takeIf { it > 0L }
-        ?: meetingCreatedAt(audio.name, audio.uri.toString()).takeIf { it > 0L }
-        ?: System.currentTimeMillis()
-    val root = JSONObject()
-        .put("audioUri", audio.uri.toString())
-        .put("audioName", audio.name)
-        .put("createdAt", createdAt)
-        .put("originalText", formatTranscriptSegments(segments))
-        .put("segments", JSONArray().apply {
-            segments.forEach { segment ->
-                put(JSONObject()
-                    .put("startMs", segment.startMs)
-                    .put("endMs", segment.endMs)
-                    .put("text", segment.text)
-                    .put("speakerId", segment.speakerId)
-                    .put("rawText", segment.rawText)
-                    .put("speakerEmbedding", segment.speakerEmbedding?.let { vector -> JSONArray().apply { vector.forEach { put(it.toDouble()) } } }))
-            }
-        })
-    val serialized = root.toString()
-    if (!file.isFile || runCatching { readAtomicText(file) }.getOrNull() != serialized) {
-        writeAtomicText(file, serialized)
-        ActivityLog.record(
-            context, "TRANSCRIPT", "draft_saved",
-            details = mapOf(
-                "segmentCount" to segments.size,
-                "textChars" to formatTranscriptSegments(segments).length,
-                "bytes" to file.length()
-            )
-        )
-    }
-}
-
-private fun loadTranscriptDraft(context: android.content.Context, audio: AudioSelection): List<TranscriptSegment>? {
-    val file = transcriptDraftFile(context, audio)
-    if (!file.isFile) {
-        ActivityLog.record(
-            context, "TRANSCRIPT", "draft_missing", "WARN",
-            details = mapOf("uriScheme" to audio.uri.scheme)
-        )
-        return null
-    }
-    return try {
-        val root = JSONObject(readAtomicText(file))
-        if (root.optString("audioUri") != audio.uri.toString()) {
-            ActivityLog.record(context, "TRANSCRIPT", "draft_uri_mismatch", "WARN")
-            return null
-        }
-        val items = root.optJSONArray("segments")
-        if (items == null) {
-            ActivityLog.record(context, "TRANSCRIPT", "draft_segments_missing", "WARN")
-            return null
-        }
-        val segments = buildList {
-            for (index in 0 until items.length()) {
-                val item = items.optJSONObject(index) ?: continue
-                add(TranscriptSegment(
-                    startMs = item.optLong("startMs"),
-                    endMs = item.optLong("endMs"),
-                    text = item.optString("text"),
-                    speakerId = item.optString("speakerId").takeIf { it.isNotBlank() },
-                    rawText = item.optString("rawText").takeIf { it.isNotBlank() },
-                    speakerEmbedding = item.optJSONArray("speakerEmbedding")?.let { vector ->
-                        buildList { for (vectorIndex in 0 until vector.length()) add(vector.optDouble(vectorIndex).toFloat()) }
-                    }
-                ))
-            }
-        }
-        ActivityLog.record(
-            context, "TRANSCRIPT", "draft_loaded",
-            if (segments.isEmpty()) "WARN" else "OK",
-            details = mapOf(
-                "segmentCount" to segments.size,
-                "textChars" to formatTranscriptSegments(segments).length,
-                "bytes" to file.length()
-            )
-        )
-        segments
-    } catch (error: Exception) {
-        ActivityLog.record(context, "TRANSCRIPT", "draft_load_failed", "ERROR", error = error)
-        null
-    }
-}
-
-
 
 /** Removes markup beneath a new stroke, preserving any non-covered left/right fragments. */
 internal fun eraseMarkupRange(
