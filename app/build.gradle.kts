@@ -45,6 +45,10 @@ android {
             signingConfig = signingConfigs.getByName("meetingNoteDebug")
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            // Ship a compact test APK: exercise the same R8 rules used by release.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 
