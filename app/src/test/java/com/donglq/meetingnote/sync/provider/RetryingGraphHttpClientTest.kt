@@ -34,8 +34,8 @@ class RetryingGraphHttpClientTest {
         assertEquals(2, calls.size)
         assertEquals(calls[0].first, calls[1].first)
         assertEquals(calls[0].second, calls[1].second)
-        assertArrayEquals(ciphertext, calls[0].third)
-        assertArrayEquals(ciphertext, calls[1].third)
+        assertArrayEquals(ciphertext, calls[0].third!!)
+        assertArrayEquals(ciphertext, calls[1].third!!)
     }
 
     @Test
