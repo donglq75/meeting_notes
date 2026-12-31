@@ -660,40 +660,62 @@ internal class VaultSessionSync(
         // ByteArrayOutputStream, multiplying peak memory for long recordings.
         val audio = ByteArray(audioLength)
         val seen = BooleanArray(ids.length())
+        val chunkIds = (0 until ids.length()).map { ids.getString(it) }
+        require(chunkIds.distinct().size == chunkIds.size) {
+            "Manifest chứa ID chunk audio trùng lặp."
+        }
+        val completedChunks = AtomicInteger(0)
+        val progressLock = Any()
         try {
-            for (i in 0 until ids.length()) {
-                val id = ids.getString(i)
-                val encrypted = provider.downloadObject(id)
-                val plain = try {
-                    VaultCrypto.decryptObject(key, encrypted, CHUNK_AAD)
-                } finally {
-                    encrypted.fill(0)
-                }
-                try {
-                    val input = java.io.DataInputStream(plain.inputStream())
-                    val magic = ByteArray(CHUNK_MAGIC.size).also(input::readFully)
-                    require(magic.contentEquals(CHUNK_MAGIC)) { "Chunk audio không hợp lệ." }
-                    val index = input.readInt()
-                    val total = input.readInt()
-                    require(total == ids.length() && index in seen.indices && !seen[index]) {
-                        "Thứ tự chunk audio không hợp lệ."
+            // Keep at most three encrypted/decrypted chunks in flight. Each worker
+            // validates its authenticated index and writes only that chunk's disjoint
+            // range into the final buffer; plaintext is zeroed before releasing a slot.
+            val downloadSlots = Semaphore(3)
+            coroutineScope {
+                chunkIds.map { id ->
+                    async(Dispatchers.IO) {
+                        downloadSlots.withPermit {
+                            val encrypted = provider.downloadObject(id)
+                            val plain = try {
+                                VaultCrypto.decryptObject(key, encrypted, CHUNK_AAD)
+                            } finally {
+                                encrypted.fill(0)
+                            }
+                            try {
+                                val input = java.io.DataInputStream(plain.inputStream())
+                                val magic = ByteArray(CHUNK_MAGIC.size).also(input::readFully)
+                                require(magic.contentEquals(CHUNK_MAGIC)) { "Chunk audio không hợp lệ." }
+                                val index = input.readInt()
+                                val total = input.readInt()
+                                require(total == ids.length() && index in seen.indices) {
+                                    "Thứ tự chunk audio không hợp lệ."
+                                }
+                                val offset = index * CHUNK_BYTES
+                                val expectedPartLength = minOf(CHUNK_BYTES, audioLength - offset)
+                                require(expectedPartLength > 0 && input.available() == expectedPartLength) {
+                                    "Kích thước chunk audio không hợp lệ."
+                                }
+                                // Guard duplicate authenticated indexes and their writes.
+                                synchronized(seen) {
+                                    require(!seen[index]) { "Chunk audio bị lặp chỉ số." }
+                                    input.readFully(audio, offset, expectedPartLength)
+                                    seen[index] = true
+                                }
+                            } finally {
+                                plain.fill(0)
+                            }
+                            val done = completedChunks.incrementAndGet()
+                            if (done == 1 || done % 10 == 0 || done == chunkIds.size) {
+                                synchronized(progressLock) {
+                                    onDiagnostic(
+                                        "SYNC_TRACE restore_audio_progress session=${sessionId.takeLast(8)} " +
+                                            "revision=$revision chunks=$done/${chunkIds.size}"
+                                    )
+                                }
+                            }
+                        }
                     }
-                    val offset = index * CHUNK_BYTES
-                    val expectedPartLength = minOf(CHUNK_BYTES, audioLength - offset)
-                    require(expectedPartLength > 0 && input.available() == expectedPartLength) {
-                        "Kích thước chunk audio không hợp lệ."
-                    }
-                    input.readFully(audio, offset, expectedPartLength)
-                    seen[index] = true
-                } finally {
-                    plain.fill(0)
-                }
-                if (i == 0 || (i + 1) % 10 == 0 || i + 1 == ids.length()) {
-                    onDiagnostic(
-                        "SYNC_TRACE restore_audio_progress session=${sessionId.takeLast(8)} " +
-                            "revision=$revision chunks=${i + 1}/${ids.length()}"
-                    )
-                }
+                }.awaitAll()
             }
             require(seen.all { it }) { "Phiên họp còn thiếu một phần audio." }
         } catch (error: Throwable) {
