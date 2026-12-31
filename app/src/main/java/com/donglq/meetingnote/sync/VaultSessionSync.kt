@@ -444,26 +444,63 @@ internal class VaultSessionSync(
                 }
             }
             val count = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
-            if (!reusedAudioChunks) for (index in 0 until count) {
-                val from = index * CHUNK_BYTES
-                val to = minOf(audio.size, from + CHUNK_BYTES)
-                val plain = ByteArrayOutputStream(to - from + 16).also { buffer ->
-                    DataOutputStream(buffer).use { out ->
-                        out.write(CHUNK_MAGIC)
-                        out.writeInt(index)
-                        out.writeInt(count)
-                        out.write(audio, from, to - from)
+            if (!reusedAudioChunks) {
+                // Upload a small bounded window in parallel. Keep IDs indexed so the
+                // manifest order is deterministic, and record each confirmed upload
+                // immediately for safe cleanup if a sibling request fails.
+                val uploadedChunkIds = java.util.concurrent.ConcurrentHashMap<Int, String>()
+                val plannedChunkIds = (0 until count).associateWith { newObjectId("c") }
+                val batchSize = 3
+                var batchStart = 0
+                while (batchStart < count) {
+                    val batchEnd = minOf(count, batchStart + batchSize)
+                    val uploadResults = kotlinx.coroutines.supervisorScope {
+                        (batchStart until batchEnd).map { index ->
+                            async(Dispatchers.IO) {
+                                try {
+                                    val from = index * CHUNK_BYTES
+                                    val to = minOf(audio.size, from + CHUNK_BYTES)
+                                    val plain = ByteArrayOutputStream(to - from + 16).also { buffer ->
+                                        DataOutputStream(buffer).use { out ->
+                                            out.write(CHUNK_MAGIC)
+                                            out.writeInt(index)
+                                            out.writeInt(count)
+                                            out.write(audio, from, to - from)
+                                        }
+                                    }.toByteArray()
+                                    val encrypted = try {
+                                        VaultCrypto.encryptObject(key, plain, CHUNK_AAD)
+                                    } finally {
+                                        plain.fill(0)
+                                    }
+                                    try {
+                                        provider.uploadObject(plannedChunkIds.getValue(index), encrypted)
+                                        uploadedChunkIds[index] = plannedChunkIds.getValue(index)
+                                        Result.success(index)
+                                    } finally {
+                                        encrypted.fill(0)
+                                    }
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (failure: Exception) {
+                                    Result.failure<Int>(failure)
+                                }
+                            }
+                        }.awaitAll()
                     }
-                }.toByteArray()
-                val encrypted = VaultCrypto.encryptObject(key, plain, CHUNK_AAD)
-                plain.fill(0)
-                val id = newObjectId("c")
-                try {
-                    provider.uploadObject(id, encrypted)
-                    chunkIds += id
-                } finally {
-                    encrypted.fill(0)
+                    chunkIds.clear()
+                    chunkIds.addAll(uploadedChunkIds.toSortedMap().values)
+                    val failed = uploadResults.filter { it.isFailure }
+                    if (failed.isNotEmpty()) {
+                        throw failed.first().exceptionOrNull()
+                            ?: IllegalStateException("Không tải lên được một chunk audio.")
+                    }
+                    batchStart = batchEnd
                 }
+                require(chunkIds.size == count) {
+                    "Upload audio chưa đủ chunk; không tạo manifest thiếu dữ liệu."
+                }
+                onDiagnostic("SYNC_TRACE upload_audio_chunks_complete chunks=${chunkIds.size}/$count concurrency=3")
             }
 
             val manifest = JSONObject()
@@ -638,39 +675,60 @@ internal class VaultSessionSync(
         val audio = ByteArray(audioLength)
         val seen = BooleanArray(ids.length())
         try {
-            for (i in 0 until ids.length()) {
-                val id = ids.getString(i)
-                val encrypted = provider.downloadObject(id)
-                val plain = try {
-                    VaultCrypto.decryptObject(key, encrypted, CHUNK_AAD)
-                } finally {
-                    encrypted.fill(0)
+            // Download/decrypt in batches of three. Each batch is bounded in memory;
+            // plaintext parts are copied into the final buffer in authenticated index
+            // order and zeroed immediately, rather than retaining the whole recording.
+            val batchSize = 3
+            var completed = 0
+            var batchStart = 0
+            while (batchStart < ids.length()) {
+                val batchEnd = minOf(ids.length(), batchStart + batchSize)
+                val parts = coroutineScope {
+                    (batchStart until batchEnd).map { requestedIndex ->
+                        async(Dispatchers.IO) {
+                            val encrypted = provider.downloadObject(ids.getString(requestedIndex))
+                            val plain = try {
+                                VaultCrypto.decryptObject(key, encrypted, CHUNK_AAD)
+                            } finally {
+                                encrypted.fill(0)
+                            }
+                            try {
+                                val input = java.io.DataInputStream(plain.inputStream())
+                                val magic = ByteArray(CHUNK_MAGIC.size).also(input::readFully)
+                                require(magic.contentEquals(CHUNK_MAGIC)) { "Chunk audio không hợp lệ." }
+                                val index = input.readInt()
+                                val total = input.readInt()
+                                require(total == ids.length() && index == requestedIndex && index in seen.indices) {
+                                    "Thứ tự chunk audio không hợp lệ."
+                                }
+                                val offset = index * CHUNK_BYTES
+                                val expectedPartLength = minOf(CHUNK_BYTES, audioLength - offset)
+                                require(expectedPartLength > 0 && input.available() == expectedPartLength) {
+                                    "Kích thước chunk audio không hợp lệ."
+                                }
+                                ByteArray(expectedPartLength).also(input::readFully).let { index to it }
+                            } finally {
+                                plain.fill(0)
+                            }
+                        }
+                    }.awaitAll()
                 }
-                try {
-                    val input = java.io.DataInputStream(plain.inputStream())
-                    val magic = ByteArray(CHUNK_MAGIC.size).also(input::readFully)
-                    require(magic.contentEquals(CHUNK_MAGIC)) { "Chunk audio không hợp lệ." }
-                    val index = input.readInt()
-                    val total = input.readInt()
-                    require(total == ids.length() && index in seen.indices && !seen[index]) {
-                        "Thứ tự chunk audio không hợp lệ."
+                for ((index, part) in parts.sortedBy { it.first }) {
+                    try {
+                        require(!seen[index]) { "Chunk audio bị lặp." }
+                        val offset = index * CHUNK_BYTES
+                        part.copyInto(audio, destinationOffset = offset)
+                        seen[index] = true
+                        completed++
+                    } finally {
+                        part.fill(0)
                     }
-                    val offset = index * CHUNK_BYTES
-                    val expectedPartLength = minOf(CHUNK_BYTES, audioLength - offset)
-                    require(expectedPartLength > 0 && input.available() == expectedPartLength) {
-                        "Kích thước chunk audio không hợp lệ."
-                    }
-                    input.readFully(audio, offset, expectedPartLength)
-                    seen[index] = true
-                } finally {
-                    plain.fill(0)
                 }
-                if (i == 0 || (i + 1) % 10 == 0 || i + 1 == ids.length()) {
-                    onDiagnostic(
-                        "SYNC_TRACE restore_audio_progress session=${sessionId.takeLast(8)} " +
-                            "revision=$revision chunks=${i + 1}/${ids.length()}"
-                    )
-                }
+                batchStart = batchEnd
+                onDiagnostic(
+                    "SYNC_TRACE restore_audio_progress session=${sessionId.takeLast(8)} " +
+                        "revision=$revision chunks=$completed/${ids.length()} concurrency=$batchSize"
+                )
             }
             require(seen.all { it }) { "Phiên họp còn thiếu một phần audio." }
         } catch (error: Throwable) {
