@@ -22,7 +22,7 @@ internal class VaultAutoSyncCoordinator(
     private val shouldContinueAutoSync: () -> Boolean,
     private val runOnMain: (() -> Unit) -> Unit
 ) {
-    private val app = context.app
+    private val app = context.applicationContext
 
     fun run(
         onProgress: (String) -> Unit,
