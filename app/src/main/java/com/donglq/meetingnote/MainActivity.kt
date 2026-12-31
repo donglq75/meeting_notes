@@ -3603,60 +3603,6 @@ private fun VaultSetupDialog(onDismiss: () -> Unit) {
     )
 }
 
-private fun resolveAudioExcerptRanges(
-    notes: String,
-    transcript: String,
-    highlights: List<TranscriptHighlight>,
-    segments: List<TranscriptSegment>
-): List<AudioExcerptRange> {
-    if (notes.isBlank() || transcript.isBlank() || highlights.isEmpty() || segments.isEmpty()) return emptyList()
-    data class TimedText(val start: Int, val end: Int, val startMs: Long, val endMs: Long)
-    var cursor = 0
-    val timedSegments = segments.mapNotNull { segment ->
-        val value = segment.text.trim()
-        if (value.isEmpty()) return@mapNotNull null
-        val start = cursor
-        val end = start + value.length
-        cursor = end + 1
-        TimedText(start, end, segment.startMs, segment.endMs)
-    }
-    val selected = notes.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.flatMap { note ->
-        highlights.asSequence().filter { range ->
-            range.start >= 0 && range.end <= transcript.length && transcript.substring(range.start, range.end).trim() == note
-        }
-    }.mapNotNull { highlight ->
-        val touched = timedSegments.filter { it.end > highlight.start && it.start < highlight.end }
-        if (touched.isEmpty()) null else AudioExcerptRange(
-            (touched.first().startMs - 300L).coerceAtLeast(0L),
-            touched.last().endMs + 300L
-        )
-    }.sortedBy { it.startMs }.toList()
-    if (selected.isEmpty()) return emptyList()
-    val merged = mutableListOf<AudioExcerptRange>()
-    selected.forEach { item ->
-        val last = merged.lastOrNull()
-        if (last != null && item.startMs <= last.endMs + 150L) {
-            merged[merged.lastIndex] = AudioExcerptRange(last.startMs, maxOf(last.endMs, item.endMs))
-        } else merged += item
-    }
-    return merged
-}
-
-private fun buildTranscriptAnnotatedString(text: String, highlights: List<TranscriptHighlight>): AnnotatedString = buildAnnotatedString {
-    append(text)
-    highlights.forEach { item ->
-        val start = item.start.coerceIn(0, text.length)
-        val end = item.end.coerceIn(start, text.length)
-        if (end > start) {
-            if (item.colorHex == "__STRIKE__") {
-                addStyle(SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough), start, end)
-            } else {
-                runCatching { addStyle(SpanStyle(background = Color(android.graphics.Color.parseColor(item.colorHex))), start, end) }
-            }
-        }
-    }}
-
-
 /**
  * Adds note markers only to the rendered transcript. The underlying TextFieldValue,
  * saved ASR segments, search text and exports remain free of marker glyphs.
