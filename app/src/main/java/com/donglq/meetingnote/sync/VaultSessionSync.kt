@@ -166,8 +166,11 @@ internal class VaultSessionSync(
             effectiveWorkspace = WorkspaceMutationLedger.apply(
                 effectiveWorkspace, effectiveMutationEvents, localTranscriptText
             )
-            var fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
+            // Build combined and component fingerprints in one pass. The combined
+            // value is byte-for-byte identical to sessionFingerprint(); reusing this
+            // result avoids hashing the full audio and serializing the workspace twice.
             val initialBreakdown = fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript)
+            var fingerprint = initialBreakdown.combinedFingerprint
             onDiagnostic(
                 "SYNC_TRACE upload_start session=${localMeta?.sessionId?.takeLast(8) ?: "new"} " +
                     "workspace=${initialBreakdown.workspaceFingerprint.take(12)} " +
@@ -412,7 +415,10 @@ internal class VaultSessionSync(
             effectiveWorkspace = WorkspaceMutationLedger.apply(
                 effectiveWorkspace, effectiveMutationEvents, effectiveTranscriptText
             )
-            fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
+            // The merge may have changed workspace/transcript, so calculate a fresh
+            // breakdown once for this final snapshot and reuse its audio component below.
+            val finalBreakdown = fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript)
+            fingerprint = finalBreakdown.combinedFingerprint
 
             // A remote revision may already contain exactly the merged payload. In that
             // case, apply it locally and acknowledge its revision instead of publishing
@@ -459,7 +465,7 @@ internal class VaultSessionSync(
             // Reuse immutable audio chunks when their authenticated audio fingerprint
             // matches. Older manifests without this field are verified by decrypting
             // their chunks once; new revisions persist the component fingerprint.
-            val localAudioFingerprint = fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript).audioFingerprint
+            val localAudioFingerprint = finalBreakdown.audioFingerprint
             var reusedAudioChunks = false
             if (latestRemoteForSession != null) {
                 var remoteAudioFingerprint = latestRemoteForSession.manifest.optString("audioFingerprint")
