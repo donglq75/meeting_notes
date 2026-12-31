@@ -38,7 +38,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.io.DataOutputStream
 import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -166,8 +165,11 @@ internal class VaultSessionSync(
             effectiveWorkspace = WorkspaceMutationLedger.apply(
                 effectiveWorkspace, effectiveMutationEvents, localTranscriptText
             )
-            var fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
+            // Build combined and component fingerprints in one pass. The combined
+            // value is byte-for-byte identical to sessionFingerprint(); reusing this
+            // result avoids hashing the full audio and serializing the workspace twice.
             val initialBreakdown = fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript)
+            var fingerprint = initialBreakdown.combinedFingerprint
             onDiagnostic(
                 "SYNC_TRACE upload_start session=${localMeta?.sessionId?.takeLast(8) ?: "new"} " +
                     "workspace=${initialBreakdown.workspaceFingerprint.take(12)} " +
@@ -293,12 +295,13 @@ internal class VaultSessionSync(
                     // A workspace-only divergence is mergeable: preserve local and every
                     // authenticated remote annotation. Audio and transcript must match
                     // byte-for-byte; otherwise stop rather than combine unrelated sessions.
-                    val localBreakdown = fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript)
+                    // Audio is immutable throughout this upload; reuse its initial component hash.
+                    val localAudioFingerprint = initialBreakdown.audioFingerprint
                     val verifiedHeads = highestHeads.map { item ->
                         item to inspectManifestPayload(item, key, provider, forceRecompute = true)
                     }
                     val incompatibleAudio = verifiedHeads.any { (_, remoteParts) ->
-                        remoteParts.audioFingerprint != localBreakdown.audioFingerprint
+                        remoteParts.audioFingerprint != localAudioFingerprint
                     }
                     if (incompatibleAudio) {
                         onDiagnostic(
@@ -398,7 +401,6 @@ internal class VaultSessionSync(
                         workspaceCandidates,
                         effectiveTranscript.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
                     )
-                    fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
                     onDiagnostic(
                         "Đã hợp nhất workspace và transcript tương thích từ ${remoteWorkspaces.size} bản Vault cho phiên …${localMeta.sessionId.takeLast(8)}; audio đều khớp."
                     )
@@ -412,7 +414,10 @@ internal class VaultSessionSync(
             effectiveWorkspace = WorkspaceMutationLedger.apply(
                 effectiveWorkspace, effectiveMutationEvents, effectiveTranscriptText
             )
-            fingerprint = sessionFingerprint(audio, effectiveWorkspace, effectiveTranscript)
+            // The merge may have changed workspace/transcript, so calculate a fresh
+            // breakdown once for this final snapshot and reuse its audio component below.
+            val finalBreakdown = fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript)
+            fingerprint = finalBreakdown.combinedFingerprint
 
             // A remote revision may already contain exactly the merged payload. In that
             // case, apply it locally and acknowledge its revision instead of publishing
@@ -459,7 +464,7 @@ internal class VaultSessionSync(
             // Reuse immutable audio chunks when their authenticated audio fingerprint
             // matches. Older manifests without this field are verified by decrypting
             // their chunks once; new revisions persist the component fingerprint.
-            val localAudioFingerprint = fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript).audioFingerprint
+            val localAudioFingerprint = finalBreakdown.audioFingerprint
             var reusedAudioChunks = false
             if (latestRemoteForSession != null) {
                 var remoteAudioFingerprint = latestRemoteForSession.manifest.optString("audioFingerprint")
@@ -506,14 +511,15 @@ internal class VaultSessionSync(
                             uploadSlots.withPermit {
                                 val from = index * CHUNK_BYTES
                                 val to = minOf(audio.size, from + CHUNK_BYTES)
-                                val plain = ByteArrayOutputStream(to - from + 16).also { buffer ->
-                                    DataOutputStream(buffer).use { out ->
-                                        out.write(CHUNK_MAGIC)
-                                        out.writeInt(index)
-                                        out.writeInt(count)
-                                        out.write(audio, from, to - from)
-                                    }
-                                }.toByteArray()
+                                // Allocate the exact authenticated chunk frame once. The previous
+                                // stream-to-array path copied every 2 MB audio slice a second time
+                                // before AES-GCM encryption.
+                                val plain = java.nio.ByteBuffer.allocate(CHUNK_MAGIC.size + 8 + (to - from))
+                                    .put(CHUNK_MAGIC)
+                                    .putInt(index)
+                                    .putInt(count)
+                                    .put(audio, from, to - from)
+                                    .array()
                                 val encrypted = try {
                                     VaultCrypto.encryptObject(key, plain, CHUNK_AAD)
                                 } finally {
@@ -596,7 +602,7 @@ internal class VaultSessionSync(
             WorkspaceMutationLedger.replace(app, audioUri.toString(), effectiveMutationEvents)
             onDiagnostic(
                 "SYNC_TRACE manifest_committed session=${sessionId.takeLast(8)} revision=$nextRevision " +
-                    "manifest=${manifestId.takeLast(8)} workspace=${fingerprintBreakdown(audio, effectiveWorkspace, effectiveTranscript).workspaceFingerprint.take(12)} " +
+                    "manifest=${manifestId.takeLast(8)} workspace=${finalBreakdown.workspaceFingerprint.take(12)} " +
                     "items=${effectiveWorkspace.timedNotes.size + effectiveWorkspace.personalReviewNotes.size + effectiveWorkspace.segmentAnnotations.size + effectiveWorkspace.transcriptHighlights.size}"
             )
             committedRemoteManifest?.let { remote ->
@@ -798,11 +804,11 @@ internal class VaultSessionSync(
         // Preserve a selected SAF/MediaStore URI only when it still resolves to the
         // exact authenticated audio. A mismatch must fail closed rather than create a
         // second local record under a replacement URI.
-        val keepOriginalContentUri = preferredUri?.scheme == "content" && runCatching {
-            val localAudio = app.contentResolver.openInputStream(preferredUri)?.use { it.readBytes() }
-                ?: return@runCatching false
-            try { MessageDigest.isEqual(localAudio, audio) } finally { localAudio.fill(0) }
-        }.getOrDefault(false)
+        // Compare a linked content URI without materializing a second full-size
+        // audio array. Long recordings can be hundreds of MB; a bounded digest pass
+        // keeps restore peak memory independent of the local URI's file size.
+        val keepOriginalContentUri = preferredUri?.scheme == "content" &&
+            runCatching { contentUriMatchesAudio(preferredUri, audio) }.getOrDefault(false)
         if (preferredUri?.scheme == "content" && !keepOriginalContentUri) {
             audio.fill(0)
             throw SecurityException("URI audio đang liên kết không còn trỏ tới đúng bản ghi; giữ nguyên dữ liệu cục bộ, không tạo bản ghi thay thế.")
@@ -2135,6 +2141,43 @@ internal class VaultSessionSync(
                 resolveEquivalentHead(heads.filter { it.revision == highest }, key, provider)
                 highest > local.revision
             } finally { key.fill(0); provider.close() }
+        }
+    }
+
+    /**
+     * Constant-space comparison for an existing SAF/MediaStore recording.
+     * Hashes the stream in bounded reads and compares its digest to the authenticated
+     * restored bytes; never allocates another array proportional to recording length.
+     */
+    private fun contentUriMatchesAudio(uri: Uri, expectedAudio: ByteArray): Boolean {
+        val actualDigest = MessageDigest.getInstance("SHA-256")
+        val expectedDigest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        var totalBytes = 0L
+        try {
+            val input = app.contentResolver.openInputStream(uri) ?: return false
+            input.use { stream ->
+                while (true) {
+                    val count = stream.read(buffer)
+                    if (count < 0) break
+                    if (count == 0) continue
+                    totalBytes += count
+                    if (totalBytes > expectedAudio.size.toLong()) return false
+                    actualDigest.update(buffer, 0, count)
+                }
+            }
+            if (totalBytes != expectedAudio.size.toLong()) return false
+            expectedDigest.update(expectedAudio)
+            val actual = actualDigest.digest()
+            val expected = expectedDigest.digest()
+            return try {
+                MessageDigest.isEqual(actual, expected)
+            } finally {
+                actual.fill(0)
+                expected.fill(0)
+            }
+        } finally {
+            buffer.fill(0)
         }
     }
 
