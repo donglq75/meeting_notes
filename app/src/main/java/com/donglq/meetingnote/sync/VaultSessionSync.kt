@@ -512,14 +512,15 @@ internal class VaultSessionSync(
                             uploadSlots.withPermit {
                                 val from = index * CHUNK_BYTES
                                 val to = minOf(audio.size, from + CHUNK_BYTES)
-                                val plain = ByteArrayOutputStream(to - from + 16).also { buffer ->
-                                    DataOutputStream(buffer).use { out ->
-                                        out.write(CHUNK_MAGIC)
-                                        out.writeInt(index)
-                                        out.writeInt(count)
-                                        out.write(audio, from, to - from)
-                                    }
-                                }.toByteArray()
+                                // Allocate the exact authenticated chunk frame once. The previous
+                                // stream-to-array path copied every 2 MB audio slice a second time
+                                // before AES-GCM encryption.
+                                val plain = java.nio.ByteBuffer.allocate(CHUNK_MAGIC.size + 8 + (to - from))
+                                    .put(CHUNK_MAGIC)
+                                    .putInt(index)
+                                    .putInt(count)
+                                    .put(audio, from, to - from)
+                                    .array()
                                 val encrypted = try {
                                     VaultCrypto.encryptObject(key, plain, CHUNK_AAD)
                                 } finally {
