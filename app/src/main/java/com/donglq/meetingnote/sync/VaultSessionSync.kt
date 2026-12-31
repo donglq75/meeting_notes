@@ -2250,37 +2250,20 @@ internal class VaultSessionSync(
         transcript: List<TranscriptSegment>
     ): FingerprintBreakdown {
         val workspaceBytes = workspaceToJson(workspace).toString().toByteArray(Charsets.UTF_8)
-        val transcriptDigest = MessageDigest.getInstance("SHA-256")
-        val combinedDigest = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(64 * 1024)
         try {
-            audio.file.inputStream().buffered(64 * 1024).use { input ->
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    if (read > 0) combinedDigest.update(buffer, 0, read)
-                }
-            }
-            combinedDigest.update(workspaceBytes)
-            transcript.forEach { segment ->
-                listOf(
-                    segment.startMs.toString().toByteArray(Charsets.US_ASCII),
-                    segment.endMs.toString().toByteArray(Charsets.US_ASCII),
-                    segment.text.toByteArray(Charsets.UTF_8),
-                    (segment.speakerId ?: "").toByteArray(Charsets.UTF_8)
-                ).forEach { part ->
-                    transcriptDigest.update(part)
-                    combinedDigest.update(part)
-                }
+            val digests = computeStreamingSessionFingerprint(
+                audio.file.inputStream(), workspaceBytes, transcript
+            )
+            check(digests.audioFingerprint == audio.audioFingerprint) {
+                "Audio staging fingerprint changed before Vault upload."
             }
             return FingerprintBreakdown(
-                combinedDigest.digest().joinToString("") { "%02x".format(it) },
-                audio.audioFingerprint,
-                sha256Hex(workspaceBytes),
-                transcriptDigest.digest().joinToString("") { "%02x".format(it) }
+                digests.combinedFingerprint,
+                digests.audioFingerprint,
+                digests.workspaceFingerprint,
+                digests.transcriptFingerprint
             )
         } finally {
-            buffer.fill(0)
             workspaceBytes.fill(0)
         }
     }
