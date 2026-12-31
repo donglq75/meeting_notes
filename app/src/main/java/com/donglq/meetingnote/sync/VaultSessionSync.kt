@@ -106,7 +106,25 @@ internal class VaultSessionSync(
             val persistedWorkspace = loadMeetingWorkspace(app, audioUri.toString())
             var effectiveWorkspace = mergeWorkspacePayload(workspace, persistedWorkspace)
             val persistedTranscript = readTranscriptDraft(audioUri.toString())
-            var effectiveTranscript = transcript.ifEmpty { persistedTranscript }
+            // The AutoSync caller can hold an older in-memory snapshot while the
+            // durable transcript draft has already received the final ASR segments.
+            // Select the longer snapshot only when the shorter one is an exact
+            // ordered subsequence by stable transcript fields; never guess between
+            // divergent edits. Preserve local-only raw text/voice features from either
+            // compatible snapshot without uploading speaker embeddings to OneDrive.
+            var effectiveTranscript = mergeLocalTranscriptSnapshots(transcript, persistedTranscript)
+                ?: transcript.ifEmpty { persistedTranscript }.also {
+                    if (transcript.isNotEmpty() && persistedTranscript.isNotEmpty()) {
+                        onDiagnostic(
+                            "SYNC_TRACE transcript_snapshot_diverged caller=${transcript.size} persisted=${persistedTranscript.size}; giữ snapshot caller để tránh ghi đè nhánh sửa khác."
+                        )
+                    }
+                }
+            if (effectiveTranscript.size > transcript.size) {
+                onDiagnostic(
+                    "SYNC_TRACE transcript_snapshot_recovered caller=${transcript.size} persisted=${persistedTranscript.size} selected=${effectiveTranscript.size}."
+                )
+            }
             // The append-only journal is independent of the mutable workspace snapshot.
             // Replay it before the unchanged check too: this recovers a crash between
             // journal append and workspace snapshot persistence.
@@ -2271,6 +2289,51 @@ internal class VaultSessionSync(
         )
     }
 
+    /**
+     * Reconcile the caller's in-memory transcript with the durable local draft.
+     * A longer snapshot wins only if every segment in the shorter snapshot appears
+     * in order with identical timing, text and speaker assignment. This recovers
+     * trailing ASR segments without silently choosing between divergent edits.
+     */
+    private fun mergeLocalTranscriptSnapshots(
+        caller: List<TranscriptSegment>,
+        persisted: List<TranscriptSegment>
+    ): List<TranscriptSegment>? {
+        if (caller.isEmpty()) return persisted
+        if (persisted.isEmpty()) return caller
+
+        fun sameSyncedSegment(a: TranscriptSegment, b: TranscriptSegment): Boolean =
+            a.startMs == b.startMs && a.endMs == b.endMs &&
+                a.text == b.text && a.speakerId == b.speakerId
+
+        fun isOrderedSubset(shorter: List<TranscriptSegment>, longer: List<TranscriptSegment>): Boolean {
+            var cursor = 0
+            for (candidate in longer) {
+                if (cursor < shorter.size && sameSyncedSegment(shorter[cursor], candidate)) cursor++
+            }
+            return cursor == shorter.size
+        }
+
+        val selected = when {
+            isOrderedSubset(caller, persisted) -> persisted
+            isOrderedSubset(persisted, caller) -> caller
+            else -> return null
+        }
+
+        // rawText and speakerEmbedding are local-only metadata. Retain them from
+        // whichever compatible snapshot has them; embeddings are never serialized
+        // into the encrypted cloud manifest.
+        return selected.map { segment ->
+            val richer = (listOf(caller, persisted).asSequence().flatten())
+                .firstOrNull { sameSyncedSegment(it, segment) }
+            segment.copy(
+                rawText = segment.rawText?.takeIf { it.isNotBlank() }
+                    ?: richer?.rawText?.takeIf { it.isNotBlank() },
+                speakerEmbedding = segment.speakerEmbedding ?: richer?.speakerEmbedding
+            )
+        }
+    }
+
     private fun readTranscriptDraft(audioUri: String): List<TranscriptSegment> {
         return runCatching {
             val key = MessageDigest.getInstance("SHA-256").digest(audioUri.toByteArray(Charsets.UTF_8))
@@ -2283,8 +2346,20 @@ internal class VaultSessionSync(
             buildList {
                 for (i in 0 until array.length()) {
                     val item = array.optJSONObject(i) ?: continue
-                    add(TranscriptSegment(item.optLong("startMs"), item.optLong("endMs"),
-                        item.optString("text"), item.optString("speakerId").takeIf { it.isNotBlank() && it != "null" }))
+                    add(TranscriptSegment(
+                        startMs = item.optLong("startMs"),
+                        endMs = item.optLong("endMs"),
+                        text = item.optString("text"),
+                        speakerId = item.optString("speakerId").takeIf { it.isNotBlank() && it != "null" },
+                        rawText = item.optString("rawText").takeIf { it.isNotBlank() && it != "null" },
+                        speakerEmbedding = item.optJSONArray("speakerEmbedding")?.let { vector ->
+                            buildList {
+                                for (vectorIndex in 0 until vector.length()) {
+                                    add(vector.optDouble(vectorIndex).toFloat())
+                                }
+                            }
+                        }
+                    ))
                 }
             }
         }.getOrDefault(emptyList())
