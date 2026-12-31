@@ -765,7 +765,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class AudioSelection(val uri: Uri, val name: String, val sizeBytes: Long?)
+internal data class AudioSelection(val uri: Uri, val name: String, val sizeBytes: Long?)
 
 private val audioSelectionSaver = Saver<AudioSelection?, String>(
     save = { audio -> audio?.uri?.toString().orEmpty() },
