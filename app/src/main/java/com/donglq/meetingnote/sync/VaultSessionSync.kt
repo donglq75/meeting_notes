@@ -638,9 +638,14 @@ internal class VaultSessionSync(
                 }
                 ChunkCleanupDisposition.NONE -> Unit
             }
-            audioSnapshot?.file?.delete()
-            key.fill(0)
-            provider.close()
+            // Always wipe credentials and close the provider before best-effort
+            // removal of the staged plaintext recording, even if close() fails.
+            try {
+                key.fill(0)
+                provider.close()
+            } finally {
+                audioSnapshot?.file?.delete()
+            }
         }
         }
     }
