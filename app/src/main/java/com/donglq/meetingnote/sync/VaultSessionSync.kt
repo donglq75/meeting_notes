@@ -90,6 +90,7 @@ internal class VaultSessionSync(
         val key = vault.unlockOnThisDevice()
         val provider = graphProvider
         val chunkIds = mutableListOf<String>()
+        val uploadedChunkIds = java.util.concurrent.ConcurrentHashMap<Int, String>()
         var manifestUploadAttempted = false
         var manifestCommitted = false
         var committedRemoteManifest: com.donglq.meetingnote.sync.provider.RemoteObject? = null
@@ -444,26 +445,45 @@ internal class VaultSessionSync(
                 }
             }
             val count = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
-            if (!reusedAudioChunks) for (index in 0 until count) {
-                val from = index * CHUNK_BYTES
-                val to = minOf(audio.size, from + CHUNK_BYTES)
-                val plain = ByteArrayOutputStream(to - from + 16).also { buffer ->
-                    DataOutputStream(buffer).use { out ->
-                        out.write(CHUNK_MAGIC)
-                        out.writeInt(index)
-                        out.writeInt(count)
-                        out.write(audio, from, to - from)
-                    }
-                }.toByteArray()
-                val encrypted = VaultCrypto.encryptObject(key, plain, CHUNK_AAD)
-                plain.fill(0)
-                val id = newObjectId("c")
-                try {
-                    provider.uploadObject(id, encrypted)
-                    chunkIds += id
-                } finally {
-                    encrypted.fill(0)
+            if (!reusedAudioChunks) {
+                // Upload a small bounded window in parallel. Keep the index->ID map
+                // independently of coroutine completion so successful objects remain
+                // discoverable for cleanup if a sibling upload fails or is cancelled.
+                val uploadSlots = Semaphore(3)
+                coroutineScope {
+                    (0 until count).map { index ->
+                        async {
+                            uploadSlots.withPermit {
+                                val from = index * CHUNK_BYTES
+                                val to = minOf(audio.size, from + CHUNK_BYTES)
+                                val plain = ByteArrayOutputStream(to - from + 16).also { buffer ->
+                                    DataOutputStream(buffer).use { out ->
+                                        out.write(CHUNK_MAGIC)
+                                        out.writeInt(index)
+                                        out.writeInt(count)
+                                        out.write(audio, from, to - from)
+                                    }
+                                }.toByteArray()
+                                val encrypted = try {
+                                    VaultCrypto.encryptObject(key, plain, CHUNK_AAD)
+                                } finally {
+                                    plain.fill(0)
+                                }
+                                val id = newObjectId("c")
+                                try {
+                                    provider.uploadObject(id, encrypted)
+                                    uploadedChunkIds[index] = id
+                                } finally {
+                                    encrypted.fill(0)
+                                }
+                            }
+                        }
+                    }.awaitAll()
                 }
+                // Manifest order is the authenticated audio chunk order, never the
+                // order in which network requests happened to complete.
+                chunkIds.addAll(uploadedChunkIds.toSortedMap().values)
+                check(chunkIds.size == count) { "Tải lên audio chưa đủ chunk; không tạo manifest." }
             }
 
             val manifest = JSONObject()
@@ -540,17 +560,20 @@ internal class VaultSessionSync(
             }
             manifestId
         } finally {
+            // Include every confirmed chunk upload even when a sibling coroutine
+            // failed before the ordered manifest list could be assembled.
+            val cleanupChunkIds = (chunkIds + uploadedChunkIds.values).distinct()
             when (chunkCleanupDisposition(manifestUploadAttempted, manifestCommitted)) {
                 ChunkCleanupDisposition.DELETE_UNCOMMITTED -> {
                     // The manifest was never submitted, so these chunks cannot be
                     // referenced by a committed session and are safe to clean up.
-                    chunkIds.forEach { id -> runCatching { provider.deleteObject(id) } }
+                    cleanupChunkIds.forEach { id -> runCatching { provider.deleteObject(id) } }
                 }
                 ChunkCleanupDisposition.PRESERVE_AMBIGUOUS -> {
                     // The manifest PUT may have succeeded remotely despite a lost
                     // response. Orphaned chunks are safer than a committed manifest
                     // whose audio has been deleted.
-                    onDiagnostic("Kết quả commit manifest chưa xác định; giữ ${chunkIds.size} chunk để bảo toàn khả năng khôi phục. Lượt đồng bộ sau sẽ đối chiếu lại Vault.")
+                    onDiagnostic("Kết quả commit manifest chưa xác định; giữ ${cleanupChunkIds.size} chunk để bảo toàn khả năng khôi phục. Lượt đồng bộ sau sẽ đối chiếu lại Vault.")
                 }
                 ChunkCleanupDisposition.NONE -> Unit
             }
