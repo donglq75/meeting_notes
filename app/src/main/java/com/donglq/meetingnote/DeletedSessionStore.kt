@@ -119,6 +119,36 @@ internal object DeletedSessionStore {
         }).toString(), Charsets.UTF_8)
     }
 
+    /**
+     * Reconcile a locally generated transcript that was saved after the note was
+     * deleted. Deletion removes the old draft, so a non-empty draft newer than the
+     * URI tombstone is evidence of an explicit re-ASR, even across app upgrades.
+     * Older drafts remain hidden; Vault identity tombstones are always retained.
+     */
+    @Synchronized
+    fun reviveForFreshLocalDraft(context: Context, audioUri: String, draftModifiedAt: Long): Boolean {
+        val hash = uriHash(audioUri)
+        val entries = all(context)
+        val hasNewerDraft = entries.any {
+            it.uriHash == hash && isFreshLocalDraftAfterDeletion(it.deletedAt, draftModifiedAt)
+        }
+        if (!hasNewerDraft) return false
+        val remaining = entries.mapNotNull { item ->
+            if (item.uriHash != hash) item
+            else item.copy(uriHash = "").takeIf {
+                it.sessionId.isNotBlank() || it.fingerprint.isNotBlank()
+            }
+        }
+        file(context).writeText(JSONObject().put("items", JSONArray().apply {
+            remaining.forEach { item ->
+                put(JSONObject().put("sessionId", item.sessionId)
+                    .put("uriHash", item.uriHash).put("deletedAt", item.deletedAt)
+                    .put("fingerprint", item.fingerprint))
+            }
+        }).toString(), Charsets.UTF_8)
+        return true
+    }
+
     fun isDeletedUri(context: Context, audioUri: String): Boolean {
         val entries = all(context)
         val hash = uriHash(audioUri)
@@ -212,3 +242,7 @@ internal fun mergeDeletionTombstones(
     )
     return existing.toMutableList().also { it[index] = merged }
 }
+
+
+internal fun isFreshLocalDraftAfterDeletion(deletedAt: Long, draftModifiedAt: Long): Boolean =
+    draftModifiedAt > deletedAt
