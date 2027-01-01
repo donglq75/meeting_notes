@@ -83,9 +83,6 @@ internal class VaultSessionSync(
     ): String = VaultOperationCoordinator.withMeasuredLock("upload", onDiagnostic) {
         withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập kho mã hóa." }
-        val audio = app.contentResolver.openInputStream(audioUri)?.use { it.readBytes() }
-            ?: error("Không đọc được bản ghi.")
-        require(audio.isNotEmpty()) { "Bản ghi âm đang rỗng." }
         val key = vault.unlockOnThisDevice()
         val provider = graphProvider
         val chunkIds = mutableListOf<String>()
@@ -93,7 +90,12 @@ internal class VaultSessionSync(
         var manifestUploadAttempted = false
         var manifestCommitted = false
         var committedRemoteManifest: com.donglq.meetingnote.sync.provider.RemoteObject? = null
+        var audioSnapshot: AudioSnapshot? = null
         try {
+            // Stage the content URI with bounded memory and hash it while copying.
+            // Upload keeps only the current chunk window resident, never the full recording.
+            val audio = stageAudioSnapshot(audioUri)
+            audioSnapshot = audio
             // Pull remote deletion markers before any upload/link decision. This prevents
             // an old local copy from being re-linked or re-published after another device deleted it.
             syncDeletionTombstones(provider, key)
@@ -432,7 +434,7 @@ internal class VaultSessionSync(
                 val latestChunkIds = latestChunkArray?.let { array ->
                     (0 until array.length()).map { index -> array.optString(index) }
                 }.orEmpty()
-                val expectedLatestChunks = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
+                val expectedLatestChunks = vaultChunkCount(audio.length, CHUNK_BYTES)
                 val availableLatestChunks = getRemoteObjectSnapshot(provider).map { it.objectId }.toSet()
                 val latestAudioReferencesValid = latestChunkIds.size == expectedLatestChunks &&
                     latestChunkIds.all { it.isNotBlank() && it in availableLatestChunks }
@@ -474,7 +476,7 @@ internal class VaultSessionSync(
                     }.getOrDefault("")
                 }
                 val remoteChunkArray = latestRemoteForSession.manifest.optJSONArray("chunkIds")
-                val expectedChunkCount = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
+                val expectedChunkCount = vaultChunkCount(audio.length, CHUNK_BYTES)
                 val candidateIds = remoteChunkArray?.let { array ->
                     (0 until array.length()).map { index -> array.optString(index) }
                 }.orEmpty()
@@ -499,7 +501,7 @@ internal class VaultSessionSync(
                     )
                 }
             }
-            val count = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
+            val count = vaultChunkCount(audio.length, CHUNK_BYTES)
             if (!reusedAudioChunks) {
                 // Upload a small bounded window in parallel. Keep the index->ID map
                 // independently of coroutine completion so successful objects remain
@@ -510,17 +512,25 @@ internal class VaultSessionSync(
                         async {
                             uploadSlots.withPermit {
                                 val from = index * CHUNK_BYTES
-                                val to = minOf(audio.size, from + CHUNK_BYTES)
+                                // Add in Long so the final chunk near Int.MAX_VALUE
+                                // cannot wrap before minOf clamps it to the file length.
+                                val to = minOf(
+                                    audio.length,
+                                    from.toLong() + CHUNK_BYTES.toLong()
+                                ).toInt()
                                 // Allocate the exact authenticated chunk frame once. The previous
                                 // stream-to-array path copied every 2 MB audio slice a second time
                                 // before AES-GCM encryption.
-                                val plain = java.nio.ByteBuffer.allocate(CHUNK_MAGIC.size + 8 + (to - from))
+                                val payloadSize = to - from
+                                val plain = java.nio.ByteBuffer.allocate(CHUNK_MAGIC.size + 8 + payloadSize)
                                     .put(CHUNK_MAGIC)
                                     .putInt(index)
                                     .putInt(count)
-                                    .put(audio, from, to - from)
                                     .array()
                                 val encrypted = try {
+                                    // Read the payload straight into the authenticated frame;
+                                    // avoid a second 2 MB temporary array per in-flight chunk.
+                                    audio.readRangeInto(from.toLong(), plain, CHUNK_MAGIC.size + 8, payloadSize)
                                     VaultCrypto.encryptObject(key, plain, CHUNK_AAD)
                                 } finally {
                                     plain.fill(0)
@@ -549,7 +559,7 @@ internal class VaultSessionSync(
                 .put("createdAt", createdAt)
                 .put("updatedAt", System.currentTimeMillis())
                 .put("audioName", safeName(audioName))
-                .put("audioLength", audio.size)
+                .put("audioLength", audio.length)
                 // Stable content identity lets deletion markers cover legacy duplicate
                 // Vault session IDs created for the same local meeting on older builds.
                 .put("contentFingerprint", fingerprint)
@@ -633,9 +643,14 @@ internal class VaultSessionSync(
                 }
                 ChunkCleanupDisposition.NONE -> Unit
             }
-            audio.fill(0)
-            key.fill(0)
-            provider.close()
+            // Always wipe credentials and close the provider before best-effort
+            // removal of the staged plaintext recording, even if close() fails.
+            try {
+                key.fill(0)
+                provider.close()
+            } finally {
+                audioSnapshot?.file?.delete()
+            }
         }
         }
     }
@@ -703,7 +718,9 @@ internal class VaultSessionSync(
         val ids = manifest.optJSONArray("chunkIds") ?: error("Manifest thiếu danh sách audio.")
         val audioLength = manifest.optInt("audioLength", -1)
         require(audioLength > 0) { "Manifest có kích thước audio không hợp lệ." }
-        val expectedChunkCount = (audioLength + CHUNK_BYTES - 1) / CHUNK_BYTES
+        // Promote before addition: the manifest length is an Int and the
+        // round-up expression can overflow near the supported 2 GiB boundary.
+        val expectedChunkCount = vaultChunkCount(audioLength.toLong(), CHUNK_BYTES)
         require(ids.length() == expectedChunkCount) {
             "Số chunk audio không khớp kích thước bản ghi."
         }
@@ -711,171 +728,171 @@ internal class VaultSessionSync(
             "SYNC_TRACE restore_payload_start session=${sessionId.takeLast(8)} revision=$revision " +
                 "chunks=${ids.length()} bytes=$audioLength preferredUriScheme=${preferredAudioUri?.let { Uri.parse(it).scheme } ?: "new"}"
         )
-        // Allocate the final audio buffer once. The previous implementation retained
-        // every decrypted chunk in a map and then copied them all into a second large
-        // ByteArrayOutputStream, multiplying peak memory for long recordings.
-        val audio = ByteArray(audioLength)
+        // Download authenticated chunks into a private staging file. Memory stays
+        // bounded by the three in-flight encrypted/plain chunk buffers.
+        val stagingDirectory = File(app.cacheDir, "vault_restore").apply { mkdirs() }
+        val stagingFile = File.createTempFile("restore_", ".stage", stagingDirectory)
         val seen = BooleanArray(ids.length())
         val chunkIds = (0 until ids.length()).map { ids.getString(it) }
         require(chunkIds.distinct().size == chunkIds.size) {
+            stagingFile.delete()
             "Manifest chứa ID chunk audio trùng lặp."
         }
         val completedChunks = AtomicInteger(0)
         val progressLock = Any()
         try {
-            // Keep at most three encrypted/decrypted chunks in flight. Each worker
-            // validates its authenticated index and writes only that chunk's disjoint
-            // range into the final buffer; plaintext is zeroed before releasing a slot.
-            val downloadSlots = Semaphore(3)
-            coroutineScope {
-                chunkIds.map { id ->
-                    async(Dispatchers.IO) {
-                        downloadSlots.withPermit {
-                            val encrypted = provider.downloadObject(id)
-                            val plain = try {
-                                VaultCrypto.decryptObject(key, encrypted, CHUNK_AAD)
-                            } finally {
-                                encrypted.fill(0)
-                            }
-                            try {
-                                val input = java.io.DataInputStream(plain.inputStream())
-                                val magic = ByteArray(CHUNK_MAGIC.size).also(input::readFully)
-                                require(magic.contentEquals(CHUNK_MAGIC)) { "Chunk audio không hợp lệ." }
-                                val index = input.readInt()
-                                val total = input.readInt()
-                                require(total == ids.length() && index in seen.indices) {
-                                    "Thứ tự chunk audio không hợp lệ."
+            java.io.RandomAccessFile(stagingFile, "rw").use { output ->
+                output.setLength(audioLength.toLong())
+                val downloadSlots = Semaphore(3)
+                coroutineScope {
+                    chunkIds.map { id ->
+                        async(Dispatchers.IO) {
+                            downloadSlots.withPermit {
+                                val encrypted = provider.downloadObject(id)
+                                val plain = try {
+                                    VaultCrypto.decryptObject(key, encrypted, CHUNK_AAD)
+                                } finally {
+                                    encrypted.fill(0)
                                 }
-                                val offset = index * CHUNK_BYTES
-                                val expectedPartLength = minOf(CHUNK_BYTES, audioLength - offset)
-                                require(expectedPartLength > 0 && input.available() == expectedPartLength) {
-                                    "Kích thước chunk audio không hợp lệ."
+                                try {
+                                    val input = java.io.DataInputStream(plain.inputStream())
+                                    val magic = ByteArray(CHUNK_MAGIC.size).also(input::readFully)
+                                    require(magic.contentEquals(CHUNK_MAGIC)) { "Chunk audio không hợp lệ." }
+                                    val index = input.readInt()
+                                    val total = input.readInt()
+                                    require(total == ids.length() && index in seen.indices) {
+                                        "Thứ tự chunk audio không hợp lệ."
+                                    }
+                                    // Keep file offsets in Long; an Int multiplication can
+                                    // wrap for the final chunk of a large recording.
+                                    val offset = vaultChunkOffset(index, CHUNK_BYTES)
+                                    val expectedPartLength = vaultChunkLength(audioLength.toLong(), index, CHUNK_BYTES)
+                                    require(expectedPartLength > 0 && input.available() == expectedPartLength) {
+                                        "Kích thước chunk audio không hợp lệ."
+                                    }
+                                    val part = ByteArray(expectedPartLength)
+                                    try {
+                                        input.readFully(part)
+                                        synchronized(seen) {
+                                            require(!seen[index]) { "Chunk audio bị lặp chỉ số." }
+                                            synchronized(output) {
+                                                output.seek(offset.toLong())
+                                                output.write(part)
+                                            }
+                                            seen[index] = true
+                                        }
+                                    } finally {
+                                        part.fill(0)
+                                    }
+                                } finally {
+                                    plain.fill(0)
                                 }
-                                // Guard duplicate authenticated indexes and their writes.
-                                synchronized(seen) {
-                                    require(!seen[index]) { "Chunk audio bị lặp chỉ số." }
-                                    input.readFully(audio, offset, expectedPartLength)
-                                    seen[index] = true
-                                }
-                            } finally {
-                                plain.fill(0)
-                            }
-                            val done = completedChunks.incrementAndGet()
-                            if (done == 1 || done % 10 == 0 || done == chunkIds.size) {
-                                synchronized(progressLock) {
-                                    onDiagnostic(
-                                        "SYNC_TRACE restore_audio_progress session=${sessionId.takeLast(8)} " +
-                                            "revision=$revision chunks=$done/${chunkIds.size}"
-                                    )
+                                val done = completedChunks.incrementAndGet()
+                                if (done == 1 || done % 10 == 0 || done == chunkIds.size) {
+                                    synchronized(progressLock) {
+                                        onDiagnostic(
+                                            "SYNC_TRACE restore_audio_progress session=${sessionId.takeLast(8)} " +
+                                                "revision=$revision chunks=$done/${chunkIds.size}"
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                }.awaitAll()
+                    }.awaitAll()
+                }
+                output.fd.sync()
             }
             require(seen.all { it }) { "Phiên họp còn thiếu một phần audio." }
-        } catch (error: Throwable) {
-            audio.fill(0)
-            throw error
-        }
-        onDiagnostic(
-            "SYNC_TRACE restore_audio_verified session=${sessionId.takeLast(8)} revision=$revision bytes=${audio.size}"
-        )
-
-        val directory = File(app.filesDir, "recordings").apply { mkdirs() }
-        val name = safeName(manifest.optString("audioName"))
-        val preferredUri = preferredAudioUri?.let(Uri::parse)
-        // A linked file:// URI is the stable local identity of this meeting. If its
-        // file is temporarily missing, recreate it at that exact path; never silently
-        // switch the linked session to a different Restored_* URI.
-        val preferredFileUri = preferredUri?.takeIf { it.scheme == "file" }
-        val preferredFile = preferredFileUri?.path?.let(::File)
-        val existingFile = if (preferredFileUri != null) {
-            preferredFile
-        } else {
-            directory.listFiles()
-                ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
-                ?.firstOrNull { file ->
-                    readSyncMetadata(Uri.fromFile(file).toString())?.sessionId == sessionId
-                }
-        }
-        val stableRestoredFile = File(directory, "Restored_${sessionId.takeLast(8)}_$name")
-        val outputFile = existingFile ?: stableRestoredFile
-        // Preserve a selected SAF/MediaStore URI only when it still resolves to the
-        // exact authenticated audio. A mismatch must fail closed rather than create a
-        // second local record under a replacement URI.
-        // Compare a linked content URI without materializing a second full-size
-        // audio array. Long recordings can be hundreds of MB; a bounded digest pass
-        // keeps restore peak memory independent of the local URI's file size.
-        val keepOriginalContentUri = preferredUri?.scheme == "content" &&
-            runCatching { contentUriMatchesAudio(preferredUri, audio) }.getOrDefault(false)
-        if (preferredUri?.scheme == "content" && !keepOriginalContentUri) {
-            audio.fill(0)
-            throw SecurityException("URI audio đang liên kết không còn trỏ tới đúng bản ghi; giữ nguyên dữ liệu cục bộ, không tạo bản ghi thay thế.")
-        }
-        val audioUri = when {
-            keepOriginalContentUri -> preferredUri!!
-            preferredFileUri != null -> preferredFileUri
-            else -> Uri.fromFile(outputFile)
-        }
-        val workspace = workspaceFromJson(manifest.optJSONObject("workspace") ?: JSONObject())
-        val segments = buildList {
-            val array = manifest.optJSONArray("transcript") ?: JSONArray()
-            for (i in 0 until array.length()) {
-                val item = array.optJSONObject(i) ?: continue
-                add(TranscriptSegment(item.optLong("startMs"), item.optLong("endMs"),
-                    item.optString("text"), item.optString("speakerId").takeIf { it.isNotBlank() && it != "null" }))
-            }
-        }
-        val restoredFingerprint = sessionFingerprint(audio, workspace, segments)
-        val storedFingerprint = manifest.optString("contentFingerprint")
-        // MN-SESSION-2 manifests written before canonical map ordering may carry
-        // the historical JSONObject iteration-order fingerprint. Accept that
-        // exact legacy representation, but never persist an unverified payload.
-        val preIdentityFingerprint = sessionFingerprint(audio, workspace, segments, preIdentityWorkspace = true)
-        val legacyFingerprint = sessionFingerprint(audio, workspace, segments, legacyWorkspaceOrder = true)
-        if (!matchesStoredSessionFingerprint(
-                storedFingerprint, restoredFingerprint, legacyFingerprint, preIdentityFingerprint
-            )) {
-            audio.fill(0)
-            throw SecurityException(
-                "Dữ liệu tải về không khớp dấu kiểm tra toàn vẹn; bản cục bộ hiện có được giữ nguyên."
-            )
-        }
-        if (storedFingerprint.isNotBlank()) {
             onDiagnostic(
-                if (storedFingerprint == restoredFingerprint)
-                    "Payload khôi phục khớp fingerprint có ID; xác minh toàn vẹn thành công."
-                else
-                    "Payload khôi phục khớp fingerprint tương thích cũ; xác minh toàn vẹn thành công."
+                "SYNC_TRACE restore_audio_downloaded session=${sessionId.takeLast(8)} revision=$revision bytes=$audioLength"
             )
+
+            val directory = File(app.filesDir, "recordings").apply { mkdirs() }
+            val name = safeName(manifest.optString("audioName"))
+            val preferredUri = preferredAudioUri?.let(Uri::parse)
+            val preferredFileUri = preferredUri?.takeIf { it.scheme == "file" }
+            val preferredFile = preferredFileUri?.path?.let(::File)
+            val existingFile = if (preferredFileUri != null) {
+                preferredFile
+            } else {
+                directory.listFiles()
+                    ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
+                    ?.firstOrNull { file ->
+                        readSyncMetadata(Uri.fromFile(file).toString())?.sessionId == sessionId
+                    }
+            }
+            val stableRestoredFile = File(directory, "Restored_${sessionId.takeLast(8)}_$name")
+            val outputFile = existingFile ?: stableRestoredFile
+            val keepOriginalContentUri = preferredUri?.scheme == "content" &&
+                runCatching { contentUriMatchesAudio(preferredUri, stagingFile) }.getOrDefault(false)
+            if (preferredUri?.scheme == "content" && !keepOriginalContentUri) {
+                throw SecurityException("URI audio đang liên kết không còn trỏ tới đúng bản ghi; giữ nguyên dữ liệu cục bộ, không tạo bản ghi thay thế.")
+            }
+            val audioUri = when {
+                keepOriginalContentUri -> preferredUri!!
+                preferredFileUri != null -> preferredFileUri
+                else -> Uri.fromFile(outputFile)
+            }
+            val workspace = workspaceFromJson(manifest.optJSONObject("workspace") ?: JSONObject())
+            val segments = buildList {
+                val array = manifest.optJSONArray("transcript") ?: JSONArray()
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    add(TranscriptSegment(item.optLong("startMs"), item.optLong("endMs"),
+                        item.optString("text"), item.optString("speakerId").takeIf { it.isNotBlank() && it != "null" }))
+                }
+            }
+            val restoredFingerprint = fingerprintForAudioFile(stagingFile, workspace, segments)
+            val storedFingerprint = manifest.optString("contentFingerprint")
+            val preIdentityFingerprint = fingerprintForAudioFile(
+                stagingFile, workspace, segments, preIdentityWorkspace = true
+            )
+            val legacyFingerprint = fingerprintForAudioFile(
+                stagingFile, workspace, segments, legacyWorkspaceOrder = true
+            )
+            if (!matchesStoredSessionFingerprint(
+                    storedFingerprint, restoredFingerprint, legacyFingerprint, preIdentityFingerprint
+                )) {
+                throw SecurityException(
+                    "Dữ liệu tải về không khớp dấu kiểm tra toàn vẹn; bản cục bộ hiện có được giữ nguyên."
+                )
+            }
+            if (storedFingerprint.isNotBlank()) {
+                onDiagnostic(
+                    if (storedFingerprint == restoredFingerprint)
+                        "Payload khôi phục khớp fingerprint có ID; xác minh toàn vẹn thành công."
+                    else
+                        "Payload khôi phục khớp fingerprint tương thích cũ; xác minh toàn vẹn thành công."
+                )
+            }
+            val createdAt = manifest.optLong("createdAt", 0L).takeIf { it > 0L }
+                ?: com.donglq.meetingnote.meetingCreatedAt(name, audioUri.toString()).takeIf { it > 0L }
+                ?: selected.updatedAt
+            if (!keepOriginalContentUri) {
+                publishRestoredAudioAtomically(stagingFile, outputFile)
+            }
+            saveMeetingWorkspace(app, audioUri.toString(), workspace, createdAt, recordMutations = false)
+            val restoredEvents = manifest.optJSONArray("workspaceEvents") ?: JSONArray()
+            WorkspaceMutationLedger.replaceFromRemote(app, audioUri.toString(), restoredEvents)
+            saveTranscriptDraft(audioUri.toString(), name, segments, createdAt)
+            writeSyncMetadata(
+                audioUri.toString(),
+                SyncMetadata(
+                    sessionId, revision, restoredFingerprint, createdAt, System.currentTimeMillis(),
+                    WorkspaceMutationLedger.fingerprint(restoredEvents)
+                )
+            )
+            onDiagnostic(
+                "SYNC_TRACE restore_persisted session=${sessionId.takeLast(8)} revision=$revision " +
+                    "uriScheme=${audioUri.scheme} workspaceItems=${workspace.timedNotes.size + workspace.personalReviewNotes.size + workspace.segmentAnnotations.size + workspace.transcriptHighlights.size}"
+            )
+            return RestoredSession(audioUri, name, audioLength.toLong(), outputFile, workspace, segments)
+        } finally {
+            // Plaintext staging is private and short-lived; never retain it after restore.
+            stagingFile.delete()
         }
-        val createdAt = manifest.optLong("createdAt", 0L).takeIf { it > 0L }
-            ?: com.donglq.meetingnote.meetingCreatedAt(name, audioUri.toString()).takeIf { it > 0L }
-            ?: selected.updatedAt
-        if (!keepOriginalContentUri) outputFile.writeBytes(audio)
-        saveMeetingWorkspace(app, audioUri.toString(), workspace, createdAt, recordMutations = false)
-        val restoredEvents = manifest.optJSONArray("workspaceEvents") ?: JSONArray()
-        // This restore path is reached for a remote-only session or a linked local
-        // session whose snapshot still matches its last committed fingerprint.
-        // Replace (including an empty history) so old local journal entries cannot
-        // resurrect stale note/highlight values after a clean cloud refresh.
-        WorkspaceMutationLedger.replaceFromRemote(app, audioUri.toString(), restoredEvents)
-        saveTranscriptDraft(audioUri.toString(), name, segments, createdAt)
-        writeSyncMetadata(
-            audioUri.toString(),
-            SyncMetadata(
-                sessionId, revision, restoredFingerprint, createdAt, System.currentTimeMillis(),
-                WorkspaceMutationLedger.fingerprint(restoredEvents)
-            )
-        )
-        onDiagnostic(
-            "SYNC_TRACE restore_persisted session=${sessionId.takeLast(8)} revision=$revision " +
-                "uriScheme=${audioUri.scheme} workspaceItems=${workspace.timedNotes.size + workspace.personalReviewNotes.size + workspace.segmentAnnotations.size + workspace.transcriptHighlights.size}"
-        )
-        audio.fill(0)
-        return RestoredSession(audioUri, name, audio.size.toLong(), outputFile, workspace, segments)
     }
+
 
     /**
      * Imports remote-only sessions and applies authenticated deletion markers to
@@ -1213,16 +1230,11 @@ internal class VaultSessionSync(
                     val remotePayload = remotePayloadCache[metadata.sessionId] ?: inspectManifestPayload(
                         latest, key, provider, forceRecompute = true
                     ).also { remotePayloadCache[metadata.sessionId] = it }
-                    val audio = app.contentResolver.openInputStream(Uri.parse(session.audioUri))
-                        ?.use { it.readBytes() } ?: error("Không đọc được audio cục bộ.")
-                    val localPayload = try {
-                        fingerprintBreakdown(
-                            audio, loadMeetingWorkspace(app, session.audioUri),
-                            readTranscriptDraft(session.audioUri)
-                        )
-                    } finally {
-                        audio.fill(0)
-                    }
+                    val localPayload = fingerprintBreakdownForLocalUri(
+                        session.audioUri,
+                        loadMeetingWorkspace(app, session.audioUri),
+                        readTranscriptDraft(session.audioUri)
+                    )
                     val different = buildList {
                         if (localPayload.audioFingerprint != remotePayload.audioFingerprint) add("audio")
                         if (localPayload.workspaceFingerprint != remotePayload.workspaceFingerprint) add("workspace")
@@ -1318,21 +1330,19 @@ internal class VaultSessionSync(
             if (candidates.isEmpty()) continue
 
             val currentFingerprints = runCatching {
-                val audio = app.contentResolver.openInputStream(Uri.parse(session.audioUri))
-                    ?.use { it.readBytes() } ?: return@runCatching emptySet<String>()
-                try {
-                    val workspace = loadMeetingWorkspace(app, session.audioUri)
-                    val transcript = readTranscriptDraft(session.audioUri)
-                    setOf(
-                        sessionFingerprint(audio, workspace, transcript),
-                        // Preserve whole-note deletion behavior across the annotation-ID
-                        // migration: old tombstones may carry either historical serializer.
-                        sessionFingerprint(audio, workspace, transcript, preIdentityWorkspace = true),
-                        sessionFingerprint(audio, workspace, transcript, legacyWorkspaceOrder = true)
+                val workspace = loadMeetingWorkspace(app, session.audioUri)
+                val transcript = readTranscriptDraft(session.audioUri)
+                setOf(
+                    fingerprintForLocalUri(session.audioUri, workspace, transcript),
+                    // Preserve whole-note deletion behavior across the annotation-ID
+                    // migration: old tombstones may carry either historical serializer.
+                    fingerprintForLocalUri(
+                        session.audioUri, workspace, transcript, preIdentityWorkspace = true
+                    ),
+                    fingerprintForLocalUri(
+                        session.audioUri, workspace, transcript, legacyWorkspaceOrder = true
                     )
-                } finally {
-                    audio.fill(0)
-                }
+                )
             }.getOrDefault(emptySet())
 
             val actions = candidates.flatMap { tombstone ->
@@ -2078,36 +2088,53 @@ internal class VaultSessionSync(
         }
         val ids = item.manifest.optJSONArray("chunkIds") ?: error("Missing chunks")
         require(ids.length() > 0) { "Empty audio" }
+        val audioLength = item.manifest.optLong("audioLength", -1L)
+        require(audioLength > 0L && audioLength <= Int.MAX_VALUE.toLong()) { "Invalid audio length" }
+        val expectedChunkCount = vaultChunkCount(audioLength, CHUNK_BYTES)
+        require(ids.length() == expectedChunkCount) { "Audio chunk count mismatch" }
         val seen = BooleanArray(ids.length())
-        val audioOutput = ByteArrayOutputStream(item.manifest.optInt("audioLength").coerceAtLeast(0))
-        var totalBytes = 0L
-        for (i in 0 until ids.length()) {
-            val encrypted = provider.downloadObject(ids.getString(i))
-            val plain = try {
-                VaultCrypto.decryptObject(key, encrypted, CHUNK_AAD)
-            } finally {
-                encrypted.fill(0)
-            }
-            try {
-                val input = java.io.DataInputStream(plain.inputStream())
-                val magic = ByteArray(CHUNK_MAGIC.size).also(input::readFully)
-                require(magic.contentEquals(CHUNK_MAGIC)) { "Invalid chunk" }
-                val index = input.readInt()
-                val count = input.readInt()
-                require(count == ids.length() && index in seen.indices && !seen[index]) { "Invalid chunk order" }
-                val audioPart = ByteArray(input.available()).also(input::readFully)
-                audioOutput.write(audioPart)
-                totalBytes += audioPart.size
-                audioPart.fill(0)
-                seen[index] = true
-            } finally {
-                plain.fill(0)
-            }
-        }
-        require(seen.all { it }) { "Missing chunk" }
-        require(totalBytes == item.manifest.optLong("audioLength", -1L)) { "Audio length mismatch" }
-        val audio = audioOutput.toByteArray()
+        val stageDirectory = File(app.cacheDir, "vault_inspect").apply { mkdirs() }
+        val stagedAudio = File.createTempFile("inspect_", ".stage", stageDirectory)
         try {
+            java.io.RandomAccessFile(stagedAudio, "rw").use { output ->
+                output.setLength(audioLength)
+                for (i in 0 until ids.length()) {
+                    val encrypted = provider.downloadObject(ids.getString(i))
+                    val plain = try {
+                        VaultCrypto.decryptObject(key, encrypted, CHUNK_AAD)
+                    } finally {
+                        encrypted.fill(0)
+                    }
+                    try {
+                        val input = java.io.DataInputStream(plain.inputStream())
+                        val magic = ByteArray(CHUNK_MAGIC.size).also(input::readFully)
+                        require(magic.contentEquals(CHUNK_MAGIC)) { "Invalid chunk" }
+                        val index = input.readInt()
+                        val count = input.readInt()
+                        require(count == ids.length() && index in seen.indices && !seen[index]) {
+                            "Invalid chunk order"
+                        }
+                        val offset = vaultChunkOffset(index, CHUNK_BYTES)
+                        val expectedPartLength = vaultChunkLength(audioLength, index, CHUNK_BYTES)
+                        require(expectedPartLength > 0 && input.available() == expectedPartLength) {
+                            "Invalid chunk length"
+                        }
+                        val part = ByteArray(expectedPartLength)
+                        try {
+                            input.readFully(part)
+                            output.seek(offset)
+                            output.write(part)
+                            seen[index] = true
+                        } finally {
+                            part.fill(0)
+                        }
+                    } finally {
+                        plain.fill(0)
+                    }
+                }
+                output.fd.sync()
+            }
+            require(seen.all { it }) { "Missing chunk" }
             val workspace = workspaceFromJson(item.manifest.optJSONObject("workspace") ?: JSONObject())
             val segments = buildList {
                 val array = item.manifest.optJSONArray("transcript") ?: JSONArray()
@@ -2120,9 +2147,9 @@ internal class VaultSessionSync(
                     ))
                 }
             }
-            return fingerprintBreakdown(audio, workspace, segments)
+            return fingerprintBreakdownForAudioFile(stagedAudio, workspace, segments)
         } finally {
-            audio.fill(0)
+            stagedAudio.delete()
         }
     }
 
@@ -2144,12 +2171,44 @@ internal class VaultSessionSync(
         }
     }
 
-    /**
-     * Constant-space comparison for an existing SAF/MediaStore recording.
-     * Hashes the stream in bounded reads and compares its digest to the authenticated
-     * restored bytes; never allocates another array proportional to recording length.
-     */
-    private fun contentUriMatchesAudio(uri: Uri, expectedAudio: ByteArray): Boolean {
+    /** Hashes a staged audio file and the associated workspace/transcript in bounded memory. */
+    private fun fingerprintBreakdownForAudioFile(
+        audio: File,
+        workspace: MeetingWorkspace,
+        transcript: List<TranscriptSegment>,
+        legacyWorkspaceOrder: Boolean = false,
+        preIdentityWorkspace: Boolean = false
+    ): FingerprintBreakdown {
+        val workspaceBytes = (when {
+            legacyWorkspaceOrder -> workspaceToLegacyJson(workspace)
+            preIdentityWorkspace -> workspaceToPreIdentityJson(workspace)
+            else -> workspaceToJson(workspace)
+        }).toString().toByteArray(Charsets.UTF_8)
+        return try {
+            val digests = computeStreamingSessionFingerprint(audio.inputStream(), workspaceBytes, transcript)
+            FingerprintBreakdown(
+                digests.combinedFingerprint,
+                digests.audioFingerprint,
+                digests.workspaceFingerprint,
+                digests.transcriptFingerprint
+            )
+        } finally {
+            workspaceBytes.fill(0)
+        }
+    }
+
+    private fun fingerprintForAudioFile(
+        audio: File,
+        workspace: MeetingWorkspace,
+        transcript: List<TranscriptSegment>,
+        legacyWorkspaceOrder: Boolean = false,
+        preIdentityWorkspace: Boolean = false
+    ): String = fingerprintBreakdownForAudioFile(
+        audio, workspace, transcript, legacyWorkspaceOrder, preIdentityWorkspace
+    ).combinedFingerprint
+
+    /** Constant-space comparison against a verified staged audio file. */
+    private fun contentUriMatchesAudio(uri: Uri, expectedAudio: File): Boolean {
         val actualDigest = MessageDigest.getInstance("SHA-256")
         val expectedDigest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(64 * 1024)
@@ -2160,26 +2219,145 @@ internal class VaultSessionSync(
                 while (true) {
                     val count = stream.read(buffer)
                     if (count < 0) break
-                    if (count == 0) continue
-                    totalBytes += count
-                    if (totalBytes > expectedAudio.size.toLong()) return false
-                    actualDigest.update(buffer, 0, count)
+                    val size = if (count == 0) {
+                        val one = stream.read()
+                        if (one < 0) break
+                        buffer[0] = one.toByte()
+                        1
+                    } else count
+                    totalBytes += size.toLong()
+                    if (totalBytes > expectedAudio.length()) return false
+                    actualDigest.update(buffer, 0, size)
                 }
             }
-            if (totalBytes != expectedAudio.size.toLong()) return false
-            expectedDigest.update(expectedAudio)
+            if (totalBytes != expectedAudio.length()) return false
+            expectedAudio.inputStream().use { input ->
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (count > 0) expectedDigest.update(buffer, 0, count)
+                }
+            }
             val actual = actualDigest.digest()
             val expected = expectedDigest.digest()
-            return try {
-                MessageDigest.isEqual(actual, expected)
-            } finally {
-                actual.fill(0)
-                expected.fill(0)
-            }
+            return try { MessageDigest.isEqual(actual, expected) }
+            finally { actual.fill(0); expected.fill(0) }
         } finally {
             buffer.fill(0)
         }
     }
+
+    /** Copy verified audio beside its destination, then atomically swap without truncating the old file. */
+    private fun publishRestoredAudioAtomically(staged: File, destination: File) {
+        destination.parentFile?.mkdirs()
+        val replacement = File.createTempFile("restore_publish_", ".tmp", destination.parentFile)
+        val backup = File.createTempFile("restore_backup_", ".bak", destination.parentFile)
+        backup.delete()
+        try {
+            staged.inputStream().buffered(64 * 1024).use { input ->
+                replacement.outputStream().buffered(64 * 1024).use { output ->
+                    input.copyTo(output, 64 * 1024)
+                    output.flush()
+                }
+            }
+            val hadDestination = destination.exists()
+            if (hadDestination) check(destination.renameTo(backup)) {
+                "Không thể bảo toàn file audio cục bộ trước khi thay thế."
+            }
+            if (!replacement.renameTo(destination)) {
+                if (hadDestination) backup.renameTo(destination)
+                error("Không thể đưa audio đã xác minh vào vị trí lưu trữ.")
+            }
+            if (hadDestination) backup.delete()
+        } finally {
+            replacement.delete()
+            // If publishing failed after moving the old file, attempt to restore it.
+            if (!destination.exists() && backup.exists()) backup.renameTo(destination)
+        }
+    }
+
+
+    private data class AudioSnapshot(val file: File, val length: Long, val audioFingerprint: String) {
+        fun readRangeInto(offset: Long, target: ByteArray, targetOffset: Int, byteCount: Int) {
+            require(offset >= 0L && targetOffset >= 0 && byteCount >= 0)
+            require(offset + byteCount <= length && targetOffset + byteCount <= target.size)
+            java.io.RandomAccessFile(file, "r").use { input ->
+                input.seek(offset)
+                input.readFully(target, targetOffset, byteCount)
+            }
+        }
+    }
+
+    /** Copies a provider URI to private cache using a fixed 64 KiB buffer. */
+    private fun stageAudioSnapshot(uri: Uri): AudioSnapshot {
+        val directory = File(app.cacheDir, "vault_upload").apply { mkdirs() }
+        val file = File.createTempFile("audio_", ".stage", directory)
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        var length = 0L
+        try {
+            val input = app.contentResolver.openInputStream(uri) ?: error("Không đọc được bản ghi.")
+            input.use { source ->
+                file.outputStream().buffered(64 * 1024).use { target ->
+                    while (true) {
+                        val read = source.read(buffer)
+                        if (read < 0) break
+                        // InputStream implementations may legally return zero for a
+                        // non-empty buffer. Force progress rather than spinning forever.
+                        val bytesRead = if (read == 0) {
+                            val single = source.read()
+                            if (single < 0) break
+                            buffer[0] = single.toByte()
+                            1
+                        } else read
+                        target.write(buffer, 0, bytesRead)
+                        digest.update(buffer, 0, bytesRead)
+                        length += bytesRead.toLong()
+                        require(length <= Int.MAX_VALUE.toLong()) {
+                            "Bản ghi vượt quá giới hạn kích thước Vault hiện tại."
+                        }
+                    }
+                }
+            }
+            require(length > 0L) { "Bản ghi âm đang rỗng." }
+            return AudioSnapshot(file, length, digest.digest().joinToString("") { "%02x".format(it) })
+        } catch (error: Throwable) {
+            file.delete()
+            throw error
+        } finally {
+            buffer.fill(0)
+        }
+    }
+
+    private fun fingerprintBreakdown(
+        audio: AudioSnapshot,
+        workspace: MeetingWorkspace,
+        transcript: List<TranscriptSegment>
+    ): FingerprintBreakdown {
+        val workspaceBytes = workspaceToJson(workspace).toString().toByteArray(Charsets.UTF_8)
+        try {
+            val digests = computeStreamingSessionFingerprint(
+                audio.file.inputStream(), workspaceBytes, transcript
+            )
+            check(digests.audioFingerprint == audio.audioFingerprint) {
+                "Audio staging fingerprint changed before Vault upload."
+            }
+            return FingerprintBreakdown(
+                digests.combinedFingerprint,
+                digests.audioFingerprint,
+                digests.workspaceFingerprint,
+                digests.transcriptFingerprint
+            )
+        } finally {
+            workspaceBytes.fill(0)
+        }
+    }
+
+    private fun sessionFingerprint(
+        audio: AudioSnapshot,
+        workspace: MeetingWorkspace,
+        transcript: List<TranscriptSegment>
+    ): String = fingerprintBreakdown(audio, workspace, transcript).combinedFingerprint
 
     private data class FingerprintBreakdown(
         val combinedFingerprint: String,
@@ -2229,6 +2407,51 @@ internal class VaultSessionSync(
             transcriptFingerprint = transcriptDigest.digest().joinToString("") { "%02x".format(it) }
         )
     }
+
+    /**
+     * Recompute a local session fingerprint directly from its content URI.
+     * Audio is streamed in bounded reads; only the small workspace JSON and transcript
+     * metadata are materialized. This is used by diagnostics/import reconciliation,
+     * not just the upload staging path.
+     */
+    private fun fingerprintBreakdownForLocalUri(
+        audioUri: String,
+        workspace: MeetingWorkspace,
+        transcript: List<TranscriptSegment>,
+        legacyWorkspaceOrder: Boolean = false,
+        preIdentityWorkspace: Boolean = false
+    ): FingerprintBreakdown {
+        val workspaceBytes = (when {
+            legacyWorkspaceOrder -> workspaceToLegacyJson(workspace)
+            preIdentityWorkspace -> workspaceToPreIdentityJson(workspace)
+            else -> workspaceToJson(workspace)
+        }).toString().toByteArray(Charsets.UTF_8)
+        val input = app.contentResolver.openInputStream(Uri.parse(audioUri))
+            ?: error("Không đọc được audio cục bộ.")
+        return try {
+            val digests = input.use {
+                computeStreamingSessionFingerprint(it, workspaceBytes, transcript)
+            }
+            FingerprintBreakdown(
+                digests.combinedFingerprint,
+                digests.audioFingerprint,
+                digests.workspaceFingerprint,
+                digests.transcriptFingerprint
+            )
+        } finally {
+            workspaceBytes.fill(0)
+        }
+    }
+
+    private fun fingerprintForLocalUri(
+        audioUri: String,
+        workspace: MeetingWorkspace,
+        transcript: List<TranscriptSegment>,
+        legacyWorkspaceOrder: Boolean = false,
+        preIdentityWorkspace: Boolean = false
+    ): String = fingerprintBreakdownForLocalUri(
+        audioUri, workspace, transcript, legacyWorkspaceOrder, preIdentityWorkspace
+    ).combinedFingerprint
 
     private fun sessionFingerprint(
         audio: ByteArray,
@@ -2304,20 +2527,14 @@ internal class VaultSessionSync(
         val deletedAt: Long
     )
 
-    private fun fingerprintForLocalSession(session: com.donglq.meetingnote.SavedMeetingSession): String? {
-        val audio = runCatching {
-            app.contentResolver.openInputStream(Uri.parse(session.audioUri))?.use { it.readBytes() }
-        }.getOrNull() ?: return null
-        return try {
-            val workspace = loadMeetingWorkspace(app, session.audioUri)
-            val transcript = readTranscriptDraft(session.audioUri)
-            sessionFingerprint(audio, workspace, transcript)
-        } catch (_: Exception) {
-            null
-        } finally {
-            audio.fill(0)
-        }
-    }
+    private fun fingerprintForLocalSession(session: com.donglq.meetingnote.SavedMeetingSession): String? =
+        runCatching {
+            fingerprintForLocalUri(
+                session.audioUri,
+                loadMeetingWorkspace(app, session.audioUri),
+                readTranscriptDraft(session.audioUri)
+            )
+        }.getOrNull()
 
     /** Computes the note-level duplicate key from the current workspace, never stale sync metadata. */
     private fun exactDuplicateKeyForLocal(session: com.donglq.meetingnote.SavedMeetingSession): String? {

@@ -6,6 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -302,6 +303,7 @@ class OneDriveGraphStorageProvider(
         private const val DEFAULT_FOLDER = "MeetingNoteVault"
         private const val OBJECT_SUFFIX = ".mnv"
         private const val SIMPLE_UPLOAD_LIMIT = 4 * 1024 * 1024
+        internal const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
         private val OBJECT_ID_PATTERN = Regex("[A-Za-z0-9_-]{16,128}")
         private val OBJECT_FILE_PATTERN = Regex("[A-Za-z0-9_-]{16,128}\\.mnv")
     }
@@ -364,11 +366,11 @@ class UrlConnectionGraphHttpClient : GraphHttpClient {
             try {
                 if (body != null) connection.outputStream.use { it.write(body) }
                 val status = connection.responseCode
+                val declaredLength = connection.getHeaderFieldLong("Content-Length", -1L)
+                validateGraphResponseLength(declaredLength, OneDriveGraphStorageProvider.MAX_RESPONSE_BYTES)
                 val stream = if (status in 200..299) connection.inputStream else connection.errorStream
                 val bytes = stream?.use { input ->
-                    val output = ByteArrayOutputStream()
-                    input.copyTo(output)
-                    output.toByteArray()
+                    readBoundedGraphResponse(input, OneDriveGraphStorageProvider.MAX_RESPONSE_BYTES)
                 } ?: ByteArray(0)
                 responseCompleted = true
                 return@withContext GraphHttpResponse(status, bytes)
@@ -383,5 +385,49 @@ class UrlConnectionGraphHttpClient : GraphHttpClient {
             }
         }
         throw lastFailure ?: IOException("Microsoft Graph request failed.")
+    }
+}
+
+
+/**
+ * Reject a known oversized body before opening/allocating its response stream.
+ * A missing or invalid Content-Length is handled by the streaming byte limit.
+ */
+internal fun validateGraphResponseLength(contentLength: Long, maxBytes: Int) {
+    require(maxBytes > 0) { "Response limit must be positive." }
+    if (contentLength > maxBytes.toLong()) {
+        throw IOException("OneDrive response exceeds the safe ${maxBytes}-byte limit.")
+    }
+}
+
+/**
+ * Read a Graph response with a hard memory ceiling. Object downloads are bounded
+ * by the Vault's simple-upload limit; JSON pages/manifests share the same guard
+ * so an unexpectedly large or malformed response cannot exhaust app memory.
+ */
+internal fun readBoundedGraphResponse(input: InputStream, maxBytes: Int): ByteArray {
+    require(maxBytes > 0) { "Response limit must be positive." }
+    val output = ByteArrayOutputStream(minOf(maxBytes, 16 * 1024))
+    val buffer = ByteArray(16 * 1024)
+    var total = 0
+    try {
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            val count = if (read == 0) {
+                val single = input.read()
+                if (single < 0) break
+                buffer[0] = single.toByte()
+                1
+            } else read
+            if (count > maxBytes - total) {
+                throw IOException("OneDrive response exceeds the safe ${maxBytes}-byte limit.")
+            }
+            output.write(buffer, 0, count)
+            total += count
+        }
+        return output.toByteArray()
+    } finally {
+        buffer.fill(0)
     }
 }
