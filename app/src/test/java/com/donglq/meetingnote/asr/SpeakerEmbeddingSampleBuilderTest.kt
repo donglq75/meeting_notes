@@ -52,6 +52,6 @@ class SpeakerEmbeddingSampleBuilderTest {
         // 1.2-second turn is retained, producing 3 seconds of speech total.
         assertTrue(sample != null)
         assertEquals(sampleRate * 3 + sampleRate / 8, sample!!.size)
-        assertEquals(audio[(3.5f * sampleRate).toInt()], sample[sampleRate * 2 - sampleRate / 5])
+        assertEquals(audio[(3.5f * sampleRate).toInt()], sample[sampleRate * 1925 / 1000])
     }
 }
