@@ -308,7 +308,16 @@ internal class SherpaSpeakerDiarizationEngine(
                                 }
                             }
                             if (vector != null) embeddingSampleCount++
-                            reconciler.assign(localSpeakerId, vector?.let(::listOf) ?: emptyList())
+                            val activeRanges = segmentsBySpeaker[localSpeakerId].orEmpty().map { turn ->
+                                val startMs = (turn.start * 1000f).toLong().coerceAtLeast(0L)
+                                val endMs = (turn.end * 1000f).toLong().coerceAtLeast(startMs + 1L)
+                                startMs to endMs
+                            }
+                            reconciler.assign(
+                                localSpeakerId,
+                                vector?.let(::listOf) ?: emptyList(),
+                                activeRanges
+                            )
                         }
                         val embeddingElapsedMs = (System.nanoTime() - embeddingStartedAt) / 1_000_000L
 

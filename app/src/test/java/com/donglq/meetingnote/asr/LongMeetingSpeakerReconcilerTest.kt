@@ -33,15 +33,37 @@ class LongMeetingSpeakerReconcilerTest {
     }
 
     @Test
-    fun twoLocalSpeakersInOneWindowCannotCollapseToOneIdentity() {
+    fun nonOverlappingFragmentsOfSameVoiceCanShareIdentityWithinWindow() {
         val reconciler = LongMeetingSpeakerReconciler()
         reconciler.beginWindow()
-        val first = reconciler.assign(0, listOf(vector(1f, 0f), vector(0.99f, 0.01f)))
+        val first = reconciler.assign(0, listOf(vector(1f, 0f)))
         reconciler.beginWindow()
-        reconciler.assign(0, listOf(vector(1f, 0f), vector(0.99f, 0.01f)))
-        val second = reconciler.assign(1, listOf(vector(0.999f, 0.001f), vector(1f, 0f)))
+        val firstFragment = reconciler.assign(
+            0, listOf(vector(1f, 0f)), listOf(0L to 2_000L)
+        )
+        val secondFragment = reconciler.assign(
+            1, listOf(vector(0.999f, 0.001f)), listOf(3_000L to 5_000L)
+        )
 
-        assertNotEquals(first, second)
+        assertEquals(first, firstFragment)
+        assertEquals(first, secondFragment)
+    }
+
+    @Test
+    fun overlappingLocalSpeakersCannotShareIdentityWithinWindow() {
+        val reconciler = LongMeetingSpeakerReconciler()
+        reconciler.beginWindow()
+        val first = reconciler.assign(0, listOf(vector(1f, 0f)))
+        reconciler.beginWindow()
+        val firstTurn = reconciler.assign(
+            0, listOf(vector(1f, 0f)), listOf(0L to 4_000L)
+        )
+        val overlappingTurn = reconciler.assign(
+            1, listOf(vector(0.999f, 0.001f)), listOf(3_000L to 5_000L)
+        )
+
+        assertEquals(first, firstTurn)
+        assertNotEquals(first, overlappingTurn)
     }
 
     @Test
