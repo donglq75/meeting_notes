@@ -2214,7 +2214,8 @@ internal class VaultSessionSync(
     private fun publishRestoredAudioAtomically(staged: File, destination: File) {
         destination.parentFile?.mkdirs()
         val replacement = File.createTempFile("restore_publish_", ".tmp", destination.parentFile)
-        val backup = File(destination.parentFile, destination.name + ".restore_backup")
+        val backup = File.createTempFile("restore_backup_", ".bak", destination.parentFile)
+        backup.delete()
         try {
             staged.inputStream().buffered(64 * 1024).use { input ->
                 replacement.outputStream().buffered(64 * 1024).use { output ->
@@ -2222,7 +2223,6 @@ internal class VaultSessionSync(
                     output.flush()
                 }
             }
-            if (backup.exists()) check(backup.delete()) { "Không dọn được file backup restore cũ." }
             val hadDestination = destination.exists()
             if (hadDestination) check(destination.renameTo(backup)) {
                 "Không thể bảo toàn file audio cục bộ trước khi thay thế."
@@ -2236,6 +2236,7 @@ internal class VaultSessionSync(
             replacement.delete()
             // If publishing failed after moving the old file, attempt to restore it.
             if (!destination.exists() && backup.exists()) backup.renameTo(destination)
+            backup.delete()
         }
     }
 
