@@ -35,6 +35,6 @@ class VaultChunkLayoutTest {
 
     @Test(expected = IllegalArgumentException::class)
     fun rejectsChunkOffsetBeyondAudioLength() {
-        vaultChunkLength(100L, 1, 64)
+        vaultChunkLength(100L, 2, 64)
     }
 }
