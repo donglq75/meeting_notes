@@ -142,8 +142,8 @@ internal class LongMeetingSpeakerReconciler(
         ) return null
         val totalWeight = firstWeight.toDouble() + secondWeight.toDouble()
         val combined = List(first.size) { index ->
-            ((first[index].toDouble() * firstWeight) +
-                (second[index].toDouble() * secondWeight)) / totalWeight
+            (((first[index].toDouble() * firstWeight) +
+                (second[index].toDouble() * secondWeight)) / totalWeight).toFloat()
         }
         return normalize(combined)
     }
