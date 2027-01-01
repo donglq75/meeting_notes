@@ -148,6 +148,11 @@ internal class SherpaSpeakerDiarizationEngine(
                 require(diarizer.sampleRate() == SAMPLE_RATE) {
                     "Mô hình phân biệt người nói yêu cầu âm thanh 16 kHz."
                 }
+                // Reuse the large JNI input buffer across 5-minute windows. Allocating a
+                // fresh ~19 MB FloatArray for every window creates avoidable GC pressure
+                // during long recordings. A shorter final window gets its own exact-size
+                // array so stale samples from the previous window are never processed.
+                val reusableWindowBuffer = FloatArray(minOf(WINDOW_SAMPLES, sampleCount).toInt())
                 val pcm = java.io.RandomAccessFile(pcm16kMono, "r")
                 try {
                     var windowIndex = firstWindowIndex
@@ -198,7 +203,11 @@ internal class SherpaSpeakerDiarizationEngine(
 
                         val windowReadStartedAt = System.nanoTime()
                         val samples = try {
-                            FloatArray(windowSampleCount)
+                            if (windowSampleCount == reusableWindowBuffer.size) {
+                                reusableWindowBuffer
+                            } else {
+                                reusableWindowBuffer.copyOf(windowSampleCount)
+                            }
                         } catch (error: OutOfMemoryError) {
                             throw IllegalStateException(
                                 "Không đủ RAM để chuẩn bị một đoạn âm thanh cho phân biệt người nói. Transcript ASR vẫn được giữ nguyên.",
@@ -206,7 +215,7 @@ internal class SherpaSpeakerDiarizationEngine(
                             )
                         }
                         pcm.seek(windowStartSample * 2L)
-                        for (index in samples.indices) {
+                        for (index in 0 until windowSampleCount) {
                             samples[index] = pcm.readShort().toFloat() / 32768f
                         }
 
