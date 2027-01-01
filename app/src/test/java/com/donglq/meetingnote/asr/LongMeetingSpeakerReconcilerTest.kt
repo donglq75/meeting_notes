@@ -82,6 +82,26 @@ class LongMeetingSpeakerReconcilerTest {
     }
 
     @Test
+    fun restoredCentroidIsNormalizedBeforeDotProductMatching() {
+        val snapshot = org.json.JSONObject()
+            .put("nextSpeakerNumber", 1)
+            .put("centroids", org.json.JSONArray().put(
+                org.json.JSONObject()
+                    .put("id", "speaker-0")
+                    .put("vector", org.json.JSONArray().put(0.08).put(0.06)
+                        .also { values -> repeat(62) { values.put(0.0) } })
+                    .put("samples", 1)
+            ))
+
+        val restored = LongMeetingSpeakerReconciler()
+        restored.restoreState(snapshot)
+        restored.beginWindow()
+        val matched = restored.assign(0, listOf(vector(0.8f, 0.6f)))
+
+        assertEquals("speaker-0", matched)
+    }
+
+    @Test
     fun missingEmbeddingsNeverForceAMatch() {
         val reconciler = LongMeetingSpeakerReconciler()
         reconciler.beginWindow()
