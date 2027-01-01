@@ -22,6 +22,17 @@ class BoundedGraphResponseTest {
         readBoundedGraphResponse(ByteArrayInputStream(byteArrayOf(1, 2, 3)), 2)
     }
 
+    @Test(expected = IOException::class)
+    fun rejectsDeclaredContentLengthAboveLimitBeforeReadingBody() {
+        validateGraphResponseLength(8_001L, 8_000)
+    }
+
+    @Test
+    fun acceptsUnknownOrExactDeclaredContentLength() {
+        validateGraphResponseLength(-1L, 8_000)
+        validateGraphResponseLength(8_000L, 8_000)
+    }
+
     @Test
     fun zeroLengthReadsStillMakeProgressWithoutLosingBytes() {
         val expected = ByteArray(40_000) { (it xor 0x6d).toByte() }
