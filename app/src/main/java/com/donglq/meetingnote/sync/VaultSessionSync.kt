@@ -2236,7 +2236,6 @@ internal class VaultSessionSync(
             replacement.delete()
             // If publishing failed after moving the old file, attempt to restore it.
             if (!destination.exists() && backup.exists()) backup.renameTo(destination)
-            backup.delete()
         }
     }
 
