@@ -63,7 +63,12 @@ internal class LongMeetingSpeakerReconciler(
             }
             val id = item.optString("id")
             if (valid && id.isNotBlank() && vector.size >= 64) {
-                centroids += Centroid(id, vector, item.optInt("samples", 0).coerceAtLeast(0))
+                // Checkpoints normally contain normalized vectors; normalize on restore
+                // too so matching can use a dot product without recomputing vector norms.
+                val normalized = normalize(vector)
+                if (normalized != null) {
+                    centroids += Centroid(id, normalized, item.optInt("samples", 0).coerceAtLeast(0))
+                }
             }
         }
         val highestNumber = centroids.mapNotNull { it.id.removePrefix("speaker-").toIntOrNull() }
@@ -150,17 +155,12 @@ internal class LongMeetingSpeakerReconciler(
 
     private fun cosineSimilarity(first: List<Float>, second: List<Float>): Float {
         if (first.isEmpty() || first.size != second.size) return -1f
+        // Both vectors are normalized when created and when restored from checkpoints.
+        // Their cosine similarity is therefore just the dot product.
         var dot = 0.0
-        var firstNorm = 0.0
-        var secondNorm = 0.0
         first.indices.forEach { index ->
-            val a = first[index].toDouble()
-            val b = second[index].toDouble()
-            dot += a * b
-            firstNorm += a * a
-            secondNorm += b * b
+            dot += first[index].toDouble() * second[index].toDouble()
         }
-        if (firstNorm <= 0.0 || secondNorm <= 0.0) return -1f
-        return (dot / (sqrt(firstNorm) * sqrt(secondNorm))).toFloat().coerceIn(-1f, 1f)
+        return dot.toFloat().coerceIn(-1f, 1f)
     }
 }
