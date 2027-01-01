@@ -76,9 +76,9 @@ internal class SherpaSpeakerDiarizationEngine(
                 segmentation = OfflineSpeakerSegmentationModelConfig(
                     pyannote = OfflineSpeakerSegmentationPyannoteModelConfig(
                         model = File(models, "segmentation.int8.onnx").absolutePath,
-                        // Pyannote uses 10-second model windows. A 0.15 shift ratio
-                        // advances by 1.5 seconds instead of 1 second, reducing
-                        // overlapping inference work while retaining substantial overlap.
+                        // Pyannote uses 10-second model windows. A 0.18 shift ratio
+                        // advances by 1.8 seconds, reducing repeated ONNX inference by
+                        // about 17% versus 0.15 while retaining 8.2 seconds of overlap.
                         windowShiftRatio = PYANNOTE_WINDOW_SHIFT_RATIO
                     ),
                     numThreads = minOf(4, Runtime.getRuntime().availableProcessors().coerceAtLeast(1)),
@@ -500,7 +500,7 @@ internal class SherpaSpeakerDiarizationEngine(
 
     private companion object {
         const val SAMPLE_RATE = 16_000
-        const val PYANNOTE_WINDOW_SHIFT_RATIO = 0.15f
+        const val PYANNOTE_WINDOW_SHIFT_RATIO = 0.18f
         const val WINDOW_SAMPLES = SAMPLE_RATE.toLong() * 60L * 5L
         const val WINDOW_OVERLAP_SAMPLES = SAMPLE_RATE.toLong() * 30L
         const val WINDOW_STEP_SAMPLES = WINDOW_SAMPLES - WINDOW_OVERLAP_SAMPLES
