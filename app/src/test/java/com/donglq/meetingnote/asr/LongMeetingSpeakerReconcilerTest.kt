@@ -63,6 +63,25 @@ class LongMeetingSpeakerReconcilerTest {
     }
 
     @Test
+    fun centroidUsesBoundedHistoryWhenUpdatingMatchedSpeaker() {
+        val reconciler = LongMeetingSpeakerReconciler()
+        repeat(5) {
+            reconciler.beginWindow()
+            reconciler.assign(0, listOf(vector(1f, 0f)))
+        }
+        reconciler.beginWindow()
+        reconciler.assign(0, listOf(vector(0.8f, 0.6f)))
+
+        val centroid = reconciler.exportState()
+            .getJSONArray("centroids")
+            .getJSONObject(0)
+            .getJSONArray("vector")
+
+        assert(centroid.getDouble(0) > 0.98)
+        assert(centroid.getDouble(1) < 0.2)
+    }
+
+    @Test
     fun missingEmbeddingsNeverForceAMatch() {
         val reconciler = LongMeetingSpeakerReconciler()
         reconciler.beginWindow()
