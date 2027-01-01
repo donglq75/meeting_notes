@@ -21,14 +21,11 @@ class VaultChunkLayoutTest {
         assertTrue(finalLength in 1..chunkBytes)
     }
 
-    @Test
-    fun chunkCountRoundUpDoesNotOverflowLongAddition() {
-        // The subtraction-based formula can calculate this safely even though
-        // the conventional (length + chunkSize - 1) expression would overflow.
-        assertEquals(
-            Int.MAX_VALUE,
-            vaultChunkCount(Long.MAX_VALUE, Int.MAX_VALUE)
-        )
+    @Test(expected = IllegalArgumentException::class)
+    fun hugeLengthIsRejectedInsteadOfWrappingDuringRoundUp() {
+        // The conventional (length + chunkSize - 1) expression would overflow
+        // here and could turn the required chunk count into a negative value.
+        vaultChunkCount(Long.MAX_VALUE, Int.MAX_VALUE)
     }
 
     @Test(expected = IllegalArgumentException::class)
