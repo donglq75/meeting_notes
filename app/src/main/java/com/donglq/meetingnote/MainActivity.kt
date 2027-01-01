@@ -2315,14 +2315,27 @@ private fun MeetingNoteHome(
             IconButton(onClick = {
                 scope.launch {
                     val currentAudio = selectedAudio
+                    var saveError: Exception? = null
                     if (currentAudio != null && workspaceLoadedFor == currentAudio.uri.toString()) {
-                        withContext(Dispatchers.IO) {
-                            saveMeetingWorkspace(context, currentAudio.uri.toString(),
-                                MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, deletedAnnotationIds))
-                            if (transcriptSegments.isNotEmpty()) saveTranscriptDraft(context, currentAudio, transcriptSegments)
+                        try {
+                            withContext(Dispatchers.IO) {
+                                saveMeetingWorkspace(context, currentAudio.uri.toString(),
+                                    MeetingWorkspace(meetingTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations, personalReviewNotes, transcriptHighlights, deletedAnnotationIds))
+                                if (transcriptSegments.isNotEmpty()) saveTranscriptDraft(context, currentAudio, transcriptSegments)
+                            }
+                        } catch (error: Exception) {
+                            saveError = error
                         }
                     }
-                    savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
+                    try {
+                        savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
+                    } catch (error: Exception) {
+                        if (saveError == null) saveError = error
+                    }
+                    if (saveError != null) {
+                        transcriptError = "Không lưu hoặc tải được danh sách phiên họp: ${saveError.localizedMessage ?: saveError.javaClass.simpleName}"
+                    }
+                    // Always expose the catalogue, even when saving the current workspace fails.
                     showSavedMeetingsDialog = true
                 }
             }) {
@@ -2916,8 +2929,30 @@ private fun MeetingNoteHome(
             confirmButton = {
                 TextButton(onClick = {
                     markSessionEdited()
-                    meetingTitle = renameMeetingDraft.trim()
+                    val renamedTitle = renameMeetingDraft.trim()
+                    meetingTitle = renamedTitle
                     showRenameMeetingDialog = false
+                    val audio = selectedAudio
+                    if (audio != null && workspaceLoadedFor == audio.uri.toString()) {
+                        val workspace = MeetingWorkspace(
+                            renamedTitle, meetingNotes, meetingKeywords, timedNotes, segmentAnnotations,
+                            personalReviewNotes, transcriptHighlights, deletedAnnotationIds
+                        )
+                        val transcriptSnapshot = transcriptSegments.toList()
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    saveMeetingWorkspace(context, audio.uri.toString(), workspace)
+                                    if (transcriptSnapshot.isNotEmpty()) {
+                                        saveTranscriptDraft(context, audio, transcriptSnapshot)
+                                    }
+                                }
+                                savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
+                            } catch (error: Exception) {
+                                transcriptError = "Đã đổi tên trên màn hình nhưng chưa lưu bền vững: ${error.localizedMessage ?: error.javaClass.simpleName}"
+                            }
+                        }
+                    }
                 }, enabled = renameMeetingDraft.trim().isNotEmpty()) {
                     Text("Lưu tên")
                 }
