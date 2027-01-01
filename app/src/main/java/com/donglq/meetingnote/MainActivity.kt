@@ -1292,7 +1292,15 @@ private fun MeetingNoteHome(
 
         val loaded = try {
             withContext(Dispatchers.IO) {
-                loadMeetingWorkspace(context, audioKey) to loadTranscriptDraft(context, audio)
+                val workspace = loadMeetingWorkspace(context, audioKey)
+                val draft = loadTranscriptDraft(context, audio)
+                // A completed local transcript created after a previous deletion is
+                // an explicit, user-selected new note. Restore its local catalogue
+                // visibility even when the ASR pass happened before the tombstone fix.
+                if (!draft.isNullOrEmpty()) {
+                    DeletedSessionStore.reviveForFreshAsr(context, audioKey)
+                }
+                workspace to draft
             }
         } catch (error: Exception) {
             ActivityLog.record(context, "SESSION", "open_failed", "ERROR", openOperationId, error = error)
@@ -1321,6 +1329,8 @@ private fun MeetingNoteHome(
                 else -> "Chưa có phụ đề đã lưu cho phiên này."
             }
             workspaceLoadedFor = audioKey
+            // Keep the in-memory catalogue in step with the session just opened.
+            savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
             ActivityLog.record(
                 context, "SESSION", "open_completed", operationId = openOperationId,
                 details = mapOf(
@@ -2522,7 +2532,17 @@ private fun MeetingNoteHome(
                                 personalReviewNotes = rebasedPersonalNotes
                                 transcriptSegments = result.segments
                                 transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(regeneratedText, rebasedHighlights))
-                                withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
+                                withContext(Dispatchers.IO) {
+                                    saveTranscriptDraft(context, audio, result.segments)
+                                    saveMeetingWorkspace(
+                                        context, targetAudioUri,
+                                        MeetingWorkspace(
+                                            meetingTitle, meetingNotes, meetingKeywords, timedNotes,
+                                            segmentAnnotations, personalReviewNotes, transcriptHighlights, deletedAnnotationIds
+                                        )
+                                    )
+                                    listSavedMeetingSessions(context)
+                                }.also { sessions -> savedMeetingSessions = sessions }
                                 transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng."
                                     else "Hoàn tất · ${result.segments.size} đoạn"
                                 ActivityLog.record(
