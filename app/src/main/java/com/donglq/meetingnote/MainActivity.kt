@@ -1321,6 +1321,8 @@ private fun MeetingNoteHome(
                 else -> "Chưa có phụ đề đã lưu cho phiên này."
             }
             workspaceLoadedFor = audioKey
+            // Keep the in-memory catalogue in step with the session just opened.
+            savedMeetingSessions = withContext(Dispatchers.IO) { listSavedMeetingSessions(context) }
             ActivityLog.record(
                 context, "SESSION", "open_completed", operationId = openOperationId,
                 details = mapOf(
@@ -2522,7 +2524,16 @@ private fun MeetingNoteHome(
                                 personalReviewNotes = rebasedPersonalNotes
                                 transcriptSegments = result.segments
                                 transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(regeneratedText, rebasedHighlights))
-                                withContext(Dispatchers.IO) { saveTranscriptDraft(context, audio, result.segments) }
+                                val completedWorkspace = MeetingWorkspace(
+                                    meetingTitle, meetingNotes, meetingKeywords, timedNotes,
+                                    segmentAnnotations, personalReviewNotes, transcriptHighlights, deletedAnnotationIds
+                                )
+                                val refreshedSessions = withContext(Dispatchers.IO) {
+                                    saveTranscriptDraft(context, audio, result.segments)
+                                    saveMeetingWorkspace(context, targetAudioUri, completedWorkspace)
+                                    listSavedMeetingSessions(context)
+                                }
+                                savedMeetingSessions = refreshedSessions
                                 transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng."
                                     else "Hoàn tất · ${result.segments.size} đoạn"
                                 ActivityLog.record(

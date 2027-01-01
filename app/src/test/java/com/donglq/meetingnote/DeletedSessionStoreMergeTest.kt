@@ -4,6 +4,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class DeletedSessionStoreMergeTest {
+    @Test fun onlyDraftWrittenAfterDeletionCanReviveLocalVisibility() {
+        assertEquals(true, isFreshLocalDraftAfterDeletion(100L, 101L))
+        assertEquals(false, isFreshLocalDraftAfterDeletion(100L, 100L))
+        assertEquals(false, isFreshLocalDraftAfterDeletion(100L, 99L))
+    }
+
     @Test fun weakerRemoteMarkerCannotEraseLocalFingerprint() {
         val local = DeletedSessionStore.Tombstone("s1", "u1", 20L, "fp1")
         val remote = DeletedSessionStore.Tombstone("s1", "u1", 10L, "")

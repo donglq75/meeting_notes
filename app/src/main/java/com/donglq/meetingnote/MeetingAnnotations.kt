@@ -217,6 +217,12 @@ private fun listSavedMeetingSessionsRaw(context: Context): List<SavedMeetingSess
                 val previous = sessions[audioUri]
                 val segments = root.optJSONArray("segments")
                 val hasTranscript = segments != null && segments.length() > 0
+                // A new ASR draft written after deletion is a new local note lifecycle.
+                // Reconcile it during catalogue enumeration so it appears without
+                // requiring the user to pick the audio again.
+                if (hasTranscript) {
+                    DeletedSessionStore.reviveForFreshLocalDraft(context, audioUri, file.lastModified())
+                }
                 val uri = Uri.parse(audioUri)
                 val audioName = root.optString("audioName").takeIf { it.isNotBlank() }
                     ?: previous?.audioName
