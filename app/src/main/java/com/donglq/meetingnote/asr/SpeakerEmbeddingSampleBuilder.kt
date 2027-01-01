@@ -10,6 +10,7 @@ package com.donglq.meetingnote.asr
 internal object SpeakerEmbeddingSampleBuilder {
     private const val MIN_CONTINUOUS_SPEECH_SAMPLES = 2_500L * SAMPLE_RATE / 1_000L
     private const val MIN_FRAGMENT_SAMPLES = 500L * SAMPLE_RATE / 1_000L
+    private const val MAX_CONTINUOUS_SAMPLES = 14_000L * SAMPLE_RATE / 1_000L
     private const val MAX_COMBINED_SPEECH_SAMPLES = 8_000L * SAMPLE_RATE / 1_000L
     private const val MAX_FRAGMENT_COUNT = 8
     private const val SILENCE_SAMPLES = SAMPLE_RATE / 8
@@ -33,7 +34,10 @@ internal object SpeakerEmbeddingSampleBuilder {
         // Preserve the established single-utterance path whenever a sufficiently
         // long turn exists. It avoids adding artificial boundaries to clean speech.
         val continuous = ranges
-            .filter { it.last - it.first + 1 >= MIN_CONTINUOUS_SPEECH_SAMPLES }
+            .filter {
+                val length = it.last - it.first + 1L
+                length in MIN_CONTINUOUS_SPEECH_SAMPLES..MAX_CONTINUOUS_SAMPLES
+            }
             .maxByOrNull { it.last - it.first }
         if (continuous != null) return audio.copyOfRange(continuous.first, continuous.last + 1)
 
@@ -41,7 +45,10 @@ internal object SpeakerEmbeddingSampleBuilder {
         // Choose the clearest (longest) fragments first, then restore chronological
         // order before concatenation. Never exceed the embedding input budget.
         val fragments = ranges
-            .filter { it.last - it.first + 1 >= MIN_FRAGMENT_SAMPLES }
+            .filter {
+                val length = it.last - it.first + 1L
+                length in MIN_FRAGMENT_SAMPLES until MIN_CONTINUOUS_SPEECH_SAMPLES
+            }
             .sortedByDescending { it.last - it.first }
         val selected = mutableListOf<IntRange>()
         var speechSamples = 0L
