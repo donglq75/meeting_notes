@@ -512,7 +512,12 @@ internal class VaultSessionSync(
                         async {
                             uploadSlots.withPermit {
                                 val from = index * CHUNK_BYTES
-                                val to = minOf(audio.length.toInt(), from + CHUNK_BYTES)
+                                // Add in Long so the final chunk near Int.MAX_VALUE
+                                // cannot wrap before minOf clamps it to the file length.
+                                val to = minOf(
+                                    audio.length,
+                                    from.toLong() + CHUNK_BYTES.toLong()
+                                ).toInt()
                                 // Allocate the exact authenticated chunk frame once. The previous
                                 // stream-to-array path copied every 2 MB audio slice a second time
                                 // before AES-GCM encryption.
