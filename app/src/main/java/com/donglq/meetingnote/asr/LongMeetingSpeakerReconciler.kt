@@ -80,6 +80,9 @@ internal class LongMeetingSpeakerReconciler(
 
     fun beginWindow() {
         claimedThisWindow.clear()
+        // Centroid adaptation is limited to one update per speaker per window,
+        // not one update for the entire recording.
+        updatedThisWindow.clear()
     }
 
     fun assign(
