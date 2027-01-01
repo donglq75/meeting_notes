@@ -2162,11 +2162,7 @@ internal class VaultSessionSync(
         }
     }
 
-    /**
-     * Constant-space comparison for an existing SAF/MediaStore recording.
-     * Hashes the stream in bounded reads and compares its digest to the authenticated
-     * restored bytes; never allocates another array proportional to recording length.
-     */
+    /** Hashes a staged audio file and the associated workspace/transcript in bounded memory. */
     private fun fingerprintBreakdownForAudioFile(
         audio: File,
         workspace: MeetingWorkspace,
