@@ -2242,26 +2242,6 @@ internal class VaultSessionSync(
         }
     }
 
-    private fun fingerprintForAudioFile(
-        audio: File,
-        workspace: MeetingWorkspace,
-        transcript: List<TranscriptSegment>,
-        legacyWorkspaceOrder: Boolean = false,
-        preIdentityWorkspace: Boolean = false
-    ): String {
-        val workspaceBytes = (when {
-            legacyWorkspaceOrder -> workspaceToLegacyJson(workspace)
-            preIdentityWorkspace -> workspaceToPreIdentityJson(workspace)
-            else -> workspaceToJson(workspace)
-        }).toString().toByteArray(Charsets.UTF_8)
-        return try {
-            computeStreamingSessionFingerprint(audio.inputStream(), workspaceBytes, transcript)
-                .combinedFingerprint
-        } finally {
-            workspaceBytes.fill(0)
-        }
-    }
-
     /** Copy verified audio beside its destination, then atomically swap without truncating the old file. */
     private fun publishRestoredAudioAtomically(staged: File, destination: File) {
         destination.parentFile?.mkdirs()
