@@ -2532,17 +2532,16 @@ private fun MeetingNoteHome(
                                 personalReviewNotes = rebasedPersonalNotes
                                 transcriptSegments = result.segments
                                 transcriptFieldValue = TextFieldValue(buildTranscriptAnnotatedString(regeneratedText, rebasedHighlights))
-                                withContext(Dispatchers.IO) {
+                                val completedWorkspace = MeetingWorkspace(
+                                    meetingTitle, meetingNotes, meetingKeywords, timedNotes,
+                                    segmentAnnotations, personalReviewNotes, transcriptHighlights, deletedAnnotationIds
+                                )
+                                val refreshedSessions = withContext(Dispatchers.IO) {
                                     saveTranscriptDraft(context, audio, result.segments)
-                                    saveMeetingWorkspace(
-                                        context, targetAudioUri,
-                                        MeetingWorkspace(
-                                            meetingTitle, meetingNotes, meetingKeywords, timedNotes,
-                                            segmentAnnotations, personalReviewNotes, transcriptHighlights, deletedAnnotationIds
-                                        )
-                                    )
+                                    saveMeetingWorkspace(context, targetAudioUri, completedWorkspace)
                                     listSavedMeetingSessions(context)
-                                }.also { sessions -> savedMeetingSessions = sessions }
+                                }
+                                savedMeetingSessions = refreshedSessions
                                 transcriptStatus = if (result.segments.isEmpty()) "Không nhận ra lời nói rõ ràng."
                                     else "Hoàn tất · ${result.segments.size} đoạn"
                                 ActivityLog.record(
