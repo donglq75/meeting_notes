@@ -23,7 +23,8 @@ internal class LongMeetingSpeakerReconciler(
     private companion object {
         const val MAX_CENTROID_WEIGHT = 4
     }
-    private val claimedThisWindow = mutableSetOf<String>()
+    private val claimedThisWindow = mutableMapOf<String, MutableList<Pair<Long, Long>>>()
+    private val updatedThisWindow = mutableSetOf<String>()
     private var nextSpeakerNumber = 0
 
     fun exportState(): JSONObject {
@@ -46,6 +47,7 @@ internal class LongMeetingSpeakerReconciler(
     fun restoreState(state: JSONObject) {
         centroids.clear()
         claimedThisWindow.clear()
+        updatedThisWindow.clear()
         nextSpeakerNumber = state.optInt("nextSpeakerNumber", 0).coerceAtLeast(0)
         val savedCentroids = state.optJSONArray("centroids") ?: JSONArray()
         for (index in 0 until savedCentroids.length()) {
@@ -80,13 +82,21 @@ internal class LongMeetingSpeakerReconciler(
         claimedThisWindow.clear()
     }
 
-    fun assign(localSpeakerId: Int, embeddings: List<List<Float>>): String {
+    fun assign(
+        localSpeakerId: Int,
+        embeddings: List<List<Float>>,
+        activeRanges: List<Pair<Long, Long>>
+    ): String {
         require(localSpeakerId >= 0)
         val usable = embeddings.mapNotNull(::normalize).filter { it.size >= 64 }
         val mean = meanVector(usable)
         val ranked = if (mean == null) emptyList() else centroids
             .asSequence()
-            .filterNot { it.id in claimedThisWindow }
+            .filter { candidate ->
+                claimedThisWindow[candidate.id].orEmpty().none { claimedRange ->
+                    activeRanges.any { range -> range.first < claimedRange.second && claimedRange.first < range.second }
+                }
+            }
             .map { it to cosineSimilarity(it.vector, mean) }
             .sortedByDescending { it.second }
             .toList()
@@ -101,23 +111,28 @@ internal class LongMeetingSpeakerReconciler(
         val selected = if (matched != null) {
             // Keep a short rolling history: equal-weight averaging lets one new
             // window move a long-established speaker centroid too abruptly.
-            val previousWeight = matched.samples.coerceIn(1, MAX_CENTROID_WEIGHT)
-            val newWeight = usable.size.coerceAtLeast(1)
-            val updated = weightedMeanVector(
-                matched.vector, previousWeight, mean!!, newWeight
-            ) ?: matched.vector
-            centroids[centroids.indexOfFirst { it.id == matched.id }] =
-                matched.copy(
-                    vector = updated,
-                    samples = (previousWeight + newWeight).coerceAtMost(MAX_CENTROID_WEIGHT)
-                )
+            // Reuse an identity for non-overlapping fragments in this window, but
+            // update its centroid only once so duplicate fragments cannot dominate it.
+            if (matched.id !in updatedThisWindow) {
+                val previousWeight = matched.samples.coerceIn(1, MAX_CENTROID_WEIGHT)
+                val newWeight = usable.size.coerceAtLeast(1)
+                val updated = weightedMeanVector(
+                    matched.vector, previousWeight, mean!!, newWeight
+                ) ?: matched.vector
+                centroids[centroids.indexOfFirst { it.id == matched.id }] =
+                    matched.copy(
+                        vector = updated,
+                        samples = (previousWeight + newWeight).coerceAtMost(MAX_CENTROID_WEIGHT)
+                    )
+                updatedThisWindow += matched.id
+            }
             matched.id
         } else {
             "speaker-${nextSpeakerNumber++}".also { id ->
                 if (mean != null) centroids += Centroid(id, mean, usable.size)
             }
         }
-        claimedThisWindow += selected
+        claimedThisWindow.getOrPut(selected) { mutableListOf() }.addAll(activeRanges)
         return selected
     }
 
