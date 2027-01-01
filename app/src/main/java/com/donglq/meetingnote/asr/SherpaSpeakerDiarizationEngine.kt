@@ -358,6 +358,7 @@ internal class SherpaSpeakerDiarizationEngine(
                                 "nativeDurationMs" to (System.nanoTime() - nativeStartedAt) / 1_000_000L,
                                 "embeddingDurationMs" to embeddingElapsedMs,
                                 "embeddingSampleCount" to embeddingSampleCount,
+                                "combinedShortTurnSampleCount" to combinedShortTurnSampleCount,
                                 "windowReadDurationMs" to windowReadDurationMs
                             )
                         )
