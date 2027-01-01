@@ -479,7 +479,7 @@ internal class SherpaSpeakerDiarizationEngine(
         const val WINDOW_STEP_SAMPLES = WINDOW_SAMPLES - WINDOW_OVERLAP_SAMPLES
         // Keep each JNI FloatArray small; reserve headroom for ONNX tensors and the Android UI.
         const val MIN_FREE_HEAP_RESERVE_BYTES = 48L * 1024L * 1024L
-        const val MAX_EMBEDDINGS_PER_LOCAL_SPEAKER = 2
+        const val MAX_EMBEDDINGS_PER_LOCAL_SPEAKER = 1
         const val CHECKPOINT_VERSION = 1
     }
 }
