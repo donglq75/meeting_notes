@@ -8,20 +8,20 @@ package com.donglq.meetingnote.asr
  * with silence between them so the embedding model still receives enough speech.
  */
 internal object SpeakerEmbeddingSampleBuilder {
+    private const val SAMPLE_RATE = 16_000
     private const val MIN_CONTINUOUS_SPEECH_SAMPLES = 2_500L * SAMPLE_RATE / 1_000L
     private const val MIN_FRAGMENT_SAMPLES = 500L * SAMPLE_RATE / 1_000L
     private const val MAX_CONTINUOUS_SAMPLES = 14_000L * SAMPLE_RATE / 1_000L
     private const val MAX_COMBINED_SPEECH_SAMPLES = 8_000L * SAMPLE_RATE / 1_000L
     private const val MAX_FRAGMENT_COUNT = 8
     private const val SILENCE_SAMPLES = SAMPLE_RATE / 8
-    private const val SAMPLE_RATE = 16_000
 
     fun build(
         audio: FloatArray,
         rangesSeconds: List<Pair<Float, Float>>,
         sampleRate: Int = SAMPLE_RATE
     ): FloatArray? {
-        if (audio.isEmpty() || sampleRate <= 0 || rangesSeconds.isEmpty()) return null
+        if (audio.isEmpty() || sampleRate != SAMPLE_RATE || rangesSeconds.isEmpty()) return null
 
         val ranges = rangesSeconds.mapNotNull { (rawStart, rawEnd) ->
             if (!rawStart.isFinite() || !rawEnd.isFinite() || rawEnd <= rawStart) return@mapNotNull null
@@ -56,6 +56,7 @@ internal object SpeakerEmbeddingSampleBuilder {
             val length = fragment.last - fragment.first + 1L
             if (selected.size >= MAX_FRAGMENT_COUNT) break
             if (speechSamples + length > MAX_COMBINED_SPEECH_SAMPLES) continue
+            if (selected.any { fragment.first <= it.last && it.first <= fragment.last }) continue
             selected += fragment
             speechSamples += length
             if (speechSamples >= MIN_CONTINUOUS_SPEECH_SAMPLES) break
