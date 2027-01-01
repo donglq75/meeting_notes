@@ -476,7 +476,7 @@ internal class VaultSessionSync(
                     }.getOrDefault("")
                 }
                 val remoteChunkArray = latestRemoteForSession.manifest.optJSONArray("chunkIds")
-                val expectedChunkCount = ((audio.length + CHUNK_BYTES - 1) / CHUNK_BYTES).toInt()
+                val expectedChunkCount = vaultChunkCount(audio.length, CHUNK_BYTES)
                 val candidateIds = remoteChunkArray?.let { array ->
                     (0 until array.length()).map { index -> array.optString(index) }
                 }.orEmpty()
