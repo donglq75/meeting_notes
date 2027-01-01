@@ -713,8 +713,11 @@ internal class VaultSessionSync(
         val ids = manifest.optJSONArray("chunkIds") ?: error("Manifest thiếu danh sách audio.")
         val audioLength = manifest.optInt("audioLength", -1)
         require(audioLength > 0) { "Manifest có kích thước audio không hợp lệ." }
-        val expectedChunkCount = (audioLength + CHUNK_BYTES - 1) / CHUNK_BYTES
-        require(ids.length() == expectedChunkCount) {
+        // Promote before addition: the manifest length is an Int and the
+        // round-up expression can overflow near the supported 2 GiB boundary.
+        val expectedChunkCount = (audioLength.toLong() + CHUNK_BYTES.toLong() - 1L) /
+            CHUNK_BYTES.toLong()
+        require(ids.length().toLong() == expectedChunkCount) {
             "Số chunk audio không khớp kích thước bản ghi."
         }
         onDiagnostic(
@@ -756,8 +759,12 @@ internal class VaultSessionSync(
                                     require(total == ids.length() && index in seen.indices) {
                                         "Thứ tự chunk audio không hợp lệ."
                                     }
-                                    val offset = index * CHUNK_BYTES
-                                    val expectedPartLength = minOf(CHUNK_BYTES, audioLength - offset)
+                                    // Keep file offsets in Long; an Int multiplication can
+                                    // wrap for the final chunk of a large recording.
+                                    val offset = index.toLong() * CHUNK_BYTES.toLong()
+                                    val expectedPartLength = minOf(
+                                        CHUNK_BYTES.toLong(), audioLength.toLong() - offset
+                                    ).toInt()
                                     require(expectedPartLength > 0 && input.available() == expectedPartLength) {
                                         "Kích thước chunk audio không hợp lệ."
                                     }
