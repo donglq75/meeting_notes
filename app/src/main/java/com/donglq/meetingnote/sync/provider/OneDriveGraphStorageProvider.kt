@@ -303,7 +303,7 @@ class OneDriveGraphStorageProvider(
         private const val DEFAULT_FOLDER = "MeetingNoteVault"
         private const val OBJECT_SUFFIX = ".mnv"
         private const val SIMPLE_UPLOAD_LIMIT = 4 * 1024 * 1024
-        private const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+        internal const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
         private val OBJECT_ID_PATTERN = Regex("[A-Za-z0-9_-]{16,128}")
         private val OBJECT_FILE_PATTERN = Regex("[A-Za-z0-9_-]{16,128}\\.mnv")
     }
@@ -368,7 +368,7 @@ class UrlConnectionGraphHttpClient : GraphHttpClient {
                 val status = connection.responseCode
                 val stream = if (status in 200..299) connection.inputStream else connection.errorStream
                 val bytes = stream?.use { input ->
-                    readBoundedGraphResponse(input, MAX_RESPONSE_BYTES)
+                    readBoundedGraphResponse(input, OneDriveGraphStorageProvider.MAX_RESPONSE_BYTES)
                 } ?: ByteArray(0)
                 responseCompleted = true
                 return@withContext GraphHttpResponse(status, bytes)
