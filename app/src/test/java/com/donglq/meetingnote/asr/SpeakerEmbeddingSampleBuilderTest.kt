@@ -48,8 +48,10 @@ class SpeakerEmbeddingSampleBuilderTest {
             listOf(0.0f to 1.8f, 1.0f to 2.8f, 3.5f to 4.7f)
         )
 
-        // The first two detections overlap; only the first is retained. The
-        // remaining 1.2 seconds are not enough to form a valid embedding sample.
-        assertNull(sample)
+        // The overlapping 1.8-second fragment is skipped; the independent
+        // 1.2-second turn is retained, producing 3 seconds of speech total.
+        assertTrue(sample != null)
+        assertEquals(sampleRate * 3 + sampleRate / 8, sample!!.size)
+        assertEquals(audio[(3.5f * sampleRate).toInt()], sample[sampleRate * 2 - sampleRate / 5])
     }
 }
