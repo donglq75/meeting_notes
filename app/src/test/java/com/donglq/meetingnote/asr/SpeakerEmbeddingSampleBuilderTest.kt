@@ -16,7 +16,7 @@ class SpeakerEmbeddingSampleBuilderTest {
             listOf(0.2f to 1.2f, 2.0f to 5.5f)
         )
 
-        assertEquals(sampleRate * 3 + 1, sample!!.size)
+        assertEquals(sampleRate * 3 + sampleRate / 2, sample!!.size)
         assertEquals(audio[(2.0f * sampleRate).toInt()], sample[0])
     }
 
@@ -30,7 +30,7 @@ class SpeakerEmbeddingSampleBuilderTest {
 
         assertTrue(sample != null)
         // 3.3 seconds of speech plus two 125 ms separators.
-        assertEquals(sampleRate * 3 + sampleRate * 3 / 10, sample!!.size)
+        assertEquals(sampleRate * 3 + sampleRate * 55 / 100, sample!!.size)
     }
 
     @Test
