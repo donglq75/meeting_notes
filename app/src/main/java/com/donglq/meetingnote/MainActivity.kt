@@ -2464,6 +2464,9 @@ private fun MeetingNoteHome(
                 val previousPersonalNotes = personalReviewNotes.toList()
                 // Invalidate any slower initial draft restore before it can replace this ASR result.
                 transcriptLoadGeneration++
+                // A deliberate new ASR pass on a previously deleted audio URI
+                // creates a fresh local note; keep the old Vault tombstone identity.
+                DeletedSessionStore.reviveForFreshAsr(context, audio.uri.toString())
                 AsrProcessingService.start(context)
                 taskScope.launch {
                     isRecognizing = true; asrProgress = 0f; transcriptError = null

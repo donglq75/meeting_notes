@@ -95,6 +95,30 @@ internal object DeletedSessionStore {
         }).toString(), Charsets.UTF_8)
     }
 
+    /**
+     * A deliberate fresh ASR run on an audio URI starts a new local note lifecycle.
+     * Remove only the URI-based local visibility marker; retain the old Vault ID and
+     * fingerprint so its remote deletion remains authoritative and the new local
+     * note can be uploaded as a separate session.
+     */
+    @Synchronized
+    fun reviveForFreshAsr(context: Context, audioUri: String) {
+        val hash = uriHash(audioUri)
+        val remaining = all(context).mapNotNull { item ->
+            if (item.uriHash != hash) item
+            else item.copy(uriHash = "").takeIf {
+                it.sessionId.isNotBlank() || it.fingerprint.isNotBlank()
+            }
+        }
+        file(context).writeText(JSONObject().put("items", JSONArray().apply {
+            remaining.forEach { item ->
+                put(JSONObject().put("sessionId", item.sessionId)
+                    .put("uriHash", item.uriHash).put("deletedAt", item.deletedAt)
+                    .put("fingerprint", item.fingerprint))
+            }
+        }).toString(), Charsets.UTF_8)
+    }
+
     fun isDeletedUri(context: Context, audioUri: String): Boolean {
         val entries = all(context)
         val hash = uriHash(audioUri)
