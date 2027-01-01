@@ -85,7 +85,7 @@ internal class LongMeetingSpeakerReconciler(
     fun assign(
         localSpeakerId: Int,
         embeddings: List<List<Float>>,
-        activeRanges: List<Pair<Long, Long>>
+        activeRanges: List<Pair<Long, Long>> = emptyList()
     ): String {
         require(localSpeakerId >= 0)
         val usable = embeddings.mapNotNull(::normalize).filter { it.size >= 64 }
