@@ -434,7 +434,7 @@ internal class VaultSessionSync(
                 val latestChunkIds = latestChunkArray?.let { array ->
                     (0 until array.length()).map { index -> array.optString(index) }
                 }.orEmpty()
-                val expectedLatestChunks = ((audio.length + CHUNK_BYTES - 1) / CHUNK_BYTES).toInt()
+                val expectedLatestChunks = vaultChunkCount(audio.length, CHUNK_BYTES)
                 val availableLatestChunks = getRemoteObjectSnapshot(provider).map { it.objectId }.toSet()
                 val latestAudioReferencesValid = latestChunkIds.size == expectedLatestChunks &&
                     latestChunkIds.all { it.isNotBlank() && it in availableLatestChunks }
@@ -501,7 +501,7 @@ internal class VaultSessionSync(
                     )
                 }
             }
-            val count = ((audio.length + CHUNK_BYTES - 1) / CHUNK_BYTES).toInt()
+            val count = vaultChunkCount(audio.length, CHUNK_BYTES)
             if (!reusedAudioChunks) {
                 // Upload a small bounded window in parallel. Keep the index->ID map
                 // independently of coroutine completion so successful objects remain
@@ -720,8 +720,7 @@ internal class VaultSessionSync(
         require(audioLength > 0) { "Manifest có kích thước audio không hợp lệ." }
         // Promote before addition: the manifest length is an Int and the
         // round-up expression can overflow near the supported 2 GiB boundary.
-        val expectedChunkCount = (audioLength.toLong() + CHUNK_BYTES.toLong() - 1L) /
-            CHUNK_BYTES.toLong()
+        val expectedChunkCount = vaultChunkCount(audioLength.toLong(), CHUNK_BYTES)
         require(ids.length().toLong() == expectedChunkCount) {
             "Số chunk audio không khớp kích thước bản ghi."
         }
@@ -766,10 +765,8 @@ internal class VaultSessionSync(
                                     }
                                     // Keep file offsets in Long; an Int multiplication can
                                     // wrap for the final chunk of a large recording.
-                                    val offset = index.toLong() * CHUNK_BYTES.toLong()
-                                    val expectedPartLength = minOf(
-                                        CHUNK_BYTES.toLong(), audioLength.toLong() - offset
-                                    ).toInt()
+                                    val offset = vaultChunkOffset(index, CHUNK_BYTES)
+                                    val expectedPartLength = vaultChunkLength(audioLength.toLong(), index, CHUNK_BYTES)
                                     require(expectedPartLength > 0 && input.available() == expectedPartLength) {
                                         "Kích thước chunk audio không hợp lệ."
                                     }
@@ -2093,7 +2090,7 @@ internal class VaultSessionSync(
         require(ids.length() > 0) { "Empty audio" }
         val audioLength = item.manifest.optLong("audioLength", -1L)
         require(audioLength > 0L && audioLength <= Int.MAX_VALUE.toLong()) { "Invalid audio length" }
-        val expectedChunkCount = ((audioLength + CHUNK_BYTES - 1L) / CHUNK_BYTES).toInt()
+        val expectedChunkCount = vaultChunkCount(audioLength, CHUNK_BYTES)
         require(ids.length() == expectedChunkCount) { "Audio chunk count mismatch" }
         val seen = BooleanArray(ids.length())
         val stageDirectory = File(app.cacheDir, "vault_inspect").apply { mkdirs() }
@@ -2117,8 +2114,8 @@ internal class VaultSessionSync(
                         require(count == ids.length() && index in seen.indices && !seen[index]) {
                             "Invalid chunk order"
                         }
-                        val offset = index.toLong() * CHUNK_BYTES
-                        val expectedPartLength = minOf(CHUNK_BYTES.toLong(), audioLength - offset).toInt()
+                        val offset = vaultChunkOffset(index, CHUNK_BYTES)
+                        val expectedPartLength = vaultChunkLength(audioLength, index, CHUNK_BYTES)
                         require(expectedPartLength > 0 && input.available() == expectedPartLength) {
                             "Invalid chunk length"
                         }
