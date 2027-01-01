@@ -274,41 +274,40 @@ internal class SherpaSpeakerDiarizationEngine(
                             .groupBy { it.speaker }
                         val localSpeakerIds = segmentsBySpeaker.keys.sorted()
                         // The native diarizer has already done segmentation and local clustering.
-                        // Re-embedding every short turn duplicates expensive CPU work on-device.
-                        // Keep only the clearest long turn per local speaker; this is
-                        // enough to build a cross-window identity sample without allowing
-                        // a talkative speaker to dominate processing time.
+                        // Prefer one clean long utterance. If a speaker appears only in short,
+                        // fragmented turns, combine a few of that speaker's own turns into one
+                        // bounded sample rather than leaving its cross-window identity empty.
+                        // This still runs at most one embedding inference per local speaker.
                         val embeddingStartedAt = System.nanoTime()
                         var embeddingSampleCount = 0
+                        var combinedShortTurnSampleCount = 0
                         val globalIds = localSpeakerIds.associateWith { localSpeakerId ->
-                            val representativeTurn = segmentsBySpeaker[localSpeakerId]
-                                ?.asSequence()
-                                ?.filter { turn ->
-                                    val durationMs = ((turn.end - turn.start) * 1000f).toLong()
+                            val speakerTurns = segmentsBySpeaker[localSpeakerId].orEmpty()
+                            val sample = SpeakerEmbeddingSampleBuilder.build(
+                                samples,
+                                speakerTurns.map { it.start to it.end }
+                            )
+                            if (sample != null && speakerTurns.none {
+                                    val durationMs = ((it.end - it.start) * 1000f).toLong()
                                     durationMs in 2_500L..14_000L
                                 }
-                                ?.maxByOrNull { it.end - it.start }
-                            val vector = representativeTurn?.let { turn ->
-                                val start = (turn.start * SAMPLE_RATE).toInt().coerceIn(0, samples.size)
-                                val end = (turn.end * SAMPLE_RATE).toInt().coerceIn(start, samples.size)
-                                if (end - start < SAMPLE_RATE * 2 / 1) null
-                                else {
-                                    val stream = embeddingExtractor.createStream()
-                                    try {
-                                        stream.acceptWaveform(samples.copyOfRange(start, end), SAMPLE_RATE)
-                                        stream.inputFinished()
-                                        if (!embeddingExtractor.isReady(stream)) null
-                                        else embeddingExtractor.compute(stream).toList()
-                                            .takeIf { it.size >= 64 && it.all(Float::isFinite) }
-                                    } catch (_: Exception) {
-                                        null
-                                    } finally {
-                                        stream.release()
-                                    }
+                            ) combinedShortTurnSampleCount++
+                            val vector = sample?.let { waveform ->
+                                val stream = embeddingExtractor.createStream()
+                                try {
+                                    stream.acceptWaveform(waveform, SAMPLE_RATE)
+                                    stream.inputFinished()
+                                    if (!embeddingExtractor.isReady(stream)) null
+                                    else embeddingExtractor.compute(stream).toList()
+                                        .takeIf { it.size >= 64 && it.all(Float::isFinite) }
+                                } catch (_: Exception) {
+                                    null
+                                } finally {
+                                    stream.release()
                                 }
                             }
                             if (vector != null) embeddingSampleCount++
-                            val activeRanges = segmentsBySpeaker[localSpeakerId].orEmpty().map { turn ->
+                            val activeRanges = speakerTurns.map { turn ->
                                 val startMs = (turn.start * 1000f).toLong().coerceAtLeast(0L)
                                 val endMs = (turn.end * 1000f).toLong().coerceAtLeast(startMs + 1L)
                                 startMs to endMs
