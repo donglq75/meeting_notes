@@ -1292,15 +1292,7 @@ private fun MeetingNoteHome(
 
         val loaded = try {
             withContext(Dispatchers.IO) {
-                val workspace = loadMeetingWorkspace(context, audioKey)
-                val draft = loadTranscriptDraft(context, audio)
-                // A completed local transcript created after a previous deletion is
-                // an explicit, user-selected new note. Restore its local catalogue
-                // visibility even when the ASR pass happened before the tombstone fix.
-                if (!draft.isNullOrEmpty()) {
-                    DeletedSessionStore.reviveForFreshAsr(context, audioKey)
-                }
-                workspace to draft
+                loadMeetingWorkspace(context, audioKey) to loadTranscriptDraft(context, audio)
             }
         } catch (error: Exception) {
             ActivityLog.record(context, "SESSION", "open_failed", "ERROR", openOperationId, error = error)
