@@ -721,7 +721,7 @@ internal class VaultSessionSync(
         // Promote before addition: the manifest length is an Int and the
         // round-up expression can overflow near the supported 2 GiB boundary.
         val expectedChunkCount = vaultChunkCount(audioLength.toLong(), CHUNK_BYTES)
-        require(ids.length().toLong() == expectedChunkCount) {
+        require(ids.length() == expectedChunkCount) {
             "Số chunk audio không khớp kích thước bản ghi."
         }
         onDiagnostic(
