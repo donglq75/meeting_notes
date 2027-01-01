@@ -501,6 +501,7 @@ internal class SherpaSpeakerDiarizationEngine(
 
     private companion object {
         const val SAMPLE_RATE = 16_000
+        const val PYANNOTE_WINDOW_SHIFT_RATIO = 0.15f
         const val WINDOW_SAMPLES = SAMPLE_RATE.toLong() * 60L * 5L
         const val WINDOW_OVERLAP_SAMPLES = SAMPLE_RATE.toLong() * 30L
         const val WINDOW_STEP_SAMPLES = WINDOW_SAMPLES - WINDOW_OVERLAP_SAMPLES
