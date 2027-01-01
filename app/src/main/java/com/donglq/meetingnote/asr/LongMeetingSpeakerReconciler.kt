@@ -20,6 +20,9 @@ internal class LongMeetingSpeakerReconciler(
     )
 
     private val centroids = mutableListOf<Centroid>()
+    private companion object {
+        const val MAX_CENTROID_WEIGHT = 4
+    }
     private val claimedThisWindow = mutableSetOf<String>()
     private var nextSpeakerNumber = 0
 
@@ -91,9 +94,18 @@ internal class LongMeetingSpeakerReconciler(
         }
 
         val selected = if (matched != null) {
-            val updated = meanVector(listOf(matched.vector, mean!!)) ?: matched.vector
+            // Keep a short rolling history: equal-weight averaging lets one new
+            // window move a long-established speaker centroid too abruptly.
+            val previousWeight = matched.samples.coerceIn(1, MAX_CENTROID_WEIGHT)
+            val newWeight = usable.size.coerceAtLeast(1)
+            val updated = weightedMeanVector(
+                matched.vector, previousWeight, mean!!, newWeight
+            ) ?: matched.vector
             centroids[centroids.indexOfFirst { it.id == matched.id }] =
-                matched.copy(vector = updated, samples = matched.samples + usable.size)
+                matched.copy(
+                    vector = updated,
+                    samples = (previousWeight + newWeight).coerceAtMost(MAX_CENTROID_WEIGHT)
+                )
             matched.id
         } else {
             "speaker-${nextSpeakerNumber++}".also { id ->
@@ -117,6 +129,23 @@ internal class LongMeetingSpeakerReconciler(
         if (vectors.any { it.size != dimension }) return null
         val mean = List(dimension) { index -> vectors.sumOf { it[index].toDouble() }.toFloat() / vectors.size }
         return normalize(mean)
+    }
+
+    private fun weightedMeanVector(
+        first: List<Float>,
+        firstWeight: Int,
+        second: List<Float>,
+        secondWeight: Int
+    ): List<Float>? {
+        if (first.isEmpty() || first.size != second.size ||
+            firstWeight <= 0 || secondWeight <= 0
+        ) return null
+        val totalWeight = firstWeight.toDouble() + secondWeight.toDouble()
+        val combined = List(first.size) { index ->
+            ((first[index].toDouble() * firstWeight) +
+                (second[index].toDouble() * secondWeight)) / totalWeight
+        }
+        return normalize(combined)
     }
 
     private fun cosineSimilarity(first: List<Float>, second: List<Float>): Float {
