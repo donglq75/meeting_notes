@@ -153,6 +153,9 @@ internal class SherpaSpeakerDiarizationEngine(
                 // during long recordings. A shorter final window gets its own exact-size
                 // array so stale samples from the previous window are never processed.
                 val reusableWindowBuffer = FloatArray(minOf(WINDOW_SAMPLES, sampleCount).toInt())
+                // Read PCM in bounded byte blocks instead of invoking readShort() for
+                // every sample. Keep the existing big-endian interpretation unchanged.
+                val pcmReadBuffer = ByteArray(128 * 1024)
                 val pcm = java.io.RandomAccessFile(pcm16kMono, "r")
                 try {
                     var windowIndex = firstWindowIndex
@@ -215,8 +218,20 @@ internal class SherpaSpeakerDiarizationEngine(
                             )
                         }
                         pcm.seek(windowStartSample * 2L)
-                        for (index in 0 until windowSampleCount) {
-                            samples[index] = pcm.readShort().toFloat() / 32768f
+                        var sampleIndex = 0
+                        var remainingBytes = windowSampleCount * Short.SIZE_BYTES
+                        while (remainingBytes > 0) {
+                            val bytesToRead = minOf(remainingBytes, pcmReadBuffer.size)
+                            pcm.readFully(pcmReadBuffer, 0, bytesToRead)
+                            var byteIndex = 0
+                            val samplesInBlock = bytesToRead / Short.SIZE_BYTES
+                            repeat(samplesInBlock) {
+                                val value = (pcmReadBuffer[byteIndex].toInt() shl 8) or
+                                    (pcmReadBuffer[byteIndex + 1].toInt() and 0xff)
+                                samples[sampleIndex++] = value.toFloat() / 32768f
+                                byteIndex += Short.SIZE_BYTES
+                            }
+                            remainingBytes -= bytesToRead
                         }
 
                         val windowReadDurationMs = (System.nanoTime() - windowReadStartedAt) / 1_000_000L
@@ -257,8 +272,8 @@ internal class SherpaSpeakerDiarizationEngine(
                             .toList()
                         // The native diarizer has already done segmentation and local clustering.
                         // Re-embedding every short turn duplicates expensive CPU work on-device.
-                        // Keep at most two of the clearest long turns per local speaker; this is
-                        // enough to build a stable cross-window identity sample without allowing
+                        // Keep only the clearest long turn per local speaker; this is
+                        // enough to build a cross-window identity sample without allowing
                         // a talkative speaker to dominate processing time.
                         val embeddingStartedAt = System.nanoTime()
                         var embeddingSampleCount = 0
