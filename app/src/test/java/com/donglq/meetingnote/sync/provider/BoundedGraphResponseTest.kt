@@ -17,7 +17,7 @@ class BoundedGraphResponseTest {
         assertArrayEquals(expected, actual)
     }
 
-    @Test(expected = IllegalArgumentException::class)
+    @Test(expected = IOException::class)
     fun rejectsResponseOneByteOverLimit() {
         readBoundedGraphResponse(ByteArrayInputStream(byteArrayOf(1, 2, 3)), 2)
     }
