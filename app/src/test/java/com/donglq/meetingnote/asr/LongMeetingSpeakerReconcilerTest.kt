@@ -104,6 +104,37 @@ class LongMeetingSpeakerReconcilerTest {
     }
 
     @Test
+    fun centroidUpdatesAgainInEachNewWindow() {
+        val reconciler = LongMeetingSpeakerReconciler()
+        reconciler.beginWindow()
+        val speaker = reconciler.assign(0, listOf(vector(1f, 0f)))
+
+        reconciler.beginWindow()
+        val firstMatch = reconciler.assign(0, listOf(vector(0.8f, 0.6f)))
+        assertEquals(speaker, firstMatch)
+        val afterFirstWindow = reconciler.exportState()
+            .getJSONArray("centroids").getJSONObject(0).getJSONArray("vector")
+            .getDouble(1)
+
+        // A second fragment of the same speaker in this window must not
+        // update the centroid a second time.
+        reconciler.assign(1, listOf(vector(0.8f, 0.6f)), listOf(5_000L to 7_000L))
+        val afterSecondFragment = reconciler.exportState()
+            .getJSONArray("centroids").getJSONObject(0).getJSONArray("vector")
+            .getDouble(1)
+        assertEquals(afterFirstWindow, afterSecondFragment, 1e-6)
+
+        // The next window must be allowed to adapt the same global speaker again.
+        reconciler.beginWindow()
+        val nextWindowMatch = reconciler.assign(0, listOf(vector(0.6f, 0.8f)))
+        assertEquals(speaker, nextWindowMatch)
+        val afterNextWindow = reconciler.exportState()
+            .getJSONArray("centroids").getJSONObject(0).getJSONArray("vector")
+            .getDouble(1)
+        assert(afterNextWindow > afterSecondFragment)
+    }
+
+    @Test
     fun restoredCentroidIsNormalizedBeforeDotProductMatching() {
         val snapshot = org.json.JSONObject()
             .put("nextSpeakerNumber", 1)
