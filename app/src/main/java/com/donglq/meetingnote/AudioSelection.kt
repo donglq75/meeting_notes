@@ -2,6 +2,7 @@ package com.donglq.meetingnote
 
 import android.content.ContentResolver
 import android.net.Uri
+import androidx.compose.runtime.saveable.Saver
 import android.provider.OpenableColumns
 
 /** Audio document metadata selected through Android's Storage Access Framework. */
@@ -33,3 +34,14 @@ internal fun describeAudio(contentResolver: ContentResolver, uri: Uri): AudioSel
     }.getOrNull()
     return selection ?: AudioSelection(uri, uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "Tệp âm thanh", null)
 }
+
+/** Persists the selected audio URI across Activity/process recreation. */
+internal val audioSelectionSaver = Saver<AudioSelection?, String>(
+    save = { audio -> audio?.uri?.toString().orEmpty() },
+    restore = { savedUri ->
+        savedUri.takeIf { it.isNotBlank() }?.let { value ->
+            val uri = Uri.parse(value)
+            AudioSelection(uri, uri.lastPathSegment ?: "Tệp âm thanh", null)
+        }
+    }
+)
