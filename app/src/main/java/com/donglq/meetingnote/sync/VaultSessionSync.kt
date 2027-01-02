@@ -248,15 +248,15 @@ internal class VaultSessionSync(
             if (localMeta == null) {
                 // Exact duplicate identity is the pair (meeting title, complete
                 // authenticated payload fingerprint). The fingerprint covers audio,
-                // Workspace title and important-content text define the duplicate note.
+                // Workspace title, important-content text, and hashtags define the duplicate note.
                 val localNoteIdentity = exactMeetingDuplicateKey(
-                    stableMeetingNoteTitle(workspace.title, audioName), workspace.notes
+                    stableMeetingNoteTitle(workspace.title, audioName), workspace.notes, workspace.keywords
                 )
                 val matchingRemote = remoteManifests.filter { remote ->
                     val remoteWorkspace = remote.manifest.optJSONObject("workspace") ?: JSONObject()
                     exactMeetingDuplicateKey(
                         stableMeetingNoteTitle(remoteWorkspace.optString("title"), remote.manifest.optString("audioName")),
-                        remoteWorkspace.optString("notes")
+                        remoteWorkspace.optString("notes"), remoteWorkspace.optString("keywords")
                     ) == localNoteIdentity && localNoteIdentity != null
                 }
                 val existing = matchingRemote.maxByOrNull { it.updatedAt }
@@ -1019,7 +1019,7 @@ internal class VaultSessionSync(
                 val selectedWorkspace = selected.manifest.optJSONObject("workspace") ?: JSONObject()
                 val identity = exactMeetingDuplicateKey(
                     stableMeetingNoteTitle(selectedWorkspace.optString("title"), selected.manifest.optString("audioName")),
-                    selectedWorkspace.optString("notes")
+                    selectedWorkspace.optString("notes"), selectedWorkspace.optString("keywords")
                 )
                 if (identity != null && !processedRemoteExactContent.add(identity)) {
                     alreadyPresent++
@@ -2443,7 +2443,7 @@ internal class VaultSessionSync(
     private fun exactDuplicateKeyForLocal(session: com.donglq.meetingnote.SavedMeetingSession): String? {
         val workspace = loadMeetingWorkspace(app, session.audioUri)
         return exactMeetingDuplicateKey(
-            stableMeetingNoteTitle(workspace.title, session.audioName), workspace.notes
+            stableMeetingNoteTitle(workspace.title, session.audioName), workspace.notes, workspace.keywords
         )
     }
 
