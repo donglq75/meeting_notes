@@ -34,6 +34,12 @@ class ImportantContentLinkingTest {
     }
 
     @Test
+    fun ignoresReversedAnnotationRange() {
+        val reversed = TranscriptHighlight(5, 2, "#3988E8", "reversed")
+        assertNull(findImportantContentHighlight(listOf(reversed), "Nội dung", "dung", 0, false))
+    }
+
+    @Test
     fun negativeOccurrenceReturnsNull() {
         val highlight = TranscriptHighlight(0, 4, "#3988E8", "h1")
         assertNull(findImportantContentHighlight(listOf(highlight), "Ghi chú", "Ghi", -1, false))
