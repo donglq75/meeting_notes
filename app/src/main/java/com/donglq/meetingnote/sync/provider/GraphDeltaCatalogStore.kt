@@ -80,26 +80,7 @@ internal class GraphDeltaCatalogStore(private val filesDir: File) {
         var link = startingLink
         while (true) {
             val page = provider.listDeltaPage(link)
-            // Remove by Graph item ID, not filename: deleted facets are allowed
-            // to omit name. Also remove an old ID if Graph reports a renamed/replaced
-            // item under the same driveItem ID or object filename.
-            if (page.deletedItemIds.isNotEmpty()) {
-                val deleted = page.deletedItemIds.toSet()
-                val iterator = catalog.iterator()
-                while (iterator.hasNext()) {
-                    if (iterator.next().value.graphItemId in deleted) iterator.remove()
-                }
-            }
-            page.upserts.forEach { item ->
-                val iterator = catalog.iterator()
-                while (iterator.hasNext()) {
-                    val old = iterator.next().value
-                    if (old.objectId == item.objectId ||
-                        (item.graphItemId != null && old.graphItemId == item.graphItemId)
-                    ) iterator.remove()
-                }
-                catalog[item.objectId] = item
-            }
+            GraphDeltaCatalogReducer.applyPage(catalog, page)
             if (page.nextLink != null) {
                 link = page.nextLink
                 continue
