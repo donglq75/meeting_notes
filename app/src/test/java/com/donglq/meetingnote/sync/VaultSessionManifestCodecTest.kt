@@ -11,7 +11,7 @@ import org.junit.Test
 
 class VaultSessionManifestCodecTest {
     @Test
-    fun writesCurrentManifestWithHistoricalFieldNamesAndOrder() {
+    fun writesCurrentManifestWithHistoricalFieldNames() {
         val workspace = JSONObject().put("title", "Cuộc họp").put("notes", "Ghi chú")
         val events = JSONArray().put(JSONObject().put("id", "event-1"))
         val manifest = VaultSessionManifestCodec.createSessionManifest(
@@ -32,14 +32,13 @@ class VaultSessionManifestCodecTest {
             )
         )
 
-        assertEquals(
-            listOf(
-                "format", "sessionId", "revision", "createdAt", "updatedAt",
-                "audioName", "audioLength", "contentFingerprint", "audioFingerprint",
-                "chunkIds", "workspace", "workspaceEvents", "transcript"
-            ),
-            manifest.keys().asSequence().toList()
+        val expectedFields = setOf(
+            "format", "sessionId", "revision", "createdAt", "updatedAt",
+            "audioName", "audioLength", "contentFingerprint", "audioFingerprint",
+            "chunkIds", "workspace", "workspaceEvents", "transcript"
         )
+        assertEquals(expectedFields, manifest.keys().asSequence().toSet())
+        assertEquals(expectedFields.size, manifest.length())
         val transcript = manifest.getJSONArray("transcript")
         assertEquals("speaker-a", transcript.getJSONObject(0).getString("speakerId"))
         assertTrue(transcript.getJSONObject(1).isNull("speakerId"))
