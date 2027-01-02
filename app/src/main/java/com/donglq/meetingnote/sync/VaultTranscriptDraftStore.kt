@@ -16,7 +16,11 @@ import java.security.MessageDigest
  * Uses the same atomic file helpers as the original VaultSessionSync implementation
  * so a process interruption cannot leave a partially-written transcript draft.
  */
-internal class VaultTranscriptDraftStore(private val filesDir: File) {
+internal class VaultTranscriptDraftStore(
+    private val filesDir: File,
+    private val readText: (File) -> String = ::readAtomicText,
+    private val writeText: (File, String) -> Unit = ::writeAtomicText
+) {
     private fun draftFile(audioUri: String): File {
         val key = MessageDigest.getInstance("SHA-256")
             .digest(audioUri.toByteArray(Charsets.UTF_8))
@@ -27,7 +31,7 @@ internal class VaultTranscriptDraftStore(private val filesDir: File) {
     fun read(audioUri: String): List<TranscriptSegment> = runCatching {
         val file = draftFile(audioUri)
         if (!file.isFile) return@runCatching emptyList()
-        val root = JSONObject(readAtomicText(file))
+        val root = JSONObject(readText(file))
         if (root.optString("audioUri") != audioUri) return@runCatching emptyList()
         val array = root.optJSONArray("segments") ?: JSONArray()
         buildList {
@@ -61,6 +65,6 @@ internal class VaultTranscriptDraftStore(private val filesDir: File) {
                 segments.forEach { put(JSONObject().put("startMs", it.startMs).put("endMs", it.endMs)
                     .put("text", it.text).put("speakerId", it.speakerId ?: JSONObject.NULL)) }
             })
-        writeAtomicText(file, json.toString())
+        writeText(file, json.toString())
     }
 }
