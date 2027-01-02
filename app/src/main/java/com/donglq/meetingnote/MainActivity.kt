@@ -1084,69 +1084,35 @@ private fun MeetingNoteHome(
     }
 
     val hashtagsPanel: @Composable () -> Unit = {
-            if (activeWorkspacePage == "workspace") Card(modifier = Modifier.fillMaxWidth().then(if (isWideTablet) Modifier.fillMaxHeight() else if (isTabletPortrait) Modifier.fillMaxHeight() else Modifier.height(phoneHashtagsHeight)), shape = RoundedCornerShape(10.dp)) {
-                Column(Modifier.fillMaxSize().padding(5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(modifier = Modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("HASHTAG", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { clipboardManager.setText(AnnotatedString(meetingKeywords)) }, enabled = meetingKeywords.isNotBlank(), modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép hashtags", modifier = Modifier.size(20.dp))
-                        }
+        if (activeWorkspacePage == "workspace") {
+            HashtagsPanel(
+                modifier = Modifier.fillMaxWidth().then(
+                    if (isWideTablet || isTabletPortrait) Modifier.fillMaxHeight()
+                    else Modifier.height(phoneHashtagsHeight)
+                ),
+                meetingNotes = meetingNotes,
+                meetingKeywords = meetingKeywords,
+                transcriptText = transcriptText,
+                transcriptHighlights = transcriptHighlights,
+                onCopy = { clipboardManager.setText(AnnotatedString(meetingKeywords)) },
+                onKeywordsChange = { markSessionEdited(); meetingKeywords = it },
+                onOpenSource = { match ->
+                    val sourceRange = match.highlight
+                    if (sourceRange != null) {
+                        sourcePreviewText = transcriptText.substring(sourceRange.start, sourceRange.end).trim()
+                        transcriptFieldValue = TextFieldValue(
+                            buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
+                            selection = TextRange(sourceRange.start, sourceRange.end)
+                        )
+                    } else {
+                        sourcePreviewText = match.item
                     }
-                    val importantItems = meetingNotes.split("\n").filter { it.isNotBlank() }
-                    val hashtagItems = meetingKeywords.split(Regex("\\s+")).filter { it.isNotBlank() }
-                    if (hashtagItems.isNotEmpty()) {
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            hashtagItems.forEach { tag ->
-                                FilterChip(
-                                    selected = false,
-                                    onClick = {
-                                        val keyword = tag.removePrefix("#").replace("_", " ")
-                                        val sourceIndex = importantItems.indexOfFirst { item ->
-                                            val generated = "#" + item.trim().replace(Regex("\\s+"), "_")
-                                                .replace(Regex("[^\\p{L}\\p{N}_#]"), "")
-                                            generated.equals(tag, ignoreCase = true) || item.contains(keyword, ignoreCase = true)
-                                        }
-                                        if (sourceIndex >= 0) {
-                                            val item = importantItems[sourceIndex]
-                                            val matchingHighlights = transcriptHighlights.filter { highlight ->
-                                                highlight.start >= 0 && highlight.end <= transcriptText.length &&
-                                                    transcriptText.substring(highlight.start, highlight.end).trim() == item
-                                            }
-                                            val occurrence = importantItems.take(sourceIndex + 1).count { it == item } - 1
-                                            val sourceRange = matchingHighlights.getOrNull(occurrence.coerceAtLeast(0))
-                                            if (sourceRange != null) {
-                                                sourcePreviewText = transcriptText.substring(sourceRange.start, sourceRange.end).trim()
-                                                transcriptFieldValue = TextFieldValue(
-                                                    buildTranscriptAnnotatedString(transcriptText, transcriptHighlights),
-                                                    selection = TextRange(sourceRange.start, sourceRange.end)
-                                                )
-                                            } else {
-                                                sourcePreviewText = item
-                                            }
-                                            mainContentExpanded = false
-                                            transcriptExpanded = false
-                                            showSourcePreviewDialog = true
-                                        }
-                                    },
-                                    label = { Text(tag, style = MaterialTheme.typography.labelSmall) }
-                                )
-                            }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = meetingKeywords, onValueChange = { markSessionEdited(); meetingKeywords = it },
-                        modifier = Modifier.fillMaxWidth().weight(1f), placeholder = { Text("Chọn từ khóa từ nội dung chính, ví dụ #TienDo #ChiPhi…") },
-                        textStyle = MaterialTheme.typography.bodySmall,
-                        maxLines = 4
-                    )
+                    mainContentExpanded = false
+                    transcriptExpanded = false
+                    showSourcePreviewDialog = true
                 }
-            }
-    
-    
+            )
+        }
     }
     val assignSpeakerToRun: (Int, String?) -> Unit = { runStartIndex, newSpeakerId ->
         val run = groupConsecutiveSpeakerSegments(transcriptSegments).firstOrNull { it.startIndex == runStartIndex }
