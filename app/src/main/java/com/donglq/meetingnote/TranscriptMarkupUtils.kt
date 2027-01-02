@@ -3,6 +3,14 @@ package com.donglq.meetingnote
 import com.donglq.meetingnote.TranscriptHighlight
 
 /** Pure transcript selection and highlight-range operations. */
+
+/** Snapshot used by the transcript markup undo/redo stacks. */
+internal data class MarkupUndoSnapshot(
+    val highlights: List<TranscriptHighlight>,
+    val importantContent: String,
+    val deletedIds: Set<String>
+)
+
 /** Expands a drag selection to complete Unicode words, including Vietnamese combining marks. */
 internal fun snapTranscriptSelectionToWords(text: String, rawStart: Int, rawEnd: Int): IntRange? {
     if (text.isEmpty()) return null
