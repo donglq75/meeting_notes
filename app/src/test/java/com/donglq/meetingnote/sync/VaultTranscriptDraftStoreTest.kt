@@ -17,7 +17,7 @@ class VaultTranscriptDraftStoreTest {
         try {
             val uri = "content://recordings/meeting-1"
             val segments = listOf(
-                TranscriptSegment(120L, 980L, "Xin chào", "speaker-1", "Xin chao", listOf(0.1f, 0.2f))
+                TranscriptSegment(startMs = 120L, endMs = 980L, text = "Xin chào", speakerId = "speaker-1", rawText = "Xin chao", speakerEmbedding = listOf(0.1f, 0.2f))
             )
             val store = VaultTranscriptDraftStore(root)
 
