@@ -57,7 +57,7 @@ class VaultTranscriptDraftStoreTest {
                 Charsets.UTF_8
             )
 
-            val segment = VaultTranscriptDraftStore(root).read(uri).single()
+            val segment = testStore(root).read(uri).single()
             assertEquals("legacy raw", segment.rawText)
             assertEquals(listOf(0.25f, -0.5f), segment.speakerEmbedding)
         } finally {
@@ -74,7 +74,7 @@ class VaultTranscriptDraftStoreTest {
             file.parentFile?.mkdirs()
             file.writeText(JSONObject().put("audioUri", "content://recordings/other").toString(), Charsets.UTF_8)
 
-            assertTrue(VaultTranscriptDraftStore(root).read(requested).isEmpty())
+            assertTrue(testStore(root).read(requested).isEmpty())
         } finally {
             root.deleteRecursively()
         }
