@@ -976,26 +976,20 @@ private fun MeetingNoteHome(
                     } else {
                         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             meetingNotes.split("\n").filter { it.isNotBlank() }.forEachIndexed { index, item ->
-                                val matchingItemHighlights = transcriptHighlights.filter { highlight ->
-                                    findImportantContentHighlight(
-                                        listOf(highlight), transcriptText, item, 0, normalizeWhitespace = true
-                                    ) != null
-                                }
                                 val matchingOccurrence = meetingNotes.split("\n").filter { it.isNotBlank() }
                                     .take(index + 1).count { it == item } - 1
-                                val linkedHighlight = matchingItemHighlights.getOrNull(matchingOccurrence.coerceAtLeast(0))
+                                val linkedHighlight = findImportantContentHighlight(
+                                    transcriptHighlights, transcriptText, item, matchingOccurrence, normalizeWhitespace = true
+                                )
                                 val linkedColor = linkedHighlight?.let {
                                     runCatching { Color(android.graphics.Color.parseColor(it.colorHex)).copy(alpha = 0.24f) }.getOrNull()
                                 }
                                 Surface(color = linkedColor ?: MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().clickable {
-                                    val matchingHighlights = transcriptHighlights.filter { highlight ->
-                                        findImportantContentHighlight(
-                                            listOf(highlight), transcriptText, item, 0, normalizeWhitespace = false
-                                        ) != null
-                                    }
                                     val occurrence = meetingNotes.split("\n").filter { it.isNotBlank() }
                                         .take(index + 1).count { it == item } - 1
-                                    val sourceRange = matchingHighlights.getOrNull(occurrence.coerceAtLeast(0))
+                                    val sourceRange = findImportantContentHighlight(
+                                        transcriptHighlights, transcriptText, item, occurrence, normalizeWhitespace = false
+                                    )
                                     if (sourceRange != null) {
                                         sourcePreviewText = transcriptText.substring(sourceRange.start, sourceRange.end).trim()
                                         transcriptFieldValue = TextFieldValue(
