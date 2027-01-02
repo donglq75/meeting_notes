@@ -58,6 +58,7 @@ internal class VaultSessionSync(
     private val app = context.applicationContext
     private val vault = LocalVaultStore(app)
     private val syncMetadataStore by lazy { VaultSyncMetadataStore(app.filesDir) }
+    private val encryptedManifestCache by lazy { VaultEncryptedManifestCache(app.filesDir) }
     private val random = SecureRandom()
     private val graphDeltaCatalogStore by lazy { GraphDeltaCatalogStore(app.filesDir) }
     // One provider per sync coordinator: retain the resolved Vault folder ID across
@@ -1432,7 +1433,7 @@ internal class VaultSessionSync(
                 ))
                 continue
             }
-            val cachedCiphertext = readCachedManifestCiphertext(remote)
+            val cachedCiphertext = encryptedManifestCache.read(remote)
             var encrypted = cachedCiphertext ?: try {
                 provider.downloadObject(remote.objectId)
             } catch (missing: GraphObjectNotFoundException) {
@@ -1475,7 +1476,7 @@ internal class VaultSessionSync(
                 }
             }
             if (!usedCachedCiphertext) {
-                runCatching { writeCachedManifestCiphertext(remote, encrypted) }
+                runCatching { encryptedManifestCache.write(remote, encrypted) }
                     .onFailure { onDiagnostic("Vault: Không lưu được cache dấu xóa; vẫn tiếp tục đồng bộ.") }
             }
             encrypted.fill(0)
@@ -1620,7 +1621,7 @@ internal class VaultSessionSync(
                                 if (!shouldContinueAutoSync()) {
                                     throw kotlinx.coroutines.CancellationException("Auto Sync đã tắt.")
                                 }
-                                val cachedCiphertext = readCachedManifestCiphertext(remote)
+                                val cachedCiphertext = encryptedManifestCache.read(remote)
                                 var encrypted = cachedCiphertext ?: try {
                                     provider.downloadObject(remote.objectId)
                                 } catch (missing: GraphObjectNotFoundException) {
@@ -1658,7 +1659,7 @@ internal class VaultSessionSync(
                                     }
                                 }
                                 if (!usedCachedCiphertext) {
-                                    runCatching { writeCachedManifestCiphertext(remote, encrypted) }
+                                    runCatching { encryptedManifestCache.write(remote, encrypted) }
                                 }
                                 encrypted.fill(0)
                                 val item = try {
@@ -1709,53 +1710,6 @@ internal class VaultSessionSync(
         }
         onDiagnostic("Vault: Đã nhận diện ${found.size} manifest; cache eTag dùng lại $parsedManifestCacheHits manifest; tải/giải mã mới ${candidates.size}; bỏ qua $skippedLargeLegacyObjects object legacy lớn.")
         return found.toList().also { remoteManifestSnapshot = it }
-    }
-
-    /**
-     * Cache only encrypted manifest bytes, keyed by opaque object ID and Graph eTag.
-     * The cache never contains decrypted meeting data or Vault keys. A cache miss,
-     * missing eTag, corruption, or changed eTag falls back to Graph transparently.
-     */
-    private fun manifestCacheFile(remote: com.donglq.meetingnote.sync.provider.RemoteObject): File {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(remote.objectId.toByteArray(Charsets.UTF_8))
-            .take(16).joinToString("") { "%02x".format(it) }
-        return File(File(app.filesDir, "remote_manifest_cache").apply { mkdirs() }, "$digest.json")
-    }
-
-    private fun readCachedManifestCiphertext(
-        remote: com.donglq.meetingnote.sync.provider.RemoteObject
-    ): ByteArray? {
-        val eTag = remote.revision?.takeIf { it.isNotBlank() } ?: return null
-        return runCatching {
-            val file = manifestCacheFile(remote)
-            if (!file.isFile) return null
-            val json = JSONObject(file.readText(Charsets.UTF_8))
-            if (json.optString("eTag") != eTag) return null
-            Base64.getDecoder().decode(json.getString("ciphertext"))
-        }.getOrNull()
-    }
-
-    private fun writeCachedManifestCiphertext(
-        remote: com.donglq.meetingnote.sync.provider.RemoteObject,
-        ciphertext: ByteArray
-    ) {
-        val eTag = remote.revision?.takeIf { it.isNotBlank() } ?: return
-        val file = manifestCacheFile(remote)
-        val temporary = File(file.parentFile, file.name + ".tmp")
-        try {
-            temporary.writeText(
-                JSONObject().put("eTag", eTag)
-                    .put("ciphertext", Base64.getEncoder().encodeToString(ciphertext)).toString(),
-                Charsets.UTF_8
-            )
-            if (!temporary.renameTo(file)) {
-                file.writeText(temporary.readText(Charsets.UTF_8), Charsets.UTF_8)
-                temporary.delete()
-            }
-        } finally {
-            temporary.delete()
-        }
     }
 
     private fun transcriptFromManifest(item: RemoteManifest): List<TranscriptSegment> {
