@@ -49,7 +49,7 @@ internal fun resolveHashtagSourceMatch(
 
     val item = importantItems[sourceIndex]
     val matchingHighlights = transcriptHighlights.filter { highlight ->
-        highlight.start >= 0 && highlight.end <= transcriptText.length &&
+        highlight.start >= 0 && highlight.end >= highlight.start && highlight.end <= transcriptText.length &&
             transcriptText.substring(highlight.start, highlight.end).trim() == item
     }
     val occurrence = importantItems.take(sourceIndex + 1).count { it == item } - 1
