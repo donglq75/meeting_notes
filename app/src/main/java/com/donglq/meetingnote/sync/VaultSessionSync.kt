@@ -1805,25 +1805,17 @@ internal class VaultSessionSync(
         provider: OneDriveGraphStorageProvider
     ): RemoteManifest {
         require(heads.isNotEmpty()) { "Không tìm thấy phiên bản Vault." }
-        if (heads.size == 1) return heads.single()
-        val embeddedFingerprints = heads.map { it.manifest.optString("contentFingerprint") }
-        if (embeddedFingerprints.all { it.isNotBlank() }) {
-            check(embeddedFingerprints.distinct().size == 1) {
-                "Có nhiều nhánh cùng phiên bản với nội dung khác nhau; dữ liệu cục bộ được giữ nguyên."
-            }
-        } else {
-            // Legacy manifests have no authenticated content fingerprint. Compare their
-            // decrypted manifest payloads only; audio is fetched only if a restore is needed.
-            val manifestPayloads = heads.map { it.manifest.toString() }
-            check(manifestPayloads.distinct().size == 1) {
-                "Có nhiều nhánh Vault đời cũ cùng phiên bản với metadata khác nhau; không tự chọn để tránh nhầm dữ liệu."
-            }
+        val candidates = heads.map { head ->
+            RemoteManifestHeadCandidate(
+                objectId = head.remote.objectId,
+                updatedAt = head.updatedAt,
+                contentFingerprint = head.manifest.optString("contentFingerprint"),
+                legacyManifestPayload = head.manifest.toString()
+            )
         }
-        // Stable winner: newest timestamp, then object ID. No cloud object is deleted.
-        return heads.sortedWith(
-            compareByDescending<RemoteManifest> { it.updatedAt }
-                .thenBy { it.remote.objectId }
-        ).first()
+        // The selector is deliberately pure: it validates same-revision equivalence
+        // and applies the historical stable winner rule without fetching or mutating data.
+        return heads[RemoteManifestHeadSelector.selectIndex(candidates)]
     }
 
     /**
