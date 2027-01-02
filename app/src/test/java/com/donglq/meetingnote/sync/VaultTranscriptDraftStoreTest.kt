@@ -19,7 +19,7 @@ class VaultTranscriptDraftStoreTest {
             val segments = listOf(
                 TranscriptSegment(startMs = 120L, endMs = 980L, text = "Xin chào", speakerId = "speaker-1", rawText = "Xin chao", speakerEmbedding = listOf(0.1f, 0.2f))
             )
-            val store = VaultTranscriptDraftStore(root)
+            val store = testStore(root)
 
             store.save(uri, "meeting.m4a", segments, 1234L)
 
@@ -57,7 +57,7 @@ class VaultTranscriptDraftStoreTest {
                 Charsets.UTF_8
             )
 
-            val segment = VaultTranscriptDraftStore(root).read(uri).single()
+            val segment = testStore(root).read(uri).single()
             assertEquals("legacy raw", segment.rawText)
             assertEquals(listOf(0.25f, -0.5f), segment.speakerEmbedding)
         } finally {
@@ -74,11 +74,17 @@ class VaultTranscriptDraftStoreTest {
             file.parentFile?.mkdirs()
             file.writeText(JSONObject().put("audioUri", "content://recordings/other").toString(), Charsets.UTF_8)
 
-            assertTrue(VaultTranscriptDraftStore(root).read(requested).isEmpty())
+            assertTrue(testStore(root).read(requested).isEmpty())
         } finally {
             root.deleteRecursively()
         }
     }
+
+    private fun testStore(root: File) = VaultTranscriptDraftStore(
+        root,
+        readText = { it.readText(Charsets.UTF_8) },
+        writeText = { file, text -> file.writeText(text, Charsets.UTF_8) }
+    )
 
     private fun draftFile(root: File, uri: String): File {
         val key = MessageDigest.getInstance("SHA-256")
