@@ -18,6 +18,7 @@ internal fun findImportantContentHighlight(
     val matching = highlights.filter { highlight ->
         if (highlight.colorHex == "__STRIKE__" ||
             highlight.start < 0 ||
+            highlight.end < highlight.start ||
             highlight.end > transcriptText.length
         ) {
             false
