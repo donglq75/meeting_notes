@@ -32,11 +32,11 @@ internal class VaultActivityController(
      * publish every local session. VaultSessionSync keeps unchanged sessions as
      * no-ops and refuses to overwrite a newer remote revision.
      */
-    fun isAutoSyncEnabledNow(): Boolean =
+    private fun isAutoSyncEnabledNow(): Boolean =
         activity.applicationContext.getSharedPreferences("meetingnote_sync", android.content.Context.MODE_PRIVATE)
             .getBoolean("auto_sync_enabled", false)
 
-    fun shouldContinueAutoSyncNow(): Boolean =
+    private fun shouldContinueAutoSyncNow(): Boolean =
         com.donglq.meetingnote.sync.shouldRunAutoSync(
             enabled = isAutoSyncEnabledNow(),
             foreground = activityForeground.get()
