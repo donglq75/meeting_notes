@@ -931,24 +931,18 @@ internal class VaultSessionSync(
             var alreadyPresent = 0
             var conflicts = 0
             var failed = 0
-            val suppressedByDeletion = remote.count { manifest ->
-                deletionMarkers.any { marker ->
-                    isSessionCoveredByDeletionTombstone(
-                        manifest.sessionId,
-                        manifest.manifest.optString("contentFingerprint"),
-                        marker
+            val visibleRemoteIndices = RemoteManifestTombstoneFilter.visibleIndices(
+                remote.map { manifest ->
+                    RemoteManifestTombstoneCandidate(
+                        sessionId = manifest.sessionId,
+                        contentFingerprint = manifest.manifest.optString("contentFingerprint")
                     )
-                }
-            }
-            val groupedRemote = remote.filterNot { manifest ->
-                deletionMarkers.any { marker ->
-                    isSessionCoveredByDeletionTombstone(
-                        manifest.sessionId,
-                        manifest.manifest.optString("contentFingerprint"),
-                        marker
-                    )
-                }
-            }.groupBy { it.sessionId }
+                },
+                deletionMarkers
+            )
+            val visibleRemote = visibleRemoteIndices.map(remote::get)
+            val suppressedByDeletion = remote.size - visibleRemote.size
+            val groupedRemote = visibleRemote.groupBy { it.sessionId }
             onDiagnostic("Lọc dấu xóa: chặn $suppressedByDeletion manifest từ ${remote.size} manifest; còn ${groupedRemote.size} session để đối chiếu.")
             val remoteSessions = groupedRemote.size
             val localLinkedRecords = localMetadata.values.count { it in groupedRemote }
