@@ -57,6 +57,7 @@ internal class VaultSessionSync(
 ) {
     private val app = context.applicationContext
     private val vault = LocalVaultStore(app)
+    private val syncMetadataStore by lazy { VaultSyncMetadataStore(app.filesDir) }
     private val random = SecureRandom()
     private val graphDeltaCatalogStore by lazy { GraphDeltaCatalogStore(app.filesDir) }
     // One provider per sync coordinator: retain the resolved Vault folder ID across
@@ -99,7 +100,7 @@ internal class VaultSessionSync(
             // Pull remote deletion markers before any upload/link decision. This prevents
             // an old local copy from being re-linked or re-published after another device deleted it.
             syncDeletionTombstones(provider, key)
-            var localMeta = readSyncMetadata(audioUri.toString())
+            var localMeta = syncMetadataStore.read(audioUri.toString())
             // Re-read the durable per-URI snapshots immediately before building the
             // encrypted manifest. Auto Sync may have captured its UI snapshot while an
             // ASR/workspace save was still completing; never publish an audio-only
@@ -260,7 +261,7 @@ internal class VaultSessionSync(
                 }
                 val existing = matchingRemote.maxByOrNull { it.updatedAt }
                 if (existing != null) {
-                    writeSyncMetadata(audioUri.toString(),
+                    syncMetadataStore.write(audioUri.toString(),
                         SyncMetadata(
                             existing.sessionId, existing.revision, fingerprint, createdAt,
                             eventFingerprint = localEventFingerprint
@@ -449,7 +450,7 @@ internal class VaultSessionSync(
                     if (effectiveTranscript != transcript) {
                         saveTranscriptDraft(audioUri.toString(), audioName, effectiveTranscript, createdAt)
                     }
-                    writeSyncMetadata(
+                    syncMetadataStore.write(
                         audioUri.toString(),
                         SyncMetadata(sessionId, latestRemoteForSession.revision, fingerprint, createdAt,
                             eventFingerprint = mergedEventFingerprint)
@@ -607,7 +608,7 @@ internal class VaultSessionSync(
                 saveTranscriptDraft(audioUri.toString(), audioName, effectiveTranscript, createdAt)
                 onDiagnostic("Đã lưu transcript đầy đủ hơn vào thiết bị sau khi revision mới được xác nhận.")
             }
-            writeSyncMetadata(audioUri.toString(), committedMetadata)
+            syncMetadataStore.write(audioUri.toString(), committedMetadata)
             // Acknowledge the merged journal only after OneDrive has confirmed commit.
             WorkspaceMutationLedger.replace(app, audioUri.toString(), effectiveMutationEvents)
             onDiagnostic(
@@ -657,7 +658,7 @@ internal class VaultSessionSync(
 
     suspend fun restore(preferredAudioUri: String? = null, targetSessionId: String? = null): RestoredSession = VaultOperationCoordinator.withMeasuredLock("restore", onDiagnostic) { withContext(Dispatchers.IO) {
         check(vault.hasVault()) { "Thiết bị chưa thiết lập hoặc khôi phục kho mã hóa." }
-        val localMetadata = preferredAudioUri?.let { readSyncMetadata(it)
+        val localMetadata = preferredAudioUri?.let { syncMetadataStore.read(it)
             ?: error("Thiết bị chưa có định danh đồng bộ cho phiên họp này.") }
         val key = vault.unlockOnThisDevice()
         val provider = graphProvider
@@ -818,7 +819,7 @@ internal class VaultSessionSync(
                 directory.listFiles()
                     ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
                     ?.firstOrNull { file ->
-                        readSyncMetadata(Uri.fromFile(file).toString())?.sessionId == sessionId
+                        syncMetadataStore.read(Uri.fromFile(file).toString())?.sessionId == sessionId
                     }
             }
             val stableRestoredFile = File(directory, "Restored_${sessionId.takeLast(8)}_$name")
@@ -875,7 +876,7 @@ internal class VaultSessionSync(
             val restoredEvents = manifest.optJSONArray("workspaceEvents") ?: JSONArray()
             WorkspaceMutationLedger.replaceFromRemote(app, audioUri.toString(), restoredEvents)
             saveTranscriptDraft(audioUri.toString(), name, segments, createdAt)
-            writeSyncMetadata(
+            syncMetadataStore.write(
                 audioUri.toString(),
                 SyncMetadata(
                     sessionId, revision, restoredFingerprint, createdAt, System.currentTimeMillis(),
@@ -930,7 +931,7 @@ internal class VaultSessionSync(
             }
             val localSessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
             val localMetadata = localSessions.mapNotNull { session ->
-                readSyncMetadata(session.audioUri)?.let { session.audioUri to it.sessionId }
+                syncMetadataStore.read(session.audioUri)?.let { session.audioUri to it.sessionId }
             }.toMap()
             // Local identity is the exact note title + important content + hashtags.
             // Audio and transcript fingerprints remain integrity/revision checks only.
@@ -1031,7 +1032,7 @@ internal class VaultSessionSync(
                 val canonical = linkedLocals.maxByOrNull { it.updatedAt }
                 if (canonical != null) {
                     alreadyPresent++
-                    val localMeta = readSyncMetadata(canonical.audioUri)
+                    val localMeta = syncMetadataStore.read(canonical.audioUri)
                     var canonicalTranscript = readTranscriptDraft(canonical.audioUri)
                     var safeToConsolidate = true
                     val remoteFingerprint = selected.manifest.optString("contentFingerprint")
@@ -1150,7 +1151,7 @@ internal class VaultSessionSync(
                                 localMatch.audioName, localMatch.audioUri
                             ).takeIf { it > 0L }
                                 ?: selected.manifest.optLong("createdAt", localMatch.updatedAt)
-                            writeSyncMetadata(
+                            syncMetadataStore.write(
                                 localMatch.audioUri,
                                 SyncMetadata(sessionId, selected.revision, localFingerprint, createdAt)
                             )
@@ -1221,7 +1222,7 @@ internal class VaultSessionSync(
             val linked = mutableListOf<Pair<String, VaultLocalRecord>>()
             val localSessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
             for (session in localSessions) {
-                val metadata = readSyncMetadata(session.audioUri) ?: continue
+                val metadata = syncMetadataStore.read(session.audioUri) ?: continue
                 val versions = remote[metadata.sessionId] ?: continue
                 val latestRevision = versions.maxOfOrNull { it.revision } ?: metadata.revision
                 val comparison = runCatching {
@@ -1300,7 +1301,7 @@ internal class VaultSessionSync(
             // repair. It must still be checked against fingerprint-bearing tombstones:
             // the authenticated payload fingerprint is sufficient to identify the
             // deleted copy without relying on the missing Vault session ID.
-            val metadata = readSyncMetadata(session.audioUri)
+            val metadata = syncMetadataStore.read(session.audioUri)
             val localUriHash = DeletedSessionStore.uriHash(session.audioUri)
             // A shared Vault session ID is authoritative even if the local payload
             // was edited offline after another device deleted the session.
@@ -1314,7 +1315,7 @@ internal class VaultSessionSync(
                 if (exactUriDeletion) matchedByUriHash++
                 onDiagnostic("Dấu xóa khớp định danh cục bộ (${if (exactSessionDeletion) "sessionId" else "URI"}); xóa bản ghi …${localUriHash.takeLast(6)}.")
                 deleteSavedMeetingSession(app, session.audioUri)
-                metadataFile(session.audioUri).delete()
+                syncMetadataStore.delete(session.audioUri)
                 deleted++
                 continue
             }
@@ -1366,7 +1367,7 @@ internal class VaultSessionSync(
                     onDiagnostic("Dấu xóa khớp fingerprint nội dung; xóa bản ghi …${localUriHash.takeLast(6)}.")
                     // Use the same app-owned deletion path as an explicit local delete.
                     deleteSavedMeetingSession(app, session.audioUri)
-                    metadataFile(session.audioUri).delete()
+                    syncMetadataStore.delete(session.audioUri)
                     deleted++
                 }
                 else -> {
@@ -2155,7 +2156,7 @@ internal class VaultSessionSync(
 
     suspend fun hasRemoteUpdate(audioUri: String): Boolean = VaultOperationCoordinator.withMeasuredLock("check-remote-update", onDiagnostic) {
         withContext(Dispatchers.IO) {
-            val local = readSyncMetadata(audioUri) ?: return@withContext false
+            val local = syncMetadataStore.read(audioUri) ?: return@withContext false
             check(vault.hasVault()) { "Thiết bị chưa thiết lập kho mã hóa." }
             val key = vault.unlockOnThisDevice()
             val provider = graphProvider
@@ -2461,57 +2462,6 @@ internal class VaultSessionSync(
         preIdentityWorkspace: Boolean = false
     ): String = fingerprintBreakdown(audio, workspace, transcript, legacyWorkspaceOrder, preIdentityWorkspace).combinedFingerprint
 
-    private fun metadataFile(audioUri: String): File {
-        val hash = MessageDigest.getInstance("SHA-256")
-            .digest(audioUri.toByteArray(Charsets.UTF_8))
-            .take(12).joinToString("") { "%02x".format(it) }
-        return File(File(app.filesDir, "session_sync").apply { mkdirs() }, "sync_$hash.json")
-    }
-
-    private fun readSyncMetadata(audioUri: String): SyncMetadata? = runCatching {
-        val file = metadataFile(audioUri)
-        if (!file.isFile) return null
-        val json = JSONObject(file.readText(Charsets.UTF_8))
-        SyncMetadata(
-            json.getString("sessionId"),
-            json.getLong("revision"),
-            json.optString("fingerprint").takeIf { it.isNotBlank() },
-            json.optLong("createdAt", 0L),
-            json.optLong("importedAt", 0L).takeIf { it > 0L },
-            json.optString("eventFingerprint").takeIf { it.isNotBlank() }
-        )
-    }.getOrNull()
-
-    private fun writeSyncMetadata(audioUri: String, metadata: SyncMetadata) {
-        val file = metadataFile(audioUri)
-        val temporary = File(file.parentFile, file.name + ".tmp")
-        try {
-            temporary.writeText(
-                JSONObject().put("sessionId", metadata.sessionId)
-                    .put("revision", metadata.revision)
-                    .put("fingerprint", metadata.fingerprint ?: JSONObject.NULL)
-                    .put("createdAt", metadata.createdAt)
-                    .put("importedAt", metadata.importedAt ?: JSONObject.NULL)
-                    .put("eventFingerprint", metadata.eventFingerprint ?: JSONObject.NULL).toString(),
-                Charsets.UTF_8
-            )
-            if (!temporary.renameTo(file)) {
-                file.writeText(temporary.readText(Charsets.UTF_8), Charsets.UTF_8)
-                temporary.delete()
-            }
-        } finally {
-            temporary.delete()
-        }
-    }
-
-    private data class SyncMetadata(
-        val sessionId: String,
-        val revision: Long,
-        val fingerprint: String? = null,
-        val createdAt: Long = 0L,
-        val importedAt: Long? = null,
-        val eventFingerprint: String? = null
-    )
     private data class RemoteManifest(
         val remote: com.donglq.meetingnote.sync.provider.RemoteObject,
         val manifest: JSONObject,
