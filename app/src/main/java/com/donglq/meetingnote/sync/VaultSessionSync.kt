@@ -553,33 +553,21 @@ internal class VaultSessionSync(
                 check(chunkIds.size == count) { "Tải lên audio chưa đủ chunk; không tạo manifest." }
             }
 
-            val manifest = JSONObject()
-                .put("format", "MN-SESSION-2")
-                .put("sessionId", sessionId)
-                .put("revision", nextRevision)
-                .put("createdAt", createdAt)
-                .put("updatedAt", System.currentTimeMillis())
-                .put("audioName", safeName(audioName))
-                .put("audioLength", audio.length)
-                // Stable content identity lets deletion markers cover legacy duplicate
-                // Vault session IDs created for the same local meeting on older builds.
-                .put("contentFingerprint", fingerprint)
-                .put("audioFingerprint", localAudioFingerprint)
-                .put("chunkIds", JSONArray(chunkIds))
-                .put("workspace", workspaceToJson(effectiveWorkspace))
-                // Immutable per-item operations travel with every new revision. Older
-                // manifests remain readable because this field is optional.
-                .put("workspaceEvents", effectiveMutationEvents)
-                .put("transcript", JSONArray().apply {
-                    effectiveTranscript.forEach { segment ->
-                        put(JSONObject()
-                            .put("startMs", segment.startMs)
-                            .put("endMs", segment.endMs)
-                            .put("text", segment.text)
-                            .put("speakerId", segment.speakerId ?: JSONObject.NULL))
-                    }
-                })
-            val manifestBytes = (MANIFEST_MAGIC + manifest.toString().toByteArray(Charsets.UTF_8))
+            val manifest = VaultSessionManifestCodec.createSessionManifest(
+                sessionId = sessionId,
+                revision = nextRevision,
+                createdAt = createdAt,
+                updatedAt = System.currentTimeMillis(),
+                audioName = safeName(audioName),
+                audioLength = audio.length,
+                contentFingerprint = fingerprint,
+                audioFingerprint = localAudioFingerprint,
+                chunkIds = chunkIds,
+                workspace = workspaceToJson(effectiveWorkspace),
+                workspaceEvents = effectiveMutationEvents,
+                transcript = effectiveTranscript
+            )
+            val manifestBytes = VaultSessionManifestCodec.encode(manifest)
             val encryptedManifest = VaultCrypto.encryptObject(key, manifestBytes, MANIFEST_AAD)
             val manifestId = newObjectId("m")
             try {
@@ -1667,9 +1655,7 @@ internal class VaultSessionSync(
                                     ) {
                                         null
                                     } else {
-                                        val manifest = JSONObject(
-                                            String(plain, MANIFEST_MAGIC.size, plain.size - MANIFEST_MAGIC.size, Charsets.UTF_8)
-                                        )
+                                        val manifest = VaultSessionManifestCodec.decode(plain)
                                         val format = manifest.optString("format")
                                         if (format != "MN-SESSION-1" && format != "MN-SESSION-2") {
                                             null
@@ -1930,8 +1916,7 @@ internal class VaultSessionSync(
                 try {
                     if (plain.size <= MANIFEST_MAGIC.size ||
                         !plain.copyOfRange(0, MANIFEST_MAGIC.size).contentEquals(MANIFEST_MAGIC)) continue
-                    val manifest = JSONObject(String(plain, MANIFEST_MAGIC.size,
-                        plain.size - MANIFEST_MAGIC.size, Charsets.UTF_8))
+                    val manifest = VaultSessionManifestCodec.decode(plain)
                     if (manifest.optString("format") !in setOf("MN-SESSION-1", "MN-SESSION-2")) continue
                     val sessionId = manifest.optString("sessionId").takeIf { it.isNotBlank() } ?: continue
                     manifests += RemoteManifest(
