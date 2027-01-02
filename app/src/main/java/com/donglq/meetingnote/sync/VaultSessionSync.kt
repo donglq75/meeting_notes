@@ -2479,41 +2479,8 @@ internal class VaultSessionSync(
     private fun mergeLocalTranscriptSnapshots(
         caller: List<TranscriptSegment>,
         persisted: List<TranscriptSegment>
-    ): List<TranscriptSegment>? {
-        if (caller.isEmpty()) return persisted
-        if (persisted.isEmpty()) return caller
-
-        fun sameSyncedSegment(a: TranscriptSegment, b: TranscriptSegment): Boolean =
-            a.startMs == b.startMs && a.endMs == b.endMs &&
-                a.text == b.text && a.speakerId == b.speakerId
-
-        fun isOrderedSubset(shorter: List<TranscriptSegment>, longer: List<TranscriptSegment>): Boolean {
-            var cursor = 0
-            for (candidate in longer) {
-                if (cursor < shorter.size && sameSyncedSegment(shorter[cursor], candidate)) cursor++
-            }
-            return cursor == shorter.size
-        }
-
-        val selected = when {
-            isOrderedSubset(caller, persisted) -> persisted
-            isOrderedSubset(persisted, caller) -> caller
-            else -> return null
-        }
-
-        // rawText and speakerEmbedding are local-only metadata. Retain them from
-        // whichever compatible snapshot has them; embeddings are never serialized
-        // into the encrypted cloud manifest.
-        return selected.map { segment ->
-            val richer = (listOf(caller, persisted).asSequence().flatten())
-                .firstOrNull { sameSyncedSegment(it, segment) }
-            segment.copy(
-                rawText = segment.rawText?.takeIf { it.isNotBlank() }
-                    ?: richer?.rawText?.takeIf { it.isNotBlank() },
-                speakerEmbedding = segment.speakerEmbedding ?: richer?.speakerEmbedding
-            )
-        }
-    }
+    ): List<TranscriptSegment>? =
+        LocalTranscriptSnapshotReconciler.merge(caller, persisted)
 
     private fun newObjectId(type: String = ""): String = ByteArray(24).also(random::nextBytes)
         .let { (if (type.isBlank()) "" else "${type}_") + Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
