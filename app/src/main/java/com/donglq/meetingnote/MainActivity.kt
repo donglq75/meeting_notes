@@ -152,12 +152,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
-private data class MarkupUndoSnapshot(
-    val highlights: List<TranscriptHighlight>,
-    val importantContent: String,
-    val deletedIds: Set<String>
-)
-
 class MainActivity : ComponentActivity() {
     private var activeRecording: File? = null
     private lateinit var oneDriveAuthManager: OneDriveAuthManager
@@ -567,17 +561,6 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 }
-
-private val audioSelectionSaver = Saver<AudioSelection?, String>(
-    save = { audio -> audio?.uri?.toString().orEmpty() },
-    restore = { savedUri ->
-        savedUri.takeIf { it.isNotBlank() }?.let { value ->
-            val uri = Uri.parse(value)
-            AudioSelection(uri, uri.lastPathSegment ?: "Tệp âm thanh", null)
-        }
-    }
-)
-
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
