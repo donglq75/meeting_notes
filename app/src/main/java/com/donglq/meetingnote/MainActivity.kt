@@ -977,8 +977,9 @@ private fun MeetingNoteHome(
                         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             meetingNotes.split("\n").filter { it.isNotBlank() }.forEachIndexed { index, item ->
                                 val matchingItemHighlights = transcriptHighlights.filter { highlight ->
-                                    highlight.colorHex != "__STRIKE__" && highlight.start >= 0 && highlight.end <= transcriptText.length &&
-                                        transcriptText.substring(highlight.start, highlight.end).trim().replace(Regex("\\s+"), " ") == item
+                                    findImportantContentHighlight(
+                                        listOf(highlight), transcriptText, item, 0, normalizeWhitespace = true
+                                    ) != null
                                 }
                                 val matchingOccurrence = meetingNotes.split("\n").filter { it.isNotBlank() }
                                     .take(index + 1).count { it == item } - 1
@@ -988,8 +989,9 @@ private fun MeetingNoteHome(
                                 }
                                 Surface(color = linkedColor ?: MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().clickable {
                                     val matchingHighlights = transcriptHighlights.filter { highlight ->
-                                        highlight.colorHex != "__STRIKE__" && highlight.start >= 0 && highlight.end <= transcriptText.length &&
-                                            transcriptText.substring(highlight.start, highlight.end).trim() == item
+                                        findImportantContentHighlight(
+                                            listOf(highlight), transcriptText, item, 0, normalizeWhitespace = false
+                                        ) != null
                                     }
                                     val occurrence = meetingNotes.split("\n").filter { it.isNotBlank() }
                                         .take(index + 1).count { it == item } - 1
