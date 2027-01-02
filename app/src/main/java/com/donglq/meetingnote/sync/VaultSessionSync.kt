@@ -13,8 +13,6 @@ import com.donglq.meetingnote.SegmentAnnotation
 import com.donglq.meetingnote.TimedMeetingNote
 import com.donglq.meetingnote.TranscriptHighlight
 import com.donglq.meetingnote.legacyNoteItemId
-import com.donglq.meetingnote.readAtomicText
-import com.donglq.meetingnote.writeAtomicText
 import com.donglq.meetingnote.saveMeetingWorkspace
 import com.donglq.meetingnote.deleteSavedMeetingSession
 import com.donglq.meetingnote.consolidateExactNoteDuplicates
@@ -59,6 +57,7 @@ internal class VaultSessionSync(
     private val vault = LocalVaultStore(app)
     private val syncMetadataStore by lazy { VaultSyncMetadataStore(app.filesDir) }
     private val encryptedManifestCache by lazy { VaultEncryptedManifestCache(app.filesDir) }
+    private val transcriptDraftStore by lazy { VaultTranscriptDraftStore(app.filesDir) }
     private val random = SecureRandom()
     private val graphDeltaCatalogStore by lazy { GraphDeltaCatalogStore(app.filesDir) }
     // One provider per sync coordinator: retain the resolved Vault folder ID across
@@ -108,7 +107,7 @@ internal class VaultSessionSync(
             // revision merely because the caller supplied an older, sparse snapshot.
             val persistedWorkspace = loadMeetingWorkspace(app, audioUri.toString())
             var effectiveWorkspace = mergeWorkspacePayload(workspace, persistedWorkspace)
-            val persistedTranscript = readTranscriptDraft(audioUri.toString())
+            val persistedTranscript = transcriptDraftStore.read(audioUri.toString())
             // The AutoSync caller can hold an older in-memory snapshot while the
             // durable transcript draft has already received the final ASR segments.
             // Select the longer snapshot only when the shorter one is an exact
@@ -449,7 +448,7 @@ internal class VaultSessionSync(
                         saveMeetingWorkspace(app, audioUri.toString(), effectiveWorkspace, createdAt, recordMutations = false)
                     }
                     if (effectiveTranscript != transcript) {
-                        saveTranscriptDraft(audioUri.toString(), audioName, effectiveTranscript, createdAt)
+                        transcriptDraftStore.save(audioUri.toString(), audioName, effectiveTranscript, createdAt)
                     }
                     syncMetadataStore.write(
                         audioUri.toString(),
@@ -606,7 +605,7 @@ internal class VaultSessionSync(
                 onDiagnostic("Đã lưu workspace hợp nhất vào thiết bị sau khi revision mới được xác nhận.")
             }
             if (effectiveTranscript != transcript) {
-                saveTranscriptDraft(audioUri.toString(), audioName, effectiveTranscript, createdAt)
+                transcriptDraftStore.save(audioUri.toString(), audioName, effectiveTranscript, createdAt)
                 onDiagnostic("Đã lưu transcript đầy đủ hơn vào thiết bị sau khi revision mới được xác nhận.")
             }
             syncMetadataStore.write(audioUri.toString(), committedMetadata)
@@ -876,7 +875,7 @@ internal class VaultSessionSync(
             saveMeetingWorkspace(app, audioUri.toString(), workspace, createdAt, recordMutations = false)
             val restoredEvents = manifest.optJSONArray("workspaceEvents") ?: JSONArray()
             WorkspaceMutationLedger.replaceFromRemote(app, audioUri.toString(), restoredEvents)
-            saveTranscriptDraft(audioUri.toString(), name, segments, createdAt)
+            transcriptDraftStore.save(audioUri.toString(), name, segments, createdAt)
             syncMetadataStore.write(
                 audioUri.toString(),
                 SyncMetadata(
@@ -1034,7 +1033,7 @@ internal class VaultSessionSync(
                 if (canonical != null) {
                     alreadyPresent++
                     val localMeta = syncMetadataStore.read(canonical.audioUri)
-                    var canonicalTranscript = readTranscriptDraft(canonical.audioUri)
+                    var canonicalTranscript = transcriptDraftStore.read(canonical.audioUri)
                     var safeToConsolidate = true
                     val remoteFingerprint = selected.manifest.optString("contentFingerprint")
                     val equalRevisionFingerprintMismatch =
@@ -1235,7 +1234,7 @@ internal class VaultSessionSync(
                     val localPayload = fingerprintBreakdownForLocalUri(
                         session.audioUri,
                         loadMeetingWorkspace(app, session.audioUri),
-                        readTranscriptDraft(session.audioUri)
+                        transcriptDraftStore.read(session.audioUri)
                     )
                     val different = buildList {
                         if (localPayload.audioFingerprint != remotePayload.audioFingerprint) add("audio")
@@ -1333,7 +1332,7 @@ internal class VaultSessionSync(
 
             val currentFingerprints = runCatching {
                 val workspace = loadMeetingWorkspace(app, session.audioUri)
-                val transcript = readTranscriptDraft(session.audioUri)
+                val transcript = transcriptDraftStore.read(session.audioUri)
                 setOf(
                     fingerprintForLocalUri(session.audioUri, workspace, transcript),
                     // Preserve whole-note deletion behavior across the annotation-ID
@@ -2436,7 +2435,7 @@ internal class VaultSessionSync(
             fingerprintForLocalUri(
                 session.audioUri,
                 loadMeetingWorkspace(app, session.audioUri),
-                readTranscriptDraft(session.audioUri)
+                transcriptDraftStore.read(session.audioUri)
             )
         }.getOrNull()
 
@@ -2561,51 +2560,6 @@ internal class VaultSessionSync(
                 speakerEmbedding = segment.speakerEmbedding ?: richer?.speakerEmbedding
             )
         }
-    }
-
-    private fun readTranscriptDraft(audioUri: String): List<TranscriptSegment> {
-        return runCatching {
-            val key = MessageDigest.getInstance("SHA-256").digest(audioUri.toByteArray(Charsets.UTF_8))
-                .take(12).joinToString("") { "%02x".format(it) }
-            val file = File(File(app.filesDir, "transcripts"), "draft_$key.json")
-            if (!file.isFile) return@runCatching emptyList()
-            val root = JSONObject(readAtomicText(file))
-            if (root.optString("audioUri") != audioUri) return@runCatching emptyList()
-            val array = root.optJSONArray("segments") ?: JSONArray()
-            buildList {
-                for (i in 0 until array.length()) {
-                    val item = array.optJSONObject(i) ?: continue
-                    add(TranscriptSegment(
-                        startMs = item.optLong("startMs"),
-                        endMs = item.optLong("endMs"),
-                        text = item.optString("text"),
-                        speakerId = item.optString("speakerId").takeIf { it.isNotBlank() && it != "null" },
-                        rawText = item.optString("rawText").takeIf { it.isNotBlank() && it != "null" },
-                        speakerEmbedding = item.optJSONArray("speakerEmbedding")?.let { vector ->
-                            buildList {
-                                for (vectorIndex in 0 until vector.length()) {
-                                    add(vector.optDouble(vectorIndex).toFloat())
-                                }
-                            }
-                        }
-                    ))
-                }
-            }
-        }.getOrDefault(emptyList())
-    }
-
-    private fun saveTranscriptDraft(audioUri: String, audioName: String, segments: List<TranscriptSegment>, createdAt: Long) {
-        val key = MessageDigest.getInstance("SHA-256").digest(audioUri.toByteArray(Charsets.UTF_8))
-            .take(12).joinToString("") { "%02x".format(it) }
-        val directory = File(app.filesDir, "transcripts").apply { mkdirs() }
-        val json = JSONObject().put("audioUri", audioUri).put("audioName", audioName)
-            .put("createdAt", createdAt)
-            .put("originalText", segments.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(" "))
-            .put("segments", JSONArray().apply {
-                segments.forEach { put(JSONObject().put("startMs", it.startMs).put("endMs", it.endMs)
-                    .put("text", it.text).put("speakerId", it.speakerId ?: JSONObject.NULL)) }
-            })
-        writeAtomicText(File(directory, "draft_$key.json"), json.toString())
     }
 
     private fun workspaceFromJson(root: JSONObject): MeetingWorkspace {
