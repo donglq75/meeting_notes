@@ -106,6 +106,14 @@ jobs:
           test "$internet_permissions" -eq 1
           grep -q 'android:usesCleartextTraffic="false"' app/src/main/AndroidManifest.xml
 
+      - name: Audit resolved Android runtime dependency graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon :app:dependencies --configuration debugRuntimeClasspath
+          gradle --no-daemon :app:dependencyInsight --dependency commons-compress --configuration debugRuntimeClasspath
+          gradle --no-daemon :app:dependencyInsight --dependency msal --configuration debugRuntimeClasspath
+
       - name: Run local unit tests
         run: gradle --no-daemon :app:testDebugUnitTest
 
