@@ -977,18 +977,21 @@ private fun MeetingNoteHome(
                         val importantContentEntries = remember(meetingNotes) {
                             buildImportantContentEntries(meetingNotes)
                         }
+                        val importantContentHighlightIndex = remember(transcriptText, transcriptHighlights) {
+                            ImportantContentHighlightIndex(transcriptHighlights, transcriptText)
+                        }
                         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             importantContentEntries.forEachIndexed { index, entry ->
                                 val item = entry.text
-                                val linkedHighlight = findImportantContentHighlight(
-                                    transcriptHighlights, transcriptText, item, entry.occurrence, normalizeWhitespace = true
+                                val linkedHighlight = importantContentHighlightIndex.find(
+                                    item, entry.occurrence, normalizeWhitespace = true
                                 )
                                 val linkedColor = linkedHighlight?.let {
                                     runCatching { Color(android.graphics.Color.parseColor(it.colorHex)).copy(alpha = 0.24f) }.getOrNull()
                                 }
                                 Surface(color = linkedColor ?: MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().clickable {
-                                    val sourceRange = findImportantContentHighlight(
-                                        transcriptHighlights, transcriptText, item, entry.occurrence, normalizeWhitespace = false
+                                    val sourceRange = importantContentHighlightIndex.find(
+                                        item, entry.occurrence, normalizeWhitespace = false
                                     )
                                     if (sourceRange != null) {
                                         sourcePreviewText = transcriptText.substring(sourceRange.start, sourceRange.end).trim()
