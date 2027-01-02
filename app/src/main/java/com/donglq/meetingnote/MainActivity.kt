@@ -154,6 +154,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainActivity : ComponentActivity() {
     private val recordingController by lazy(LazyThreadSafetyMode.NONE) { RecordingController(this) }
     private lateinit var oneDriveAuthManager: OneDriveAuthManager
+    private val vaultController by lazy(LazyThreadSafetyMode.NONE) {
+        VaultActivityController(this, oneDriveAuthManager, activityForeground) { status -> oneDriveStatus.value = status }
+    }
     private val oneDriveStatus = androidx.compose.runtime.mutableStateOf("Đang khởi tạo đăng nhập Microsoft…")
     private val lastUserInteractionElapsed = androidx.compose.runtime.mutableStateOf(0L)
     private val activityForeground = AtomicBoolean(false)
@@ -233,266 +236,19 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     ,
-                        onImportRemoteSessions = ::importRemoteSessions,
-                        onInspectVaultLinks = ::inspectVaultLinks,
-                        onInspectVaultInventory = ::inspectVaultInventory,
-                        onResetAllData = ::resetAllMeetingData,
-                        onInspectVaultConflicts = ::inspectVaultConflicts,
-                        onNetworkDiagnostic = ::runNetworkDiagnostic,
-                        onAutoSyncCheck = ::checkAndRestoreRemoteUpdate,
-                        onAutoSyncAll = ::autoSyncAllSessions,
+                        onImportRemoteSessions = vaultController::importRemoteSessions,
+                        onInspectVaultLinks = vaultController::inspectVaultLinks,
+                        onInspectVaultInventory = vaultController::inspectVaultInventory,
+                        onResetAllData = vaultController::resetAllMeetingData,
+                        onInspectVaultConflicts = vaultController::inspectVaultConflicts,
+                        onNetworkDiagnostic = vaultController::runNetworkDiagnostic,
+                        onAutoSyncCheck = vaultController::checkAndRestoreRemoteUpdate,
+                        onAutoSyncAll = vaultController::autoSyncAllSessions,
                         onManualVaultSync = { onProgress, onComplete ->
-                            autoSyncAllSessions(onProgress, onComplete, forceManual = true)
+                            vaultController.autoSyncAllSessions(onProgress, onComplete, forceManual = true)
                         }
                     )
                 }
-            }
-        }
-    }
-
-    /**
-     * Full-catalog AutoSync pass. First import every remote-only session, then
-     * publish every local session. VaultSessionSync keeps unchanged sessions as
-     * no-ops and refuses to overwrite a newer remote revision.
-     */
-    private fun isAutoSyncEnabledNow(): Boolean =
-        applicationContext.getSharedPreferences("meetingnote_sync", android.content.Context.MODE_PRIVATE)
-            .getBoolean("auto_sync_enabled", false)
-
-    private fun shouldContinueAutoSyncNow(): Boolean =
-        com.donglq.meetingnote.sync.shouldRunAutoSync(
-            enabled = isAutoSyncEnabledNow(),
-            foreground = activityForeground.get()
-        )
-
-    private fun autoSyncAllSessions(
-        onProgress: (String) -> Unit,
-        onComplete: (Result<String>) -> Unit,
-        forceManual: Boolean = false
-    ) {
-        VaultAutoSyncCoordinator(
-            applicationContext,
-            oneDriveAuthManager,
-            ::shouldContinueAutoSyncNow
-        ) { action ->
-            runOnUiThread(action)
-        }.run(onProgress, onComplete, forceManual)
-    }
-
-
-    private fun resetAllMeetingData(onComplete: (Result<String>) -> Unit) {
-        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
-            tokenResult.onSuccess { token ->
-                CoroutineScope(Dispatchers.IO).launch {
-                    val result = runCatching {
-                        val report = VaultSessionSync(applicationContext, { oneDriveAuthManager.acquireTokenSilently() }) { message ->
-                            runOnUiThread { oneDriveStatus.value = message }
-                        }.resetAllMeetingData()
-                        "Đã reset xong: xóa ${report.remoteObjectsDeleted} object OneDrive, ${report.localFilesDeleted} nhóm tệp cục bộ. " +
-                            if (report.exportedNotesDirectoryDeleted) "Đã xóa cả bản xuất Music/mnote." else "Không tìm thấy hoặc không có quyền thư mục Music/mnote; bản xuất ngoài app (nếu có) vẫn còn."
-                    }
-                    runOnUiThread {
-                        onComplete(result)
-                        if (result.isSuccess) recreate()
-                    }
-                }
-            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
-        }
-    }
-
-    private fun inspectVaultInventory(onComplete: (Result<com.donglq.meetingnote.sync.VaultInventoryReport>) -> Unit) {
-        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
-            tokenResult.onSuccess { token ->
-                CoroutineScope(Dispatchers.IO).launch {
-                    val result = runCatching {
-                        VaultSessionSync(applicationContext, { oneDriveAuthManager.acquireTokenSilently() }) { message ->
-                            runOnUiThread { oneDriveStatus.value = message }
-                        }.inspectVaultInventory()
-                    }
-                    runOnUiThread { onComplete(result) }
-                }
-            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
-        }
-    }
-
-    private fun inspectVaultLinks(onComplete: (Result<List<com.donglq.meetingnote.sync.VaultLinkGroup>>) -> Unit) {
-        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
-            tokenResult.onSuccess { token ->
-                CoroutineScope(Dispatchers.IO).launch {
-                    val result = runCatching {
-                        VaultSessionSync(applicationContext, { oneDriveAuthManager.acquireTokenSilently() }).inspectVaultLinks()
-                    }
-                    runOnUiThread { onComplete(result) }
-                }
-            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
-        }
-    }
-
-    private fun inspectVaultConflicts(onComplete: (Result<List<com.donglq.meetingnote.sync.VaultConflictReport>>) -> Unit) {
-        oneDriveAuthManager.acquireTokenSilently { tokenResult ->
-            tokenResult.onSuccess { token ->
-                CoroutineScope(Dispatchers.IO).launch {
-                    val result = runCatching {
-                        VaultSessionSync(applicationContext, { oneDriveAuthManager.acquireTokenSilently() }).inspectVaultConflicts()
-                    }
-                    runOnUiThread { onComplete(result) }
-                }
-            }.onFailure { error -> runOnUiThread { onComplete(Result.failure(error)) } }
-        }
-    }
-
-    /** Read-only connectivity probe: system DNS + unauthenticated HTTPS to Microsoft Graph. No meeting data or tokens. */
-    private fun runNetworkDiagnostic(onComplete: (Result<String>) -> Unit) {
-        CoroutineScope(Dispatchers.IO).launch {
-            val report = runCatching {
-                val addresses = try {
-                    InetAddress.getAllByName("graph.microsoft.com")
-                } catch (error: Throwable) {
-                    throw IllegalStateException("DNS hệ thống: THẤT BẠI (" + error.javaClass.simpleName + ": " + (error.message ?: "không rõ lỗi") + ").", error)
-                }
-                if (addresses.isEmpty()) throw IllegalStateException("DNS hệ thống: không trả về địa chỉ IP.")
-                val dnsLine = "DNS hệ thống: OK (tìm thấy " + addresses.size + " địa chỉ)."
-                val connection = (URL("https://graph.microsoft.com/v1.0/").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 12000
-                    readTimeout = 12000
-                    instanceFollowRedirects = false
-                    setRequestProperty("Accept", "application/json")
-                }
-                try {
-                    val status = connection.responseCode
-                    val httpsLine = if (status == 401 || status == 403) {
-                        "HTTPS/TLS: OK (Graph phản hồi HTTP " + status + "; chưa gửi thông tin đăng nhập)."                    } else {                        "HTTPS/TLS: đã kết nối được (Graph phản hồi HTTP " + status + ")."
-                    }
-                    dnsLine + "\n" + httpsLine + "\nPhép thử chỉ đọc; không truy cập Vault và không gửi dữ liệu cuộc họp."
-                } catch (error: Throwable) {
-                    throw IllegalStateException(dnsLine + "\nHTTPS/TLS: THẤT BẠI (" + error.javaClass.simpleName + ": " + (error.message ?: "không rõ lỗi") + ").", error)
-                } finally {
-                    connection.disconnect()
-                }
-            }
-            runOnUiThread { onComplete(report) }
-        }
-    }
-
-    private fun checkAndRestoreRemoteUpdate(uri: Uri, onComplete: (Result<AudioSelection?>) -> Unit) {
-        if (!shouldContinueAutoSyncNow()) {
-            onComplete(Result.success(null))
-            return
-        }
-        // The revision poll and full-catalog pass share one process-wide gate.
-        // A read-only poll must not race a catalog pass or queue behind another poll.
-        if (!VaultOperationCoordinator.tryAcquireActivityGate()) {
-            onComplete(Result.success(null))
-            return
-        }
-        val callbackResolved = AtomicBoolean(false)
-        try {
-            oneDriveAuthManager.acquireTokenSilently { tokenResult ->
-                if (!callbackResolved.compareAndSet(false, true)) return@acquireTokenSilently
-                tokenResult.onSuccess { token ->
-                    if (!shouldContinueAutoSyncNow()) {
-                        VaultOperationCoordinator.releaseActivityGate()
-                        onComplete(Result.success(null))
-                        return@onSuccess
-                    }
-                    CoroutineScope(Dispatchers.IO).launch {
-                        val result = runCatching {
-                            if (!shouldContinueAutoSyncNow()) return@runCatching null
-                            val sync = VaultSessionSync(
-                                applicationContext, { token },
-                                shouldContinueAutoSync = ::shouldContinueAutoSyncNow
-                            )
-                            if (!sync.hasRemoteUpdate(uri.toString())) null
-                            else {
-                                val restored = sync.restore(uri.toString())
-                                AudioSelection(restored.audioUri, restored.audioName, restored.audioSize)
-                            }
-                        }
-                        runOnUiThread {
-                            try {
-                                onComplete(result)
-                            } finally {
-                                VaultOperationCoordinator.releaseActivityGate()
-                            }
-                        }
-                    }
-                }.onFailure { error ->
-                    runOnUiThread {
-                        try {
-                            onComplete(Result.failure(error))
-                        } finally {
-                            VaultOperationCoordinator.releaseActivityGate()
-                        }
-                    }
-                }
-            }
-        } catch (error: Throwable) {
-            if (callbackResolved.compareAndSet(false, true)) {
-                VaultOperationCoordinator.releaseActivityGate()
-                runOnUiThread { onComplete(Result.failure(error)) }
-            }
-        }
-    }
-
-    private fun importRemoteSessions(onComplete: (Result<com.donglq.meetingnote.sync.VaultImportSummary>) -> Unit) {
-        // The standalone import action must share the same process-wide gate as
-        // AutoSync and revision polling. Without this, a manual import can start a
-        // second full Graph catalog scan while another sync is already running.
-        if (!VaultOperationCoordinator.tryAcquireActivityGate()) {
-            onComplete(Result.failure(
-                IllegalStateException("Một tác vụ đồng bộ Vault khác đang chạy. Hãy đợi tác vụ đó hoàn tất.")
-            ))
-            return
-        }
-
-        val mainHandler = Handler(Looper.getMainLooper())
-        val callbackResolved = AtomicBoolean(false)
-        val tokenTimeout = Runnable {
-            if (callbackResolved.compareAndSet(false, true)) {
-                VaultOperationCoordinator.releaseActivityGate()
-                onComplete(Result.failure(
-                    IllegalStateException("MSAL không phản hồi yêu cầu token sau 45 giây. Khóa đồng bộ đã được giải phóng.")
-                ))
-            }
-        }
-        mainHandler.postDelayed(tokenTimeout, 45_000L)
-
-        try {
-            oneDriveAuthManager.acquireTokenSilently { tokenResult ->
-                if (!callbackResolved.compareAndSet(false, true)) return@acquireTokenSilently
-                mainHandler.removeCallbacks(tokenTimeout)
-                tokenResult.onSuccess {
-                    CoroutineScope(Dispatchers.IO).launch {
-                        val result = runCatching {
-                            VaultSessionSync(
-                                applicationContext,
-                                { oneDriveAuthManager.acquireTokenSilently() }
-                            ).importMissingRemoteSessions()
-                        }
-                        runOnUiThread {
-                            try {
-                                onComplete(result)
-                            } finally {
-                                VaultOperationCoordinator.releaseActivityGate()
-                            }
-                        }
-                    }
-                }.onFailure { error ->
-                    runOnUiThread {
-                        try {
-                            onComplete(Result.failure(error))
-                        } finally {
-                            VaultOperationCoordinator.releaseActivityGate()
-                        }
-                    }
-                }
-            }
-        } catch (error: Throwable) {
-            if (callbackResolved.compareAndSet(false, true)) {
-                mainHandler.removeCallbacks(tokenTimeout)
-                VaultOperationCoordinator.releaseActivityGate()
-                runOnUiThread { onComplete(Result.failure(error)) }
             }
         }
     }
