@@ -2327,7 +2327,7 @@ internal class VaultSessionSync(
         transcript: List<TranscriptSegment>,
         legacyWorkspaceOrder: Boolean = false,
         preIdentityWorkspace: Boolean = false
-    ): SessionSessionFingerprintBreakdown {
+    ): SessionFingerprintBreakdown {
         val workspaceBytes = (when {
             legacyWorkspaceOrder -> workspaceToLegacyJson(workspace)
             preIdentityWorkspace -> workspaceToPreIdentityJson(workspace)
