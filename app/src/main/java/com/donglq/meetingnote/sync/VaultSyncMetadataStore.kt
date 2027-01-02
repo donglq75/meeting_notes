@@ -49,6 +49,10 @@ internal class VaultSyncMetadataStore(filesDir: File) {
         )
     }.getOrNull()
 
+    fun delete(audioUri: String) {
+        metadataFile(audioUri).delete()
+    }
+
     fun write(audioUri: String, metadata: SyncMetadata) {
         val file = metadataFile(audioUri)
         val temporary = File(file.parentFile, file.name + ".tmp")
