@@ -20,7 +20,7 @@ if (( ${#duplicate_entries[@]} > 0 )); then
 fi
 
 # Sherpa JNI libraries must be present once per packaged ABI path.
-mapfile -t native_entries < <(unzip -Z1 "$apk" | grep -E '^lib/[^/]+/[^/]+\\.so$' || true)
+mapfile -t native_entries < <(unzip -Z1 "$apk" | grep -E '^lib/[^/]+/[^/]+\.so$' || true)
 if (( ${#native_entries[@]} == 0 )); then
   echo "APK packaging audit: no packaged JNI shared libraries found" >&2
   exit 1
@@ -38,7 +38,7 @@ if (( ${#duplicate_native_names[@]} > 0 )); then
 fi
 
 # Model weights are downloaded on-device; only checksum manifests belong in the APK.
-mapfile -t packaged_models < <(unzip -Z1 "$apk" | grep -Ei '\\.(onnx|tflite|pt|pth)$' || true)
+mapfile -t packaged_models < <(unzip -Z1 "$apk" | grep -Ei '\.(onnx|tflite|pt|pth)$' || true)
 if (( ${#packaged_models[@]} > 0 )); then
   printf 'Unexpected model weights packaged in APK:\n' >&2
   printf '  %s\n' "${packaged_models[@]}" >&2
