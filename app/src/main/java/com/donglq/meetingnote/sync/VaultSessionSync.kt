@@ -1315,7 +1315,7 @@ internal class VaultSessionSync(
                 if (exactUriDeletion) matchedByUriHash++
                 onDiagnostic("Dấu xóa khớp định danh cục bộ (${if (exactSessionDeletion) "sessionId" else "URI"}); xóa bản ghi …${localUriHash.takeLast(6)}.")
                 deleteSavedMeetingSession(app, session.audioUri)
-                metadataFile(session.audioUri).delete()
+                syncMetadataStore.delete(session.audioUri)
                 deleted++
                 continue
             }
@@ -1367,7 +1367,7 @@ internal class VaultSessionSync(
                     onDiagnostic("Dấu xóa khớp fingerprint nội dung; xóa bản ghi …${localUriHash.takeLast(6)}.")
                     // Use the same app-owned deletion path as an explicit local delete.
                     deleteSavedMeetingSession(app, session.audioUri)
-                    metadataFile(session.audioUri).delete()
+                    syncMetadataStore.delete(session.audioUri)
                     deleted++
                 }
                 else -> {
