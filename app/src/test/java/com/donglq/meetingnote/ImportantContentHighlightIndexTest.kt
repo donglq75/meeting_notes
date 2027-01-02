@@ -9,8 +9,8 @@ class ImportantContentHighlightIndexTest {
     fun exactAndNormalizedLookupsPreserveAnnotationOrder() {
         val text = "Kế hoạch\nTiến độ  cuộc họp\nKế hoạch"
         val first = TranscriptHighlight(0, 8, "#3988E8", "first")
-        val middle = TranscriptHighlight(9, 27, "#3988E8", "middle")
-        val second = TranscriptHighlight(28, text.length, "#3988E8", "second")
+        val middle = TranscriptHighlight(9, 26, "#3988E8", "middle")
+        val second = TranscriptHighlight(27, text.length, "#3988E8", "second")
         val index = ImportantContentHighlightIndex(listOf(first, middle, second), text)
 
         assertEquals(first, index.find("Kế hoạch", 0, false))
