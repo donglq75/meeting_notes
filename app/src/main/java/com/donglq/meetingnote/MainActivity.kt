@@ -3439,18 +3439,3 @@ private fun VaultSetupDialog(onDismiss: () -> Unit) {
         }
     )
 }
-
-/** Removes markup beneath a new stroke, preserving any non-covered left/right fragments. */
-internal fun eraseMarkupRange(
-    existing: List<TranscriptHighlight>, eraseStart: Int, eraseEnd: Int
-): List<TranscriptHighlight> = existing.flatMap { item ->
-    if (item.end <= eraseStart || item.start >= eraseEnd) listOf(item)
-    else buildList {
-        val keepLeft = item.start < eraseStart
-        val keepRight = item.end > eraseEnd
-        // Any changed range gets a fresh identity. The old ID is tombstoned by
-        // MainActivity, preventing a concurrent unedited remote range from returning.
-        if (keepLeft) add(item.copy(end = eraseStart, id = newNoteItemId()))
-        if (keepRight) add(item.copy(start = eraseEnd, id = newNoteItemId()))
-    }
-}.filter { it.end > it.start }.sortedBy { it.start }
