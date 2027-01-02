@@ -99,8 +99,10 @@ internal class GraphDeltaCatalogStore(private val filesDir: File) {
     }
 
     private fun readState(file: File, expectedScope: String): GraphDeltaCatalogState? {
-        if (!file.isFile) return null
-        return GraphDeltaCatalogStateCodec.decode(file.readText(Charsets.UTF_8), expectedScope)
+        return runCatching {
+            if (!file.isFile) return@runCatching null
+            GraphDeltaCatalogStateCodec.decode(file.readText(Charsets.UTF_8), expectedScope)
+        }.getOrNull()
     }
 
     private fun writeState(
