@@ -8,9 +8,9 @@ class ImportantContentProjectionTest {
     fun projectsValidHighlightsInTranscriptOrder() {
         val text = "Mở đầu\nKế hoạch   tháng này\nKết luận"
         val highlights = listOf(
-            TranscriptHighlight(31, text.length, "#3988E8", "last"),
-            TranscriptHighlight(8, 27, "#55B86A", "middle"),
-            TranscriptHighlight(0, 7, "#E8C547", "first")
+            TranscriptHighlight(28, text.length, "#3988E8", "last"),
+            TranscriptHighlight(7, 27, "#55B86A", "middle"),
+            TranscriptHighlight(0, 6, "#E8C547", "first")
         )
 
         assertEquals(
