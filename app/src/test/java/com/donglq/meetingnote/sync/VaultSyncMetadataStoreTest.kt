@@ -6,7 +6,6 @@ import java.security.MessageDigest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VaultSyncMetadataStoreTest {
@@ -35,6 +34,25 @@ class VaultSyncMetadataStoreTest {
                 setOf("sessionId", "revision", "fingerprint", "createdAt", "importedAt", "eventFingerprint"),
                 json.keys().asSequence().toSet()
             )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deletesOnlyTheMetadataRecordForTheRequestedAudioUri() {
+        val root = Files.createTempDirectory("vault-sync-metadata-delete").toFile()
+        try {
+            val store = VaultSyncMetadataStore(root)
+            val firstUri = "content://provider/first-audio"
+            val secondUri = "content://provider/second-audio"
+            store.write(firstUri, SyncMetadata("first-session", 1L))
+            store.write(secondUri, SyncMetadata("second-session", 2L))
+
+            store.delete(firstUri)
+
+            assertNull(store.read(firstUri))
+            assertEquals("second-session", store.read(secondUri)?.sessionId)
         } finally {
             root.deleteRecursively()
         }
