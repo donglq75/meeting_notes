@@ -145,6 +145,9 @@ jobs:
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
 
+      - name: Audit debug APK for duplicate packaging
+        run: bash scripts/audit-apk-packaging.sh
+
       - name: Prepare persistent release signing key
         if: ${{ env.MEETINGNOTE_KEYSTORE_PASSWORD != '' }}
         shell: bash
