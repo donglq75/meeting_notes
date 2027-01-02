@@ -38,7 +38,7 @@ class GraphDeltaCatalogStateCodecTest {
         val decoded = GraphDeltaCatalogStateCodec.decode(json, "s")
 
         assertEquals(
-            listOf(RemoteObject("m_1111111111111111", null, 7, 0L, null)),
+            listOf(RemoteObject("m_1111111111111111", null, 7, null, null)),
             decoded?.objects
         )
     }
