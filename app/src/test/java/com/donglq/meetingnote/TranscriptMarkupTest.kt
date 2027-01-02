@@ -67,6 +67,22 @@ class TranscriptMarkupTest {
         org.junit.Assert.assertNotEquals(fragments.first().id, fragments.last().id)
     }
 
+    @Test fun erasingStrokePreservesUntouchedItemsAndCreatesDeterministicFragments() {
+        val left = TranscriptHighlight(0, 3, "#3988E8", "left-original")
+        val crossed = TranscriptHighlight(2, 9, "__STRIKE__", "crossed")
+        val untouched = TranscriptHighlight(12, 16, "#55B86A", "untouched")
+        var next = 0
+        val result = eraseMarkupRange(listOf(left, crossed, untouched), 4, 7) { "fragment-${++next}" }
+        assertEquals(listOf(0 to 3, 2 to 4, 7 to 9, 12 to 16), result.map { it.start to it.end })
+        assertEquals(listOf("left-original", "fragment-1", "fragment-2", "untouched"), result.map { it.id })
+    }
+
+    @Test fun emptyOrReversedEraseRangeDoesNotMutateExistingMarkup() {
+        val existing = listOf(TranscriptHighlight(2, 8, "#3988E8", "stable"))
+        assertEquals(existing, eraseMarkupRange(existing, 5, 5))
+        assertEquals(existing, eraseMarkupRange(existing, 8, 2))
+    }
+
     @Test fun erasingStrokeRemovesFullyCoveredPencilAndHighlight() {
         val existing = listOf(
             TranscriptHighlight(0, 5, "#3988E8"),
