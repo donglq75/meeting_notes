@@ -1,6 +1,7 @@
 package com.donglq.meetingnote.sync
 
 import com.donglq.meetingnote.MeetingWorkspace
+import com.donglq.meetingnote.legacyNoteItemId
 import com.donglq.meetingnote.PersonalReviewNote
 import com.donglq.meetingnote.SegmentAnnotation
 import com.donglq.meetingnote.TimedMeetingNote
@@ -9,7 +10,49 @@ import com.donglq.meetingnote.core.asr.TranscriptSegment
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Pure workspace merge, transcript recovery and canonical JSON helpers for Vault sync. */
+/** Workspace JSON codec, merge, transcript recovery and canonical serialization for Vault sync. */
+
+internal fun workspaceFromJson(root: JSONObject): MeetingWorkspace {
+    val annotations = linkedMapOf<String, SegmentAnnotation>()
+    root.optJSONObject("segmentAnnotations")?.let { obj ->
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = obj.optJSONObject(k) ?: continue
+            annotations[k] = SegmentAnnotation(v.optString("note"), v.optString("category"),
+                v.optBoolean("highlighted"), v.optString("hashtags"),
+                v.optString("id").takeIf { it.isNotBlank() } ?: legacyNoteItemId("segment", k))
+        }
+    }
+    fun array(name: String) = root.optJSONArray(name) ?: JSONArray()
+    val timed = buildList { val a = array("timedNotes"); for (i in 0 until a.length()) {
+        val x = a.optJSONObject(i) ?: continue
+        add(TimedMeetingNote(x.optLong("timestampMs"), x.optString("text"),
+            x.optString("id").takeIf { it.isNotBlank() }
+                ?: legacyNoteItemId("timed-note", x.optLong("timestampMs").toString() + "|" + x.optString("text"), i)))
+    } }
+    val reviews = buildList { val a = array("personalReviewNotes"); for (i in 0 until a.length()) {
+        val x = a.optJSONObject(i) ?: continue
+        add(PersonalReviewNote(x.optString("quote"), x.optString("type"), x.optString("note"),
+            x.optInt("anchorStart", -1), x.optInt("anchorEnd", -1), x.optString("anchorContext"),
+            x.optString("id").takeIf { it.isNotBlank() } ?: legacyNoteItemId(
+                "personal-note", x.optString("quote") + "|" + x.optString("type") + "|" + x.optString("note") + "|" +
+                    x.optInt("anchorStart", -1) + "|" + x.optInt("anchorEnd", -1) + "|" + x.optString("anchorContext"), i)))
+    } }
+    val highlights = buildList { val a = array("transcriptHighlights"); for (i in 0 until a.length()) {
+        val x = a.optJSONObject(i) ?: continue
+        add(TranscriptHighlight(x.optInt("start"), x.optInt("end"), x.optString("colorHex"),
+            x.optString("id").takeIf { it.isNotBlank() }
+                ?: legacyNoteItemId("transcript-markup", x.optInt("start").toString() + "|" + x.optInt("end") + "|" + x.optString("colorHex"), i)))
+    } }
+    val deletedIds = buildSet {
+        val ids = root.optJSONArray("deletedAnnotationIds") ?: JSONArray()
+        for (i in 0 until ids.length()) ids.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+    }
+    return MeetingWorkspace(root.optString("title"), root.optString("notes"), root.optString("keywords"),
+        timed, annotations, reviews, highlights, deletedIds)
+}
+
 internal fun sortedSegmentAnnotations(annotations: Map<String, SegmentAnnotation>): Map<String, SegmentAnnotation> =
     annotations.toSortedMap()
 
