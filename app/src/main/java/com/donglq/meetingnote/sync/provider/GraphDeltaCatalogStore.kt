@@ -2,8 +2,6 @@ package com.donglq.meetingnote.sync.provider
 
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -100,33 +98,10 @@ internal class GraphDeltaCatalogStore(private val filesDir: File) {
         return File(directory, "catalog_$digest.json")
     }
 
-    private fun readState(file: File, expectedScope: String): StoredState? {
+    private fun readState(file: File, expectedScope: String): GraphDeltaCatalogState? {
         return runCatching {
-        if (!file.isFile) return@runCatching null
-        val root = JSONObject(file.readText(Charsets.UTF_8))
-        if (root.optInt("version") != STATE_VERSION || root.optString("scope") != expectedScope) {
-            return@runCatching null
-        }
-        val deltaLink = root.optString("deltaLink").takeIf { it.isNotBlank() && it != "null" }
-            ?: return@runCatching null
-        val array = root.optJSONArray("objects") ?: JSONArray()
-        val objects = buildList {
-            for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
-                val objectId = item.optString("objectId")
-                if (objectId.isBlank()) continue
-                add(
-                    RemoteObject(
-                        objectId = objectId,
-                        revision = item.optString("revision").takeIf { it.isNotBlank() && it != "null" },
-                        sizeBytes = item.optLong("sizeBytes"),
-                        modifiedAtEpochMillis = if (item.isNull("modifiedAt")) null else item.optLong("modifiedAt"),
-                        graphItemId = item.optString("graphItemId").takeIf { it.isNotBlank() && it != "null" }
-                    )
-                )
-            }
-        }
-        StoredState(deltaLink, objects)
+            if (!file.isFile) return@runCatching null
+            GraphDeltaCatalogStateCodec.decode(file.readText(Charsets.UTF_8), expectedScope)
         }.getOrNull()
     }
 
@@ -136,26 +111,11 @@ internal class GraphDeltaCatalogStore(private val filesDir: File) {
         deltaLink: String,
         objects: Collection<RemoteObject>
     ) {
-        val root = JSONObject()
-            .put("version", STATE_VERSION)
-            .put("scope", scope)
-            .put("deltaLink", deltaLink)
-            .put("objects", JSONArray().apply {
-                objects.sortedBy { it.objectId }.forEach { item ->
-                    put(
-                        JSONObject()
-                            .put("objectId", item.objectId)
-                            .put("revision", item.revision ?: JSONObject.NULL)
-                            .put("sizeBytes", item.sizeBytes)
-                            .put("modifiedAt", item.modifiedAtEpochMillis ?: JSONObject.NULL)
-                            .put("graphItemId", item.graphItemId ?: JSONObject.NULL)
-                    )
-                }
-            })
+        val encoded = GraphDeltaCatalogStateCodec.encode(scope, deltaLink, objects)
         val temporary = File(file.parentFile, "${file.name}.tmp")
         try {
             FileOutputStream(temporary).use { stream ->
-                stream.write(root.toString().toByteArray(Charsets.UTF_8))
+                stream.write(encoded.toByteArray(Charsets.UTF_8))
                 stream.fd.sync()
             }
             try {
@@ -173,12 +133,4 @@ internal class GraphDeltaCatalogStore(private val filesDir: File) {
         }
     }
 
-    private data class StoredState(
-        val deltaLink: String,
-        val objects: List<RemoteObject>
-    )
-
-    private companion object {
-        const val STATE_VERSION = 1
-    }
 }
