@@ -7,8 +7,8 @@ import org.json.JSONObject
 /**
  * Pure plaintext codec for encrypted Vault session manifests.
  *
- * Field names, insertion order, optional-field behavior and the MNMANIFEST1
- * envelope are intentionally kept compatible with existing Vault objects.
+ * Field names, optional-field behavior and the MNMANIFEST1 envelope are
+ * intentionally kept compatible with existing Vault objects.
  */
 internal object VaultSessionManifestCodec {
     private val magic = "MNMANIFEST1".toByteArray(Charsets.US_ASCII)
