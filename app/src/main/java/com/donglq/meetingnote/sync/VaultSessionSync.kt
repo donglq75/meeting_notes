@@ -1621,7 +1621,7 @@ internal class VaultSessionSync(
                                 if (!shouldContinueAutoSync()) {
                                     throw kotlinx.coroutines.CancellationException("Auto Sync đã tắt.")
                                 }
-                                val cachedCiphertext = readCachedManifestCiphertext(remote)
+                                val cachedCiphertext = encryptedManifestCache.read(remote)
                                 var encrypted = cachedCiphertext ?: try {
                                     provider.downloadObject(remote.objectId)
                                 } catch (missing: GraphObjectNotFoundException) {
@@ -1659,7 +1659,7 @@ internal class VaultSessionSync(
                                     }
                                 }
                                 if (!usedCachedCiphertext) {
-                                    runCatching { writeCachedManifestCiphertext(remote, encrypted) }
+                                    runCatching { encryptedManifestCache.write(remote, encrypted) }
                                 }
                                 encrypted.fill(0)
                                 val item = try {
