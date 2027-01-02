@@ -7,7 +7,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -198,7 +197,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     MeetingNoteHome(
-                        describeAudio = ::describeAudio,
+                        describeAudio = { uri -> describeAudio(contentResolver, uri) },
                         startRecording = ::startRecording,
                         stopRecording = ::stopRecording,
                         activeRecordingSelection = ::activeRecordingSelection,
@@ -510,29 +509,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun describeAudio(uri: Uri): AudioSelection {
-        // SAF/document providers are external boundaries: query(), cursor access,
-        // and even DISPLAY_NAME/SIZE may throw for stale or unusual document URIs.
-        // Metadata is optional; a provider failure must never crash the Activity.
-        val selection = runCatching {
-            contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-                null, null, null
-            )?.use { cursor ->
-                if (!cursor.moveToFirst()) return@use null
-                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
-                val name = if (nameIndex >= 0) runCatching { cursor.getString(nameIndex) }.getOrNull() else null
-                val size = if (sizeIndex >= 0) runCatching {
-                    if (cursor.isNull(sizeIndex)) null else cursor.getLong(sizeIndex)
-                }.getOrNull() else null
-                AudioSelection(uri, name?.takeIf { it.isNotBlank() } ?: "Tệp âm thanh", size)
-            }
-        }.getOrNull()
-        return selection ?: AudioSelection(uri, uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "Tệp âm thanh", null)
-    }
-
     private fun startRecording(): String? {
         return try {
             val directory = File(filesDir, "recordings").apply { mkdirs() }
@@ -596,8 +572,6 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 }
-
-internal data class AudioSelection(val uri: Uri, val name: String, val sizeBytes: Long?)
 
 private val audioSelectionSaver = Saver<AudioSelection?, String>(
     save = { audio -> audio?.uri?.toString().orEmpty() },
