@@ -974,21 +974,21 @@ private fun MeetingNoteHome(
                             Text("Chọn đoạn trong nội dung gốc rồi bấm màu để đưa xuống đây.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     } else {
+                        val importantContentEntries = remember(meetingNotes) {
+                            buildImportantContentEntries(meetingNotes)
+                        }
                         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            meetingNotes.split("\n").filter { it.isNotBlank() }.forEachIndexed { index, item ->
-                                val matchingOccurrence = meetingNotes.split("\n").filter { it.isNotBlank() }
-                                    .take(index + 1).count { it == item } - 1
+                            importantContentEntries.forEachIndexed { index, entry ->
+                                val item = entry.text
                                 val linkedHighlight = findImportantContentHighlight(
-                                    transcriptHighlights, transcriptText, item, matchingOccurrence, normalizeWhitespace = true
+                                    transcriptHighlights, transcriptText, item, entry.occurrence, normalizeWhitespace = true
                                 )
                                 val linkedColor = linkedHighlight?.let {
                                     runCatching { Color(android.graphics.Color.parseColor(it.colorHex)).copy(alpha = 0.24f) }.getOrNull()
                                 }
                                 Surface(color = linkedColor ?: MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().clickable {
-                                    val occurrence = meetingNotes.split("\n").filter { it.isNotBlank() }
-                                        .take(index + 1).count { it == item } - 1
                                     val sourceRange = findImportantContentHighlight(
-                                        transcriptHighlights, transcriptText, item, occurrence, normalizeWhitespace = false
+                                        transcriptHighlights, transcriptText, item, entry.occurrence, normalizeWhitespace = false
                                     )
                                     if (sourceRange != null) {
                                         sourcePreviewText = transcriptText.substring(sourceRange.start, sourceRange.end).trim()
