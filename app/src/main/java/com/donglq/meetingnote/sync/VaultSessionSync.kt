@@ -968,8 +968,12 @@ internal class VaultSessionSync(
                 if (checkedHeads == 1 || checkedHeads % 10 == 0 || checkedHeads == remoteSessions) {
                     onDiagnostic("Đang kiểm tra manifest $checkedHeads/$remoteSessions…")
                 }
-                val highest = versions.maxOfOrNull { it.revision } ?: continue
-                val heads = versions.filter { it.revision == highest }
+                val highestHeadIndices = RemoteManifestRevisionSelector.highestRevisionIndices(
+                    versions.map { it.revision }
+                )
+                if (highestHeadIndices.isEmpty()) continue
+                val highest = versions[highestHeadIndices.first()].revision
+                val heads = highestHeadIndices.map(versions::get)
                 onDiagnostic(
                     "SYNC_TRACE reconcile_heads session=${sessionId.takeLast(8)} total=${versions.size} highestRevision=$highest " +
                         "headCount=${heads.size} heads=${heads.joinToString(";") { head -> "${head.remote.objectId.takeLast(8)}@${head.revision}:etag=${head.remote.revision?.take(18) ?: "none"}:updated=${head.updatedAt}" }}"
