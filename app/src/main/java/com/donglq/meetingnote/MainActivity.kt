@@ -1640,13 +1640,7 @@ private fun MeetingNoteHome(
                                                         // NDQT is a projection of the surviving highlight ranges, not a list
                                                         // of whole old quotes to delete. Rebuild it after a partial recolor/erase
                                                         // so the uncovered fragments keep their own color and text.
-                                                        meetingNotes = transcriptHighlights
-                                                            .asSequence()
-                                                            .filter { it.colorHex != "__STRIKE__" && it.start >= 0 && it.end <= transcriptText.length && it.end > it.start }
-                                                            .sortedWith(compareBy<TranscriptHighlight> { it.start }.thenBy { it.end })
-                                                            .map { transcriptText.substring(it.start, it.end).trim().replace(Regex("\\s+"), " ") }
-                                                            .filter { it.isNotBlank() }
-                                                            .joinToString("\n")
+                                                        meetingNotes = buildImportantContentFromHighlights(transcriptHighlights, transcriptText)
                                                     }
                                                     if (activeMarkupTool != "note") {
                                                         selectedTranscriptText = ""
