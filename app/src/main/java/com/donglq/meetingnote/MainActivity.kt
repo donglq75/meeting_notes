@@ -152,7 +152,7 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity() {
-    private var activeRecording: File? = null
+    private val recordingController by lazy(LazyThreadSafetyMode.NONE) { RecordingController(this) }
     private lateinit var oneDriveAuthManager: OneDriveAuthManager
     private val oneDriveStatus = androidx.compose.runtime.mutableStateOf("Đang khởi tạo đăng nhập Microsoft…")
     private val lastUserInteractionElapsed = androidx.compose.runtime.mutableStateOf(0L)
@@ -186,11 +186,11 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     MeetingNoteHome(
                         describeAudio = { uri -> describeAudio(contentResolver, uri) },
-                        startRecording = ::startRecording,
-                        stopRecording = ::stopRecording,
-                        activeRecordingSelection = ::activeRecordingSelection,
-                        pauseRecording = ::pauseRecording,
-                        resumeRecording = ::resumeRecording,
+                        startRecording = recordingController::startRecording,
+                        stopRecording = recordingController::stopRecording,
+                        activeRecordingSelection = recordingController::activeRecordingSelection,
+                        pauseRecording = recordingController::pauseRecording,
+                        resumeRecording = recordingController::resumeRecording,
                         oneDriveStatus = oneDriveStatus.value,
                         lastUserInteractionElapsed = lastUserInteractionElapsed.value,
                         onConnectOneDrive = {
@@ -495,64 +495,6 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread { onComplete(Result.failure(error)) }
             }
         }
-    }
-
-    private fun startRecording(): String? {
-        return try {
-            val directory = File(filesDir, "recordings").apply { mkdirs() }
-            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val output = File(directory, "MeetingNote_" + stamp + ".m4a")
-            startForegroundService(Intent(this, RecordingService::class.java).setAction(RecordingService.ACTION_START))
-            RecordingService.startRecorder(output)
-            activeRecording = output
-            ActivityLog.record(applicationContext, "RECORDING", "started", details = mapOf("fileExt" to "m4a"))
-            null
-        } catch (error: Exception) {
-            RecordingService.stopRecorder()
-            activeRecording = null
-            ActivityLog.record(applicationContext, "RECORDING", "start_failed", "ERROR", error = error)
-            error.message ?: "Không thể bắt đầu ghi âm. Hãy kiểm tra quyền micro."
-        }
-    }
-
-    private fun pauseRecording(): Boolean {
-        val paused = RecordingService.pauseRecorder()
-        ActivityLog.record(applicationContext, "RECORDING", "pause", if (paused) "OK" else "ERROR")
-        return paused
-    }
-
-    private fun resumeRecording(): Boolean {
-        val resumed = RecordingService.resumeRecorder()
-        ActivityLog.record(applicationContext, "RECORDING", "resume", if (resumed) "OK" else "ERROR")
-        return resumed
-    }
-
-    private fun activeRecordingSelection(): AudioSelection? {
-        val output = activeRecording ?: RecordingService.currentRecordingFile() ?: return null
-        activeRecording = output
-        return AudioSelection(Uri.fromFile(output), output.name, output.length())
-    }
-
-    private suspend fun stopRecording(): AudioSelection? {
-        val output = activeRecording
-        val stopped = withContext(Dispatchers.IO) { RecordingService.stopRecorder() }
-        activeRecording = null
-        stopService(Intent(this, RecordingService::class.java))
-        val file = stopped ?: output
-        val readyFile = file?.takeIf { it.exists() && it.length() > 0L }
-        val selection = when {
-            readyFile != null -> AudioSelection(Uri.fromFile(readyFile), readyFile.name, readyFile.length())
-            file != null && RecordingService.currentPcmFile() != null ->
-                AudioSelection(Uri.fromFile(file), file.name, null)
-            else -> null
-        }
-        ActivityLog.record(
-            applicationContext, "RECORDING", "stopped",
-            if (selection != null) "OK" else "WARN",
-            details = mapOf("bytes" to (selection?.sizeBytes ?: 0L),
-                "pcmBytes" to RecordingService.capturedPcmBytes())
-        )
-        return selection
     }
 
     override fun onDestroy() {
