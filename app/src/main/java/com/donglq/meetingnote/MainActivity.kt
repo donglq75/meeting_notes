@@ -152,11 +152,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
-private object AsrProcessScope {
-    // Process lifetime, not Activity/Compose lifetime: Activity recreation must not cancel ASR.
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-}
-
 private data class MarkupUndoSnapshot(
     val highlights: List<TranscriptHighlight>,
     val importantContent: String,
