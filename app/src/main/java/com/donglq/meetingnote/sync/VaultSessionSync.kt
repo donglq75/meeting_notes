@@ -1218,7 +1218,7 @@ internal class VaultSessionSync(
         val provider = graphProvider
         try {
             val remote = findRemoteManifests(provider, key).groupBy { it.sessionId }
-            val remotePayloadCache = mutableMapOf<String, FingerprintBreakdown>()
+            val remotePayloadCache = mutableMapOf<String, SessionFingerprintBreakdown>()
             val linked = mutableListOf<Pair<String, VaultLocalRecord>>()
             val localSessions = com.donglq.meetingnote.listSavedMeetingSessions(app)
             for (session in localSessions) {
@@ -2034,10 +2034,10 @@ internal class VaultSessionSync(
         key: ByteArray,
         provider: OneDriveGraphStorageProvider,
         forceRecompute: Boolean = false
-    ): FingerprintBreakdown {
+    ): SessionFingerprintBreakdown {
         if (!forceRecompute) {
             item.manifest.optString("contentFingerprint").takeIf { it.isNotBlank() }?.let {
-                return FingerprintBreakdown(it, "", "", "")
+                return SessionFingerprintBreakdown(it, "", "", "")
             }
         }
         val ids = item.manifest.optJSONArray("chunkIds") ?: error("Missing chunks")
@@ -2132,7 +2132,7 @@ internal class VaultSessionSync(
         transcript: List<TranscriptSegment>,
         legacyWorkspaceOrder: Boolean = false,
         preIdentityWorkspace: Boolean = false
-    ): FingerprintBreakdown {
+    ): SessionFingerprintBreakdown {
         val workspaceBytes = (when {
             legacyWorkspaceOrder -> workspaceToLegacyJson(workspace)
             preIdentityWorkspace -> workspaceToPreIdentityJson(workspace)
@@ -2140,7 +2140,7 @@ internal class VaultSessionSync(
         }).toString().toByteArray(Charsets.UTF_8)
         return try {
             val digests = computeStreamingSessionFingerprint(audio.inputStream(), workspaceBytes, transcript)
-            FingerprintBreakdown(
+            SessionFingerprintBreakdown(
                 digests.combinedFingerprint,
                 digests.audioFingerprint,
                 digests.workspaceFingerprint,
@@ -2287,7 +2287,7 @@ internal class VaultSessionSync(
         audio: AudioSnapshot,
         workspace: MeetingWorkspace,
         transcript: List<TranscriptSegment>
-    ): FingerprintBreakdown {
+    ): SessionFingerprintBreakdown {
         val workspaceBytes = workspaceToJson(workspace).toString().toByteArray(Charsets.UTF_8)
         try {
             val digests = computeStreamingSessionFingerprint(
@@ -2296,7 +2296,7 @@ internal class VaultSessionSync(
             check(digests.audioFingerprint == audio.audioFingerprint) {
                 "Audio staging fingerprint changed before Vault upload."
             }
-            return FingerprintBreakdown(
+            return SessionFingerprintBreakdown(
                 digests.combinedFingerprint,
                 digests.audioFingerprint,
                 digests.workspaceFingerprint,
@@ -2313,13 +2313,6 @@ internal class VaultSessionSync(
         transcript: List<TranscriptSegment>
     ): String = fingerprintBreakdown(audio, workspace, transcript).combinedFingerprint
 
-    private data class FingerprintBreakdown(
-        val combinedFingerprint: String,
-        val audioFingerprint: String,
-        val workspaceFingerprint: String,
-        val transcriptFingerprint: String
-    )
-
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(it) }
@@ -2334,32 +2327,17 @@ internal class VaultSessionSync(
         transcript: List<TranscriptSegment>,
         legacyWorkspaceOrder: Boolean = false,
         preIdentityWorkspace: Boolean = false
-    ): FingerprintBreakdown {
+    ): SessionSessionFingerprintBreakdown {
         val workspaceBytes = (when {
             legacyWorkspaceOrder -> workspaceToLegacyJson(workspace)
             preIdentityWorkspace -> workspaceToPreIdentityJson(workspace)
             else -> workspaceToJson(workspace)
         }).toString().toByteArray(Charsets.UTF_8)
-        val transcriptDigest = MessageDigest.getInstance("SHA-256")
-        val combinedDigest = MessageDigest.getInstance("SHA-256")
-        combinedDigest.update(audio)
-        combinedDigest.update(workspaceBytes)
-        transcript.forEach { segment ->
-            val start = segment.startMs.toString().toByteArray(Charsets.US_ASCII)
-            val end = segment.endMs.toString().toByteArray(Charsets.US_ASCII)
-            val text = segment.text.toByteArray(Charsets.UTF_8)
-            val speaker = (segment.speakerId ?: "").toByteArray(Charsets.UTF_8)
-            listOf(start, end, text, speaker).forEach { part ->
-                transcriptDigest.update(part)
-                combinedDigest.update(part)
-            }
+        return try {
+            computeSessionFingerprint(audio, workspaceBytes, transcript)
+        } finally {
+            workspaceBytes.fill(0)
         }
-        return FingerprintBreakdown(
-            combinedFingerprint = combinedDigest.digest().joinToString("") { "%02x".format(it) },
-            audioFingerprint = sha256Hex(audio),
-            workspaceFingerprint = sha256Hex(workspaceBytes),
-            transcriptFingerprint = transcriptDigest.digest().joinToString("") { "%02x".format(it) }
-        )
     }
 
     /**
@@ -2374,7 +2352,7 @@ internal class VaultSessionSync(
         transcript: List<TranscriptSegment>,
         legacyWorkspaceOrder: Boolean = false,
         preIdentityWorkspace: Boolean = false
-    ): FingerprintBreakdown {
+    ): SessionFingerprintBreakdown {
         val workspaceBytes = (when {
             legacyWorkspaceOrder -> workspaceToLegacyJson(workspace)
             preIdentityWorkspace -> workspaceToPreIdentityJson(workspace)
@@ -2386,7 +2364,7 @@ internal class VaultSessionSync(
             val digests = input.use {
                 computeStreamingSessionFingerprint(it, workspaceBytes, transcript)
             }
-            FingerprintBreakdown(
+            SessionFingerprintBreakdown(
                 digests.combinedFingerprint,
                 digests.audioFingerprint,
                 digests.workspaceFingerprint,
