@@ -79,7 +79,9 @@ internal fun eraseMarkupRange(
     eraseStart: Int,
     eraseEnd: Int,
     newId: () -> String = ::newNoteItemId
-): List<TranscriptHighlight> = existing.flatMap { item ->
+): List<TranscriptHighlight> {
+    if (eraseEnd <= eraseStart) return existing
+    return existing.flatMap { item ->
     if (item.end <= eraseStart || item.start >= eraseEnd) listOf(item)
     else buildList {
         val keepLeft = item.start < eraseStart
@@ -88,4 +90,5 @@ internal fun eraseMarkupRange(
         if (keepLeft) add(item.copy(end = eraseStart, id = newId()))
         if (keepRight) add(item.copy(start = eraseEnd, id = newId()))
     }
-}.filter { it.end > it.start }.sortedBy { it.start }
+    }.filter { it.end > it.start }.sortedBy { it.start }
+}
