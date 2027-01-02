@@ -2550,7 +2550,7 @@ internal class VaultSessionSync(
         private const val CHUNK_BYTES = 2 * 1024 * 1024
         private const val LEGACY_MANIFEST_PROBE_LIMIT_BYTES = 1024 * 1024L
         private val CHUNK_MAGIC = "MNCHUNK1".toByteArray(Charsets.US_ASCII)
-        private val MANIFEST_MAGIC = "MNMANIFEST1".toByteArray(Charsets.US_ASCII)
+        private val MANIFEST_MAGIC = VaultSessionManifestCodec.magicBytes()
         private val CHUNK_AAD = "MeetingNote:SessionAudioChunk:v1".toByteArray(Charsets.US_ASCII)
         private val MANIFEST_AAD = "MeetingNote:SessionManifest:v1".toByteArray(Charsets.US_ASCII)
     }
