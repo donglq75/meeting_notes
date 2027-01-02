@@ -1,8 +1,6 @@
 package com.donglq.meetingnote.sync
 
 import com.donglq.meetingnote.core.asr.TranscriptSegment
-import com.donglq.meetingnote.readAtomicText
-import com.donglq.meetingnote.writeAtomicText
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -24,7 +22,7 @@ internal class VaultTranscriptDraftStore(private val filesDir: File) {
     fun read(audioUri: String): List<TranscriptSegment> = runCatching {
         val file = draftFile(audioUri)
         if (!file.isFile) return@runCatching emptyList()
-        val root = JSONObject(readAtomicText(file))
+        val root = JSONObject(file.readText(Charsets.UTF_8))
         if (root.optString("audioUri") != audioUri) return@runCatching emptyList()
         val array = root.optJSONArray("segments") ?: JSONArray()
         buildList {
@@ -58,6 +56,15 @@ internal class VaultTranscriptDraftStore(private val filesDir: File) {
                 segments.forEach { put(JSONObject().put("startMs", it.startMs).put("endMs", it.endMs)
                     .put("text", it.text).put("speakerId", it.speakerId ?: JSONObject.NULL)) }
             })
-        writeAtomicText(file, json.toString())
+        val temporary = File(file.parentFile, file.name + ".tmp")
+        try {
+            temporary.writeText(json.toString(), Charsets.UTF_8)
+            if (!temporary.renameTo(file)) {
+                file.writeText(temporary.readText(Charsets.UTF_8), Charsets.UTF_8)
+                temporary.delete()
+            }
+        } finally {
+            temporary.delete()
+        }
     }
 }
